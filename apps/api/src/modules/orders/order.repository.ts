@@ -84,7 +84,22 @@ async function decrementOrderItemStock(tx: Tx, items: CreateOrderItemInput[]) {
 // satıcının ürünü zaten stok yüzünden hiç "inactive" olmuyordu, bu yüzden
 // kendi başka bir sebeple pasife aldığı bir ürünü burada yanlışlıkla aktife
 // çekmiş olmuyoruz.
-async function restoreProductStock(tx: Tx, productId: number, quantity: number) {
+//
+// bkz. güvenlik denetimi M2: bireysel üründe de "inactive" her zaman stok
+// bitişi demek değil - sipariş ödemesi beklerken admin ürünü "Pasife Al" ile
+// yayından kaldırmış ya da satıcı kendisi durdurmuş olabilir; eskiden
+// başarısız ödeme bu kararı sessizce geri alıyordu. Durum kolonu sebebi
+// tutmadığından (migration yok) ürün YALNIZCA otomatik stok bitişiyle
+// pasife düştüğü kanıtlanabiliyorsa yeniden aktif edilir: stok 0'da ve
+// ürün satırı, stoğu rezerve eden siparişten (reservedAt) sonra hiç
+// düzenlenmemiş (decrementOrderItemStock updatedAt'e dokunmaz; admin durum
+// değişikliği ve satıcı düzenlemesi dokunur). Aksi halde stok geri gelir
+// ama ürün pasif kalır - satıcı kendi durdurduğu ürünü elle açabilir.
+export function stockRestoreStatusSql(reservedAt: Date) {
+  return sql`CASE WHEN ${products.status} = 'inactive' AND ${products.stock} <= 0 AND ${products.updatedAt} <= ${reservedAt} THEN 'active' ELSE ${products.status} END`;
+}
+
+async function restoreProductStock(tx: Tx, productId: number, quantity: number, reservedAt: Date) {
   const [vendorRow] = await tx
     .select({ vendorType: vendors.vendorType })
     .from(products)
@@ -95,9 +110,7 @@ async function restoreProductStock(tx: Tx, productId: number, quantity: number) 
     .update(products)
     .set({
       stock: sql`${products.stock} + ${quantity}`,
-      ...(vendorRow?.vendorType === "individual"
-        ? { status: sql`CASE WHEN ${products.status} = 'inactive' THEN 'active' ELSE ${products.status} END` }
-        : {}),
+      ...(vendorRow?.vendorType === "individual" ? { status: stockRestoreStatusSql(reservedAt) } : {}),
     })
     .where(eq(products.id, productId))
     .returning({ stock: products.stock });
@@ -109,8 +122,9 @@ async function restoreProductStock(tx: Tx, productId: number, quantity: number) 
 // updateOrderStatus) düşürülen stoğun geri yüklenmesi için ortak fonksiyon.
 export async function restoreOrderItemStock(tx: Tx, orderId: number) {
   const items = await tx
-    .select({ variantId: orderItems.variantId, productId: orderItems.productId, quantity: orderItems.quantity })
+    .select({ variantId: orderItems.variantId, productId: orderItems.productId, quantity: orderItems.quantity, reservedAt: orders.createdAt })
     .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .where(eq(orderItems.orderId, orderId));
   for (const item of sortStockReservations(items)) {
     if (item.variantId) {
@@ -122,7 +136,7 @@ export async function restoreOrderItemStock(tx: Tx, orderId: number) {
       if (updated) await enqueueVariantStockSyncTx(tx, item.variantId, updated.stock);
       continue;
     }
-    await restoreProductStock(tx, item.productId, item.quantity);
+    await restoreProductStock(tx, item.productId, item.quantity, item.reservedAt);
   }
 }
 
@@ -133,8 +147,9 @@ export async function restoreOrderItemStock(tx: Tx, orderId: number) {
 // aynı siparişteki diğer (iptal edilmeyen) kalemler etkilenmemeli.
 export async function restoreOrderItemStockSingle(tx: Tx, orderItemId: number) {
   const [item] = await tx
-    .select({ variantId: orderItems.variantId, productId: orderItems.productId, quantity: orderItems.quantity })
+    .select({ variantId: orderItems.variantId, productId: orderItems.productId, quantity: orderItems.quantity, reservedAt: orders.createdAt })
     .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .where(eq(orderItems.id, orderItemId))
     .limit(1);
   if (!item) return;
@@ -147,7 +162,7 @@ export async function restoreOrderItemStockSingle(tx: Tx, orderItemId: number) {
     if (updated) await enqueueVariantStockSyncTx(tx, item.variantId, updated.stock);
     return;
   }
-  await restoreProductStock(tx, item.productId, item.quantity);
+  await restoreProductStock(tx, item.productId, item.quantity, item.reservedAt);
 }
 
 export async function fetchProductsForCheckout(productIds: number[]) {

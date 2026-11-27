@@ -13,6 +13,7 @@ import { normalizeProductInput } from "../product-intelligence/normalize/index";
 import { enrichProduct } from "../product-intelligence/enrichment/pipeline";
 import { resolveCategoryValue } from "../product-intelligence/category-resolver";
 import { assertProductReadyForPublication, ProductNotReadyError } from "../catalog/product-readiness.repository";
+import { isProductUnderAdminTakedown } from "../catalog/product-moderation.repository";
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
 import {
   deleteProductImageById,
@@ -264,6 +265,15 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     // variant seviyesinde tutuluyor, bkz. vendor-products.repository.ts
     // listVendorProducts totalStock).
     if (input.status === "active" || input.status === "pending") {
+      // bkz. güvenlik denetimi M2: admin'in "Pasife Al"/"Reddet" kararı
+      // (bkz. product-moderation.repository.ts) satıcı tarafından - kurumsal
+      // ya da bireysel - doğrudan "aktif"e çekilerek geri alınamaz; ürün
+      // ancak "Onaya Gönder" ile yeniden admin incelemesine girebilir.
+      if (input.status === "active" && current && current.status !== "active" && (await isProductUnderAdminTakedown(id))) {
+        return reply.status(403).send({
+          error: { code: "admin_takedown", message: "Bu ürün yönetici tarafından yayından kaldırıldı. Düzenleyip 'Onaya Gönder' ile yeniden incelemeye gönderebilirsiniz." },
+        });
+      }
       const vendor = await findVendorById(request.session.vendorId!);
       if (input.status === "active" && current && current.status !== "inactive" && vendor?.vendorType === "individual") {
         return reply.status(403).send({

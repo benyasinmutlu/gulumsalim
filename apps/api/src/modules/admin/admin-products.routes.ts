@@ -40,7 +40,10 @@ const adminProductsRoutes: FastifyPluginAsync = async (app) => {
     }
     const row = await updateProductStatus(id, status);
     if (!row) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
-    recordAdminAction(request.session.adminId!, status, "product", id, `"${row.name}" ürününün durumu "${status}" olarak değiştirildi`).catch(() => {});
+    // bkz. güvenlik denetimi M2: bu kayıt aynı zamanda ürünün moderasyon
+    // durumudur (bkz. product-moderation.repository.ts) - satıcının admin
+    // kararını geri alamaması buna bağlı olduğu için ateşle-unut değil.
+    await recordAdminAction(request.session.adminId!, status, "product", id, `"${row.name}" ürününün durumu "${status}" olarak değiştirildi`);
     syncProductToIndex(id).catch(() => {});
     return reply.send(row);
   });
