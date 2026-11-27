@@ -425,7 +425,8 @@ export interface VendorOrderItem {
   unitPrice: string;
   quantity: number;
   total: string;
-  vendorStatus: "pending" | "processing" | "shipped" | "delivered" | "cancelled";
+  // bkz. mağaza UI denetimi VU-17: admin para iadesi kalemi "refunded" yapar.
+  vendorStatus: "pending" | "processing" | "shipped" | "delivered" | "cancelled" | "refunded";
   trackingCarrier: string | null;
   trackingNumber: string | null;
   shippedAt: string | null;
@@ -436,9 +437,11 @@ export interface VendorOrderItem {
   shipmentProviderLastError: string | null;
   shipmentProviderEvents: Array<{ sequence: number | null; statusId: string | null; description: string; location: string | null; date: string | null }>;
   orderCreatedAt: string;
-  shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string };
+  // bkz. VB-11: tamamlanan kalemlerde teslimat adresi/telefon/not null gelir,
+  // müşteri e-postası satıcıya artık döndürülmeyebilir.
+  shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string } | null;
   orderNote: string | null;
-  customerEmail: string;
+  customerEmail?: string | null;
 }
 
 export interface VendorWallet {
@@ -503,7 +506,8 @@ export interface VendorFinanceRefund {
   id: number;
   orderNumber: string | null;
   reason: string;
-  status: "pending" | "approved" | "rejected";
+  // bkz. mağaza UI denetimi VU-2: order_refund_status enum'unun tamamı.
+  status: VendorRefund["status"];
   amount: string;
   requestedAt: string;
 }
@@ -755,7 +759,9 @@ export interface PublicVendorListItem {
   createdAt: string;
   productCount: number;
   followerCount: number;
-  avgRating: number | null;
+  // bkz. mağaza UI denetimi VU-1: Postgres AVG (NUMERIC) node-postgres'ten
+  // string olarak gelir ("4.5000"); gösterirken Number() ile çevrilmeli.
+  avgRating: number | string | null;
 }
 
 export interface SearchMatches {
@@ -813,6 +819,9 @@ export interface PublicVendorProfile {
   youtube: string | null;
   tiktok: string | null;
   website: string | null;
+  // bkz. mağaza UI denetimi VU-13: satıcının panelde girdiği SEO alanları.
+  seoTitle?: string | null;
+  seoDescription?: string | null;
   productCount: number;
   followerCount: number;
   createdAt: string;
@@ -942,7 +951,7 @@ export interface VendorRefund {
   source: RefundSource;
   productNameSnapshot: string;
   orderNumber: string;
-  customerEmail: string;
+  customerEmail?: string | null;
 }
 
 export interface ResolvedHomepageCollection {

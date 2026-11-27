@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
+import { fetchJson, mutateJson } from "@/lib/client-api";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 import styles from "./feed-sources-panel.module.css";
 
 type Provider = "ikas" | "ticimax" | "tsoft" | "ideasoft" | "generic";
@@ -110,7 +111,7 @@ export default function FeedSourcesPanel() {
       setPreview(null);
       setMappingRequired(null);
       setMappingDraft({});
-      setError(err instanceof ClientApiError ? err.message : "Feed okunamadı.");
+      setError(handleVendorApiError(err, "Feed okunamadı."));
     } finally {
       setBusy(null);
     }
@@ -170,7 +171,7 @@ export default function FeedSourcesPanel() {
         : "Feed kaynağı duraklatılmış olarak kaydedildi. Hazır olduğunuzda etkinleştirin; ilk tam kontrol otomatik başlar.");
       await load();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Feed kaynağı kaydedilemedi.");
+      setError(handleVendorApiError(err, "Feed kaynağı kaydedilemedi."));
     } finally {
       setBusy(null);
     }
@@ -183,7 +184,7 @@ export default function FeedSourcesPanel() {
       await mutateJson(`/vendor/feed-sources/${source.id}/status`, "PATCH", { status });
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Kaynak durumu değiştirilemedi.");
+      setError(handleVendorApiError(err, "Kaynak durumu değiştirilemedi."));
     } finally {
       setBusy(null);
     }
@@ -198,7 +199,7 @@ export default function FeedSourcesPanel() {
       setMessage(result.status === "unchanged" ? `${source.name}: değişiklik yok.` : `${source.name}: ${result.itemCount} ürün işlendi.`);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Senkronizasyon başarısız.");
+      setError(handleVendorApiError(err, "Senkronizasyon başarısız."));
       await load();
     } finally {
       setBusy(null);

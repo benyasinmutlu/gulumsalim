@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorStoreLayoutSection } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 
 const SECTION_LABEL: Record<VendorStoreLayoutSection["type"], string> = {
   collections: "Koleksiyonlar",
@@ -23,11 +24,23 @@ export default function StoreLayoutForm({ onSaved }: Props) {
   const [sections, setSections] = useState<VendorStoreLayoutSection[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
+  // bkz. mağaza UI denetimi VU-5: yükleme/kaydetme hataları gösterilir;
+  // 401'de giriş sayfasına yönlendirilir.
+  async function load() {
+    setError(null);
+    try {
+      setSections(await fetchJson<VendorStoreLayoutSection[]>("/vendor/store-layout"));
+    } catch (err) {
+      setError(handleVendorApiError(err, "Mağaza düzeni yüklenemedi"));
+    }
+  }
+
   useEffect(() => {
-    fetchJson<VendorStoreLayoutSection[]>("/vendor/store-layout").then(setSections);
+    load();
   }, []);
 
   function toggle(type: VendorStoreLayoutSection["type"]) {
@@ -62,10 +75,13 @@ export default function StoreLayoutForm({ onSaved }: Props) {
     if (!sections) return;
     setSaving(true);
     setMessage(null);
+    setError(null);
     try {
       await mutateJson("/vendor/store-layout", "PATCH", { sections });
       setMessage("Kaydedildi.");
       onSaved?.();
+    } catch (err) {
+      setError(handleVendorApiError(err, "Mağaza düzeni kaydedilemedi"));
     } finally {
       setSaving(false);
     }
@@ -81,7 +97,16 @@ export default function StoreLayoutForm({ onSaved }: Props) {
           Mağaza profil sayfanızda bölümlerin sırasını ve görünürlüğünü ayarlayın.
         </p>
         {sections === null ? (
-          <p>Yükleniyor...</p>
+          error ? (
+            <div className="alert alert-er" role="alert">
+              <i className="fas fa-exclamation-circle" /> {error}
+              <button type="button" className="btn btn-sec btn-sm" onClick={() => void load()} style={{ marginLeft: 12 }}>
+                Tekrar Dene
+              </button>
+            </div>
+          ) : (
+            <p>Yükleniyor...</p>
+          )
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {sections.map((s, i) => (
@@ -114,6 +139,11 @@ export default function StoreLayoutForm({ onSaved }: Props) {
           </div>
         )}
         {message && <p style={{ fontSize: "0.85rem", color: "var(--ok)", marginTop: 12 }}>{message}</p>}
+        {error && sections !== null && (
+          <p role="alert" style={{ fontSize: "0.85rem", color: "var(--er)", marginTop: 12 }}>
+            {error}
+          </p>
+        )}
         <button className="btn btn-pr" style={{ marginTop: 16 }} onClick={handleSave} disabled={saving || !sections}>
           {saving ? "Kaydediliyor..." : "Kaydet"}
         </button>

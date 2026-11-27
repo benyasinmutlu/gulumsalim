@@ -2,12 +2,25 @@
 
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
-import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
+import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorProfile } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 import CloseAccountButton from "./close-account-button";
+
+// bkz. mağaza UI denetimi VU-14: API'nin İngilizce Zod mesajları yerine alan
+// adını söyleyen Türkçe ön kontrol (sınırlar vendor-auth.schemas.ts ile aynı).
+function shippingValidationError(fields: { name: string; phone: string; city: string; district: string; address: string }): string | null {
+  if (fields.name.trim().length < 2) return "Yetkili ad soyad en az 2 karakter olmalıdır.";
+  if (fields.phone.trim().length < 10) return "Telefon numarası en az 10 karakter olmalıdır.";
+  if (fields.city.trim().length < 2) return "İl en az 2 karakter olmalıdır.";
+  if (fields.district.trim().length < 2) return "İlçe en az 2 karakter olmalıdır.";
+  if (fields.address.trim().length < 5) return "Açık adres en az 5 karakter olmalıdır.";
+  return null;
+}
 
 export default function SettingsForm() {
   const [vendor, setVendor] = useState<VendorProfile | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
   const [bankName, setBankName] = useState("");
   const [bankIban, setBankIban] = useState("");
@@ -36,8 +49,12 @@ export default function SettingsForm() {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  useEffect(() => {
-    fetchJson<VendorProfile>("/vendor/auth/me").then((v) => {
+  // bkz. mağaza UI denetimi VU-5: yükleme hatasında sonsuz "Yükleniyor..."
+  // yerine hata + "Tekrar Dene"; 401'de giriş sayfasına yönlendirilir.
+  async function loadVendor() {
+    setLoadError(null);
+    try {
+      const v = await fetchJson<VendorProfile>("/vendor/auth/me");
       setVendor(v);
       setPhone(v.phone ?? "");
       setBankName(v.bankName ?? "");
@@ -50,7 +67,13 @@ export default function SettingsForm() {
       setShippingCity(v.shippingCity ?? "");
       setShippingDistrict(v.shippingDistrict ?? "");
       setShippingAddressLine(v.shippingAddressLine ?? "");
-    });
+    } catch (err) {
+      setLoadError(handleVendorApiError(err, "Ayarlar yüklenemedi"));
+    }
+  }
+
+  useEffect(() => {
+    loadVendor();
   }, []);
 
   async function handleBankSubmit(e: FormEvent) {
@@ -74,7 +97,7 @@ export default function SettingsForm() {
       setBankCurrentPassword("");
       setBankOwnershipConfirmed(false);
     } catch (err) {
-      setBankMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Kaydedilemedi" });
+      setBankMessage({ type: "err", text: handleVendorApiError(err, "Kaydedilemedi") });
     } finally {
       setSavingBank(false);
     }
@@ -82,8 +105,19 @@ export default function SettingsForm() {
 
   async function handleShippingSubmit(e: FormEvent) {
     e.preventDefault();
-    setSavingShipping(true);
     setShippingMessage(null);
+    const invalid = shippingValidationError({
+      name: shippingContactName,
+      phone: shippingContactPhone,
+      city: shippingCity,
+      district: shippingDistrict,
+      address: shippingAddressLine,
+    });
+    if (invalid) {
+      setShippingMessage({ type: "err", text: invalid });
+      return;
+    }
+    setSavingShipping(true);
     try {
       const updated = await mutateJson<VendorProfile>("/vendor/auth/me", "PATCH", {
         shippingContactName,
@@ -95,7 +129,7 @@ export default function SettingsForm() {
       setVendor(updated);
       setShippingMessage({ type: "ok", text: "Kargo gönderim adresi kaydedildi." });
     } catch (err) {
-      setShippingMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Kaydedilemedi" });
+      setShippingMessage({ type: "err", text: handleVendorApiError(err, "Kaydedilemedi") });
     } finally {
       setSavingShipping(false);
     }
@@ -120,15 +154,36 @@ export default function SettingsForm() {
       setNewPassword("");
       setConfirmPassword("");
     } catch (err) {
-      setPasswordMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Şifre güncellenemedi" });
+      setPasswordMessage({ type: "err", text: handleVendorApiError(err, "Şifre güncellenemedi") });
     } finally {
       setSavingPassword(false);
     }
   }
 
   if (!vendor) {
-    return <div className="card"><div className="card-body">Yükleniyor...</div></div>;
+    return (
+      <div className="card">
+        <div className="card-body">
+          {loadError ? (
+            <div className="alert alert-er" role="alert">
+              <i className="fas fa-exclamation-circle" /> {loadError}
+              <button type="button" className="btn btn-sec btn-sm" onClick={() => void loadVendor()} style={{ marginLeft: 12 }}>
+                Tekrar Dene
+              </button>
+            </div>
+          ) : (
+            "Yükleniyor..."
+          )}
+        </div>
+      </div>
+    );
   }
+
+  // bkz. mağaza UI denetimi VU-4: bireysel satıcı panele müşteri hesabıyla
+  // girer; ayrı bir satıcı şifresi kullanmaz. Banka değişikliğinde istenen
+  // şifre Gülüm Şalım müşteri hesabının şifresidir (API bunu kabul ediyor) ve
+  // satıcı "Şifre Değiştir" kartı bireysel satıcıda gösterilmez.
+  const isIndividual = vendor.vendorType === "individual";
 
   const bankDetailsChanged =
     bankName.trim() !== (vendor.bankName ?? "").trim()
@@ -143,10 +198,14 @@ export default function SettingsForm() {
         </div>
         <div className="card-body">
           <form className="fc" onSubmit={handleBankSubmit}>
-            <div className="fg">
-              <label>E-Posta</label>
-              <input className="fi" type="email" value={vendor.email} disabled />
-            </div>
+            {/* Bireysel satıcının satıcı e-postası "+ind" ekli iç adrestir (bkz.
+                layout.tsx); müşteriye garip görünmemesi için gösterilmez. */}
+            {!isIndividual && (
+              <div className="fg">
+                <label>E-Posta</label>
+                <input className="fi" type="email" value={vendor.email} disabled />
+              </div>
+            )}
             <div className="fg">
               <label>Telefon</label>
               <input className="fi" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="05xx xxx xx xx" />
@@ -172,9 +231,16 @@ export default function SettingsForm() {
               <input className="fi" value={bankAccountHolder} onChange={(e) => setBankAccountHolder(e.target.value)} />
             </div>
             <div className="fg">
-              <label>Mevcut Şifre <span className="req">*</span></label>
-              <input className="fi" type="password" required={bankDetailsChanged} value={bankCurrentPassword} onChange={(e) => setBankCurrentPassword(e.target.value)} autoComplete="current-password" />
-              <small>{bankDetailsChanged ? "Banka hesabı değişikliği için yeniden doğrulama zorunludur." : "Yalnız banka hesabını değiştirirken gereklidir."}</small>
+              <label htmlFor="bank-current-password">
+                {isIndividual ? "Gülüm Şalım Hesap Şifreniz" : "Mevcut Şifre"} <span className="req">*</span>
+              </label>
+              <input id="bank-current-password" className="fi" type="password" required={bankDetailsChanged} value={bankCurrentPassword} onChange={(e) => setBankCurrentPassword(e.target.value)} autoComplete="current-password" />
+              <small>
+                {isIndividual
+                  ? "Siteye müşteri olarak giriş yaparken kullandığınız şifre. "
+                  : ""}
+                {bankDetailsChanged ? "Banka hesabı değişikliği için yeniden doğrulama zorunludur." : "Yalnız banka hesabını değiştirirken gereklidir."}
+              </small>
             </div>
             <label className="ga-consent">
               <input type="checkbox" required={bankDetailsChanged} checked={bankOwnershipConfirmed} onChange={(e) => setBankOwnershipConfirmed(e.target.checked)} />
@@ -234,9 +300,20 @@ export default function SettingsForm() {
 
       <div className="card">
         <div className="ch">
-          <h3><i className="fas fa-lock" style={{ color: "var(--pr)" }} /> Şifre Değiştir</h3>
+          <h3>
+            <i className="fas fa-lock" style={{ color: "var(--pr)" }} /> {isIndividual ? "Hesap" : "Şifre Değiştir"}
+          </h3>
         </div>
         <div className="card-body">
+          {isIndividual ? (
+            <p style={{ fontSize: "0.85rem", color: "var(--tx2)", margin: 0 }}>
+              Satıcı panelinize Gülüm Şalım müşteri hesabınızla giriş yapıyorsunuz; ayrı bir satıcı şifreniz yok. Şifrenizi{" "}
+              <Link href="/hesabim" style={{ color: "var(--pr)", fontWeight: 600 }}>
+                Hesabım
+              </Link>{" "}
+              sayfasından değiştirebilirsiniz.
+            </p>
+          ) : (
           <form className="fc" onSubmit={handlePasswordSubmit}>
             <div className="fg">
               <label>Mevcut Şifre <span className="req">*</span></label>
@@ -259,6 +336,7 @@ export default function SettingsForm() {
               </button>
             </div>
           </form>
+          )}
           <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--br)" }}>
             <div style={{ fontSize: 12, color: "var(--tx3)", marginBottom: 8 }}>
               Mağaza görünümü, logo ve sosyal medya için:

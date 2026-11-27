@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorReview } from "@/lib/types";
 import StarRating from "@/components/star-rating";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 
 type RatingFilter = "all" | "positive" | "negative" | "unanswered" | 1 | 2 | 3 | 4 | 5;
 type SortKey = "newest" | "lowest" | "highest";
@@ -16,23 +17,37 @@ export default function ReviewsInbox() {
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>("all");
   const [productFilter, setProductFilter] = useState<number | "all">("all");
   const [sort, setSort] = useState<SortKey>("newest");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [replyError, setReplyError] = useState<string | null>(null);
 
+  // bkz. mağaza UI denetimi VU-5: yükleme hatasında sonsuz "Yükleniyor..."
+  // yerine hata + "Tekrar Dene"; 401'de giriş sayfasına yönlendirilir.
   async function load() {
-    setReviews(await fetchJson<VendorReview[]>("/vendor/reviews"));
+    try {
+      setReviews(await fetchJson<VendorReview[]>("/vendor/reviews"));
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(handleVendorApiError(err, "Değerlendirmeler yüklenemedi"));
+    }
   }
 
   useEffect(() => {
     load();
   }, []);
 
+  // bkz. mağaza UI denetimi VU-9: iletişim bilgisi filtresi (telefon/IBAN/
+  // e-posta) yanıtı 400 ile reddeder; mesaj gösterilir, taslak korunur.
   async function submitReply(id: number) {
     if (draftReply.trim().length === 0) return;
     setBusyId(id);
+    setReplyError(null);
     try {
       await mutateJson(`/vendor/reviews/${id}`, "PATCH", { reply: draftReply.trim() });
       setDraftId(null);
       setDraftReply("");
       await load();
+    } catch (err) {
+      setReplyError(handleVendorApiError(err, "Yanıt gönderilemedi"));
     } finally {
       setBusyId(null);
     }
@@ -170,7 +185,18 @@ export default function ReviewsInbox() {
         </div>
 
         {reviews === null ? (
-          <div className="card-body">Yükleniyor...</div>
+          <div className="card-body">
+            {loadError ? (
+              <div className="alert alert-er" role="alert">
+                <i className="fas fa-exclamation-circle" /> {loadError}
+                <button type="button" className="btn btn-sec btn-sm" onClick={() => void load()} style={{ marginLeft: 12 }}>
+                  Tekrar Dene
+                </button>
+              </div>
+            ) : (
+              "Yükleniyor..."
+            )}
+          </div>
         ) : reviews.length === 0 ? (
           <div className="empty">
             <i className="fas fa-star" />
@@ -214,13 +240,18 @@ export default function ReviewsInbox() {
                       </div>
                     ) : draftId === r.id ? (
                       <div style={{ marginTop: 10 }}>
-                        <textarea className="fi" rows={2} placeholder="Yanıtınızı yazın..." value={draftReply} onChange={(e) => setDraftReply(e.target.value)} />
+                        <textarea className="fi" rows={2} maxLength={1000} placeholder="Yanıtınızı yazın..." value={draftReply} onChange={(e) => setDraftReply(e.target.value)} />
+                        {replyError && (
+                          <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: 6 }}>
+                            {replyError}
+                          </p>
+                        )}
                         <button className="btn btn-pr btn-sm" style={{ marginTop: 8 }} disabled={busyId === r.id} onClick={() => submitReply(r.id)}>
                           {busyId === r.id ? "Gönderiliyor..." : "Yanıtla"}
                         </button>
                       </div>
                     ) : (
-                      <button className="btn btn-sec btn-sm" style={{ marginTop: 10 }} onClick={() => { setDraftId(r.id); setDraftReply(""); }}>
+                      <button className="btn btn-sec btn-sm" style={{ marginTop: 10 }} onClick={() => { setDraftId(r.id); setDraftReply(""); setReplyError(null); }}>
                         Yanıtla
                       </button>
                     )}

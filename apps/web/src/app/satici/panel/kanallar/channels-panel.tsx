@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
+import { fetchJson, mutateJson } from "@/lib/client-api";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
+import ConfirmDialog from "../confirm-dialog";
 import FeedSourcesPanel from "./feed-sources-panel";
 
 type SalesChannel = "trendyol" | "ikas" | "ticimax";
@@ -31,20 +33,22 @@ interface IntegrationStatus {
 }
 
 // Kanal başına istenen API kimlik alanları (satıcı kendi hesabından girer).
-const CRED_FIELDS: Record<SalesChannel, { name: string; label: string; placeholder?: string }[]> = {
+// bkz. mağaza UI denetimi VU-25: gizli anahtarlar düz metin kutusunda
+// görünmesin, tarayıcı otomatik doldurma/kaydetme önerisi yapmasın.
+const CRED_FIELDS: Record<SalesChannel, { name: string; label: string; placeholder?: string; secret?: boolean }[]> = {
   trendyol: [
     { name: "supplierId", label: "Supplier ID (Satıcı ID)" },
-    { name: "apiKey", label: "API Key" },
-    { name: "apiSecret", label: "API Secret" },
+    { name: "apiKey", label: "API Key", secret: true },
+    { name: "apiSecret", label: "API Secret", secret: true },
   ],
   ikas: [
     { name: "clientId", label: "Client ID" },
-    { name: "clientSecret", label: "Client Secret" },
+    { name: "clientSecret", label: "Client Secret", secret: true },
     { name: "storeName", label: "Mağaza adı", placeholder: "magaza (magaza.myikas.com)" },
   ],
   ticimax: [
     { name: "siteUrl", label: "Ticimax mağaza adresi", placeholder: "https://magazaniz.com" },
-    { name: "memberCode", label: "Web servis üye kodu" },
+    { name: "memberCode", label: "Web servis üye kodu", secret: true },
   ],
 };
 interface VendorProductLite {
@@ -74,33 +78,46 @@ export default function ChannelsPanel() {
   const [barcode, setBarcode] = useState("");
   const [externalProductId, setExternalProductId] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   async function load() {
-    const [l, s] = await Promise.all([
-      fetchJson<ChannelListing[]>("/vendor/channel-listings"),
-      fetchJson<IntegrationStatus>("/vendor/integrations/status"),
-    ]);
-    setListings(l);
-    setStatus(s);
+    try {
+      const [l, s] = await Promise.all([
+        fetchJson<ChannelListing[]>("/vendor/channel-listings"),
+        fetchJson<IntegrationStatus>("/vendor/integrations/status"),
+      ]);
+      setListings(l);
+      setStatus(s);
+      setListError(null);
+    } catch (err) {
+      setListings((prev) => prev ?? []);
+      setListError(handleVendorApiError(err, "Kanal bilgileri yüklenemedi."));
+    }
   }
 
   useEffect(() => {
-    load().catch(() => setListings([]));
+    load();
     fetchJson<VendorProductLite[]>("/vendor/products")
       .then((p) => setProducts(p.map((x) => ({ id: x.id, name: x.name }))))
       .catch(() => {});
   }, []);
 
   async function toggle(l: ChannelListing) {
-    await mutateJson(`/vendor/channel-listings/${l.id}`, "PATCH", { enabled: !l.enabled });
-    await load();
+    setListError(null);
+    try {
+      await mutateJson(`/vendor/channel-listings/${l.id}`, "PATCH", { enabled: !l.enabled });
+      await load();
+    } catch (err) {
+      setListError(handleVendorApiError(err, "Eşleme durumu güncellenemedi."));
+    }
   }
 
   // --- Kanal bağlantısı (per-vendor API anahtarı) ---
   const [creds, setCreds] = useState<Record<SalesChannel, Record<string, string>>>({ trendyol: {}, ikas: {}, ticimax: {} });
   const [busyCh, setBusyCh] = useState<string | null>(null);
   const [chError, setChError] = useState<Record<string, string | null>>({});
+  const [confirmDisconnect, setConfirmDisconnect] = useState<SalesChannel | null>(null);
 
   async function connectChannel(ch: SalesChannel) {
     setBusyCh(ch);
@@ -110,18 +127,24 @@ export default function ChannelsPanel() {
       setCreds((c) => ({ ...c, [ch]: {} }));
       await load();
     } catch (err) {
-      setChError((e) => ({ ...e, [ch]: err instanceof Error ? err.message : "Bağlantı doğrulanamadı." }));
+      setChError((e) => ({ ...e, [ch]: handleVendorApiError(err, "Bağlantı doğrulanamadı.") }));
     } finally {
       setBusyCh(null);
     }
   }
+  // bkz. mağaza UI denetimi VU-25: bağlantıyı kaldırma onay ister ve hatası
+  // yutulmaz (önceden catch yoktu, buton sessizce yeniden açılıyordu).
   async function disconnectChannel(ch: SalesChannel) {
     setBusyCh(ch);
+    setChError((e) => ({ ...e, [ch]: null }));
     try {
       await mutateJson(`/vendor/integrations/${ch}/disconnect`, "POST", {});
       await load();
+    } catch (err) {
+      setChError((e) => ({ ...e, [ch]: handleVendorApiError(err, "Bağlantı kaldırılamadı.") }));
     } finally {
       setBusyCh(null);
+      setConfirmDisconnect(null);
     }
   }
   async function testChannel(ch: SalesChannel) {
@@ -131,7 +154,7 @@ export default function ChannelsPanel() {
       await mutateJson(`/vendor/integrations/${ch}/test`, "POST", {});
       await load();
     } catch (err) {
-      setChError((e) => ({ ...e, [ch]: err instanceof Error ? err.message : "Bağlantı testi başarısız." }));
+      setChError((e) => ({ ...e, [ch]: handleVendorApiError(err, "Bağlantı testi başarısız.") }));
     } finally {
       setBusyCh(null);
     }
@@ -154,7 +177,7 @@ export default function ChannelsPanel() {
       setProductId("");
       await load();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Eşleme eklenemedi.");
+      setError(handleVendorApiError(err, "Eşleme eklenemedi."));
     } finally {
       setSaving(false);
     }
@@ -188,11 +211,12 @@ export default function ChannelsPanel() {
                     style={{ fontSize: 13, padding: "7px 14px", borderRadius: 8, border: "1px solid #ddd", background: "transparent", cursor: "pointer" }}>
                     {busyCh === ch ? "…" : "Bağlantıyı Test Et"}
                   </button>
-                  <button type="button" onClick={() => disconnectChannel(ch)} disabled={busyCh === ch}
+                  <button type="button" onClick={() => setConfirmDisconnect(ch)} disabled={busyCh === ch}
                     style={{ fontSize: 13, padding: "7px 14px", borderRadius: 8, border: "1px solid #f0c6c6", background: "transparent", color: "#b3261e", cursor: "pointer" }}>
                     Bağlantıyı Kaldır
                   </button>
                   {st?.status === "error" && st?.lastError && <span style={{ color: "#b3261e", fontSize: 12.5 }}>{st.lastError}</span>}
+                  {chError[ch] && <span role="alert" style={{ color: "#b3261e", fontSize: 12.5 }}>{chError[ch]}</span>}
                 </div>
               ) : (
                 <div style={{ marginTop: 12 }}>
@@ -201,13 +225,19 @@ export default function ChannelsPanel() {
                   </p>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 8 }}>
                     {CRED_FIELDS[ch].map((f) => (
-                      <input
-                        key={f.name}
-                        value={creds[ch][f.name] ?? ""}
-                        placeholder={f.placeholder ?? f.label}
-                        onChange={(e) => setCreds((c) => ({ ...c, [ch]: { ...c[ch], [f.name]: e.target.value } }))}
-                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #ddd", fontSize: 13 }}
-                      />
+                      <label key={f.name} style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5, color: "#555" }}>
+                        {f.label}
+                        <input
+                          name={`${ch}-${f.name}`}
+                          type={f.secret ? "password" : "text"}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={creds[ch][f.name] ?? ""}
+                          placeholder={f.placeholder}
+                          onChange={(e) => setCreds((c) => ({ ...c, [ch]: { ...c[ch], [f.name]: e.target.value } }))}
+                          style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #ddd", fontSize: 13 }}
+                        />
+                      </label>
                     ))}
                   </div>
                   {chError[ch] && <p style={{ color: "#b3261e", fontSize: 12.5, margin: "8px 0 0" }}>{chError[ch]}</p>}
@@ -223,6 +253,11 @@ export default function ChannelsPanel() {
       </div>
 
       {/* Listing tablosu */}
+      {listError && (
+        <p role="alert" style={{ color: "#b3261e", fontSize: 13, margin: "0 0 10px" }}>
+          {listError}
+        </p>
+      )}
       {listings === null ? (
         <p style={{ color: "#999" }}>Yükleniyor…</p>
       ) : listings.length === 0 ? (
@@ -312,6 +347,21 @@ export default function ChannelsPanel() {
           </button>
         </div>
       </form>
+
+      <ConfirmDialog
+        open={confirmDisconnect !== null}
+        title={confirmDisconnect ? `${CHANNEL_LABEL[confirmDisconnect]} bağlantısı kaldırılsın mı?` : ""}
+        confirmLabel="Bağlantıyı Kaldır"
+        danger
+        busy={confirmDisconnect !== null && busyCh === confirmDisconnect}
+        onConfirm={() => confirmDisconnect && void disconnectChannel(confirmDisconnect)}
+        onClose={() => setConfirmDisconnect(null)}
+      >
+        <p>
+          Kayıtlı API bilgileriniz silinir ve bu kanala stok senkronizasyonu durur. Yeniden bağlanmak için API bilgilerini tekrar
+          girmeniz gerekir.
+        </p>
+      </ConfirmDialog>
     </div>
   );
 }

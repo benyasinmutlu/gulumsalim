@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
+import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { VendorStoreSlide } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 import ImageDropPreview from "@/components/image-drop-preview";
 
 interface Props {
@@ -19,8 +20,14 @@ export default function SlidesManager({ onSaved }: Props) {
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // bkz. mağaza UI denetimi VU-5: yükleme/silme hataları gösterilir; 401'de
+  // giriş sayfasına yönlendirilir.
   async function load() {
-    setSlides(await fetchJson<VendorStoreSlide[]>("/vendor/store-slides"));
+    try {
+      setSlides(await fetchJson<VendorStoreSlide[]>("/vendor/store-slides"));
+    } catch (err) {
+      setError(handleVendorApiError(err, "Slaytlar yüklenemedi"));
+    }
   }
 
   useEffect(() => {
@@ -50,16 +57,21 @@ export default function SlidesManager({ onSaved }: Props) {
       await load();
       onSaved?.();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Slayt eklenemedi");
+      setError(handleVendorApiError(err, "Slayt eklenemedi"));
     } finally {
       setUploading(false);
     }
   }
 
   async function handleDelete(id: number) {
-    await mutateJson(`/vendor/store-slides/${id}`, "DELETE");
-    await load();
-    onSaved?.();
+    setError(null);
+    try {
+      await mutateJson(`/vendor/store-slides/${id}`, "DELETE");
+      await load();
+      onSaved?.();
+    } catch (err) {
+      setError(handleVendorApiError(err, "Slayt silinemedi"));
+    }
   }
 
   return (
@@ -73,7 +85,7 @@ export default function SlidesManager({ onSaved }: Props) {
         </p>
 
         {slides === null ? (
-          <p>Yükleniyor...</p>
+          error ? null : <p>Yükleniyor...</p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
             {slides.map((s) => (

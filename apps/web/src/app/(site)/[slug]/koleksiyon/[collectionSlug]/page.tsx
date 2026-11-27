@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { apiFetch } from "@/lib/api";
+import { SITE_ORIGIN } from "@/lib/env";
 import type { ProductListItem, PublicVendorCollection, PublicVendorProfile } from "@/lib/types";
 import ProductCard from "@/components/product-card";
 
@@ -28,9 +29,23 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug, collectionSlug } = await params;
   const data = await getCollection(slug, collectionSlug);
   if (!data) return { title: "Koleksiyon bulunamadı" };
+  // bkz. mağaza UI denetimi VU-13: kök layout'un canonical'ı (anasayfa) miras
+  // alınıyordu; her koleksiyon sayfası anasayfanın kopyası sayılıyordu.
+  const canonical = `${SITE_ORIGIN}/${data.vendor.storeSlug}/koleksiyon/${data.collection.slug}`;
+  const title = data.collection.seoTitle || `${data.collection.name} | ${data.vendor.storeName} | Gülüm Şalım`;
+  const description = data.collection.seoDescription || data.collection.description || undefined;
+  const image = data.collection.coverImage || data.vendor.logo;
   return {
-    title: data.collection.seoTitle || `${data.collection.name} | ${data.vendor.storeName} | Gülüm Şalım`,
-    description: data.collection.seoDescription || data.collection.description || undefined,
+    title,
+    description,
+    alternates: { canonical },
+    openGraph: {
+      title,
+      description,
+      type: "website",
+      url: canonical,
+      ...(image ? { images: [{ url: image, alt: data.collection.name }] } : {}),
+    },
   };
 }
 

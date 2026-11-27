@@ -2,8 +2,10 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
+import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorEarning, VendorFinanceRefund, VendorPayout, VendorWallet } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
+import { refundStatusBadge } from "../refund-status";
 
 const STATUS_LABEL: Record<VendorPayout["status"], string> = {
   pending: "Bekliyor",
@@ -15,12 +17,6 @@ const STATUS_CLASS: Record<VendorPayout["status"], string> = {
   pending: "warn",
   paid: "success",
   rejected: "danger",
-};
-
-const REFUND_STATUS: Record<VendorFinanceRefund["status"], [string, string]> = {
-  pending: ["warn", "Bekliyor"],
-  approved: ["success", "Onaylandı"],
-  rejected: ["danger", "Reddedildi"],
 };
 
 function tl(value: string) {
@@ -57,7 +53,7 @@ export default function FinancePanel() {
       setIban((current) => current || w.bankIban || "");
       setAccountHolder((current) => current || w.bankAccountHolder || "");
     } catch (err) {
-      setLoadError(err instanceof ClientApiError ? err.message : "Finans bilgileri yüklenemedi");
+      setLoadError(handleVendorApiError(err, "Finans bilgileri yüklenemedi"));
     }
   }
 
@@ -90,7 +86,7 @@ export default function FinancePanel() {
       setNote("");
       await load();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Talep oluşturulamadı");
+      setError(handleVendorApiError(err, "Talep oluşturulamadı"));
     } finally {
       setLoading(false);
     }
@@ -186,8 +182,10 @@ export default function FinancePanel() {
                       </td>
                       <td style={{ fontSize: 12, color: "var(--tx2)" }}>{e.productName ?? "—"}</td>
                       <td style={{ fontWeight: 700, color: "var(--ok)" }}>{tl(e.netAmount)}</td>
+                      {/* bkz. mağaza UI denetimi VU-23: kazanç teslimatta cüzdana
+                          eklenir; banka ödemesi ayrıca "Ödeme Talepleri"nde izlenir. */}
                       <td>
-                        <span className="st st-success">Ödendi</span>
+                        <span className="st st-success">Bakiyeye eklendi</span>
                       </td>
                     </tr>
                   ))}
@@ -294,7 +292,7 @@ export default function FinancePanel() {
             ) : (
               <div style={{ display: "flex", flexDirection: "column" }}>
                 {refunds.map((r) => {
-                  const [cls, label] = REFUND_STATUS[r.status];
+                  const { cls, label } = refundStatusBadge(r.status);
                   return (
                     <div key={r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", borderBottom: "1px solid var(--br)" }}>
                       <div>

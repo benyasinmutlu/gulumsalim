@@ -1,18 +1,38 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { apiFetchJson } from "@/lib/api";
-import type { PublicVendorListItem, ProductListResponse, VendorStorefront } from "@/lib/types";
+import { SITE_ORIGIN } from "@/lib/env";
+import type { PublicVendorListItem, ProductListResponse } from "@/lib/types";
 import StoresFilterBar from "./stores-filter-bar";
-import VendorDiscoverShelf from "@/components/vendor-discover-shelf";
+import VendorDiscoverShelf, { vendorAvgRating } from "@/components/vendor-discover-shelf";
 
 interface Props {
-  searchParams: Promise<{ s?: string; sort?: string; verified?: string }>;
+  searchParams: Promise<{ s?: string; sort?: string; verified?: string; sayfa?: string }>;
 }
 
-export const metadata: Metadata = {
-  title: "Mağazalar | Gülüm Şalım",
-  description: "Gülüm Şalım'daki tüm satıcı mağazalarını keşfedin, favori butiklerinizi takip edin.",
-};
+// bkz. mağaza UI denetimi VU-15: her mağaza için bir arama isteği atıldığından
+// tek render'daki istek sayısı sayfa başına bu kadar mağazayla sınırlanır.
+const VENDORS_PER_PAGE = 12;
+
+function parsePage(value: string | undefined): number {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 1 ? n : 1;
+}
+
+// bkz. mağaza UI denetimi VU-13: kök layout'un canonical'ı (anasayfa) miras
+// alınıyordu; Google /magazalar'ı anasayfanın kopyası sayıyordu.
+export async function generateMetadata({ searchParams }: Props): Promise<Metadata> {
+  const page = parsePage((await searchParams).sayfa);
+  const canonical = page > 1 ? `${SITE_ORIGIN}/magazalar?sayfa=${page}` : `${SITE_ORIGIN}/magazalar`;
+  const title = "Mağazalar | Gülüm Şalım";
+  const description = "Gülüm Şalım'daki tüm satıcı mağazalarını keşfedin, favori butiklerinizi takip edin.";
+  return {
+    title,
+    description,
+    alternates: { canonical },
+    openGraph: { title, description, type: "website", url: canonical },
+  };
+}
 
 async function getVendors(): Promise<PublicVendorListItem[]> {
   try {
@@ -28,21 +48,17 @@ const SHELF_PRODUCT_LIMIT = 8;
 // GET /products?vendor=&sort=popular ucu zaten var (Meilisearch tarafında
 // puan bazlı sıralama, bkz. catalog.search.ts SORT_MAP), burada yeniden
 // kullanılıyor - yeni bir backend ucu gerekmiyor.
+// bkz. mağaza UI denetimi VU-15: eskiden arama boş/başarısız dönünce
+// GET /vendors/:slug'a düşülüyordu; o uç mağaza ziyaret sayacını artırıp
+// ziyaret olayı yazdığı için her /magazalar görüntülemesi tüm mağazalara sahte
+// "ziyaretçi" ekliyordu. Artık ikinci istek yok; ürün alınamazsa raf yalnız
+// mağaza bağlantısıyla gösterilir.
 async function getPopularProducts(storeSlug: string) {
   try {
     const res = await apiFetchJson<ProductListResponse>(
       `/products?vendor=${encodeURIComponent(storeSlug)}&sort=popular&limit=${SHELF_PRODUCT_LIMIT}`,
     );
-    if (res.items.length > 0) return res.items;
-  } catch {
-    // Arama indeksi gecici olarak kullanilamazsa asagidaki DB-backed magazaya
-    // ozel urun ucuna duseriz.
-  }
-  try {
-    const storefront = await apiFetchJson<VendorStorefront>(
-      `/vendors/${encodeURIComponent(storeSlug)}?limit=${SHELF_PRODUCT_LIMIT}`,
-    );
-    return storefront.products.items;
+    return res.items;
   } catch {
     return [];
   }
@@ -52,7 +68,7 @@ function sortVendors(vendors: PublicVendorListItem[], sort: string): PublicVendo
   const sorted = [...vendors];
   switch (sort) {
     case "rating":
-      return sorted.sort((a, b) => (b.avgRating ?? 0) - (a.avgRating ?? 0));
+      return sorted.sort((a, b) => (vendorAvgRating(b.avgRating) ?? 0) - (vendorAvgRating(a.avgRating) ?? 0));
     case "products":
       return sorted.sort((a, b) => b.productCount - a.productCount);
     case "followers":
@@ -74,16 +90,27 @@ function sortVendors(vendors: PublicVendorListItem[], sort: string): PublicVendo
 // yerine, her mağaza için popüler ürünlerini gösteren bir raf (bkz.
 // VendorDiscoverShelf, CategoryDealShelf ile aynı .deal-shelf görsel dili).
 export default async function StoresPage({ searchParams }: Props) {
-  const { s, sort = "newest", verified } = await searchParams;
+  const { s, sort = "newest", verified, sayfa } = await searchParams;
   const allVendors = await getVendors();
   let vendors = s ? allVendors.filter((v) => v.storeName.toLocaleLowerCase("tr-TR").includes(s.toLocaleLowerCase("tr-TR"))) : allVendors;
   if (verified === "1") vendors = vendors.filter((v) => v.isVerified);
   vendors = sortVendors(vendors, sort).filter((v) => v.productCount > 0);
 
+  const pageCount = Math.max(1, Math.ceil(vendors.length / VENDORS_PER_PAGE));
+  const page = Math.min(parsePage(sayfa), pageCount);
+  const pageVendors = vendors.slice((page - 1) * VENDORS_PER_PAGE, page * VENDORS_PER_PAGE);
   const shelves = await Promise.all(
-    vendors.map(async (v) => ({ vendor: v, products: await getPopularProducts(v.storeSlug) })),
+    pageVendors.map(async (v) => ({ vendor: v, products: await getPopularProducts(v.storeSlug) })),
   );
-  const nonEmptyShelves = shelves.filter((shelf) => shelf.products.length > 0);
+  const pageHref = (target: number) => {
+    const params = new URLSearchParams();
+    if (s) params.set("s", s);
+    if (sort !== "newest") params.set("sort", sort);
+    if (verified === "1") params.set("verified", "1");
+    if (target > 1) params.set("sayfa", String(target));
+    const query = params.toString();
+    return query ? `/magazalar?${query}` : "/magazalar";
+  };
 
   return (
     <main className="main-content">
@@ -118,17 +145,35 @@ export default async function StoresPage({ searchParams }: Props) {
       </section>
 
       <div className="container-hero">
-        <div className="stores-result-count">{nonEmptyShelves.length} mağaza bulundu</div>
-        {nonEmptyShelves.length === 0 ? (
+        <div className="stores-result-count">{vendors.length} mağaza bulundu</div>
+        {shelves.length === 0 ? (
           <div className="empty-state">
             <i className="fas fa-store-slash" aria-hidden />
             <p>Bu aramaya uygun mağaza bulunamadı.</p>
           </div>
         ) : (
           <div>
-            {nonEmptyShelves.map(({ vendor, products }) => (
+            {shelves.map(({ vendor, products }) => (
               <VendorDiscoverShelf key={vendor.id} vendor={vendor} products={products} />
             ))}
+          </div>
+        )}
+        {pageCount > 1 && (
+          <div className="product-pagination">
+            <div>
+              {page > 1 && (
+                <Link href={pageHref(page - 1)} className="btn btn-secondary">
+                  <i className="fas fa-arrow-left" /> Önceki Sayfa
+                </Link>
+              )}
+            </div>
+            <div>
+              {page < pageCount && (
+                <Link href={pageHref(page + 1)} className="btn btn-secondary">
+                  Sonraki Sayfa <i className="fas fa-arrow-right" />
+                </Link>
+              )}
+            </div>
           </div>
         )}
       </div>

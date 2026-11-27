@@ -1,24 +1,12 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { ClientApiError, mutateJson } from "@/lib/client-api";
+import { mutateJson } from "@/lib/client-api";
 import ConsentModal from "@/components/consent-modal";
 import ConsentDocumentCard from "@/components/consent-document-card";
+import { formErrorMessage, slugify, slugifyDraft } from "../vendor-form-helpers";
 
 const VENDOR_CONSENT_SLUGS = ["satici-uyelik-sozlesmesi", "satici-komisyon-politikasi", "yasakli-urunler-politikasi", "kvkk"];
-
-function slugify(value: string) {
-  return value
-    .toLocaleLowerCase("tr-TR")
-    .replace(/ç/g, "c")
-    .replace(/ğ/g, "g")
-    .replace(/ı/g, "i")
-    .replace(/ö/g, "o")
-    .replace(/ş/g, "s")
-    .replace(/ü/g, "u")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-}
 
 export default function VendorRegisterForm() {
   const [storeName, setStoreName] = useState("");
@@ -52,12 +40,29 @@ export default function VendorRegisterForm() {
       setError("Devam etmek için satıcı belgelerini kabul etmelisiniz");
       return;
     }
+    // bkz. mağaza UI denetimi VU-14/VU-20: adres yazarken sondaki tire
+    // korunur, gönderirken normalize edilir; alan adını söyleyen Türkçe ön
+    // kontrol API'nin İngilizce Zod mesajlarının önüne geçer.
+    const normalizedSlug = slugify(storeSlug);
+    setStoreSlug(normalizedSlug);
+    if (storeName.trim().length < 2) {
+      setError("Mağaza adı en az 2 karakter olmalıdır");
+      return;
+    }
+    if (normalizedSlug.length < 2) {
+      setError("Mağaza adresi en az 2 karakter olmalı; yalnızca küçük harf, rakam ve tire kullanın");
+      return;
+    }
+    if (fullName.trim().length < 2) {
+      setError("Ad soyad en az 2 karakter olmalıdır");
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
       await mutateJson<{ email: string; verificationRequired: boolean }>("/vendor/auth/register", "POST", {
         storeName,
-        storeSlug,
+        storeSlug: normalizedSlug,
         fullName,
         phone: phone || undefined,
         email,
@@ -70,7 +75,7 @@ export default function VendorRegisterForm() {
       // otomatik giriş yapmıyor.
       setSent(true);
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Kayıt başarısız oldu");
+      setError(formErrorMessage(err, "Kayıt başarısız oldu"));
     } finally {
       setLoading(false);
     }
@@ -113,8 +118,9 @@ export default function VendorRegisterForm() {
             value={storeSlug}
             onChange={(e) => {
               setSlugTouched(true);
-              setStoreSlug(slugify(e.target.value));
+              setStoreSlug(slugifyDraft(e.target.value));
             }}
+            onBlur={() => setStoreSlug((current) => slugify(current))}
           />
         </div>
       </div>
