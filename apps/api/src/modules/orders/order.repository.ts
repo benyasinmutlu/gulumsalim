@@ -247,6 +247,8 @@ interface CreateOrderItemInput {
   paymentItemRef: string;
   variantId?: number;
   productNameSnapshot: string;
+  // bkz. satın alma denetimi PF-12: satın alma anındaki beden/renk etiketi.
+  variantLabel?: string;
   unitPrice: string;
   quantity: number;
   total: string;
@@ -266,6 +268,9 @@ interface CreateOrderInput {
   items: CreateOrderItemInput[];
   contractSnapshot?: string;
   contractAcceptedAt?: Date;
+  // bkz. satın alma denetimi PF-8: sözleşme kabulünün delili.
+  contractAcceptedIp?: string;
+  contractAcceptedUserAgent?: string;
   checkoutIdempotencyKey?: string;
   checkoutRequestHash?: string;
 }
@@ -312,6 +317,8 @@ async function createOrderOnce(data: CreateOrderInput) {
         orderNote: data.orderNote,
         contractSnapshot: data.contractSnapshot,
         contractAcceptedAt: data.contractAcceptedAt,
+        contractAcceptedIp: data.contractAcceptedIp,
+        contractAcceptedUserAgent: data.contractAcceptedUserAgent,
         checkoutIdempotencyKey: data.checkoutIdempotencyKey,
         checkoutRequestHash: data.checkoutRequestHash,
       })
@@ -631,13 +638,18 @@ export async function findOrderItemsWithProductInfo(orderId: number) {
 
 // Sipariş detay ekranı (hesabim/siparisler/[orderNumber]) için kalemleri de
 // döner - admin-orders.repository.ts findOrderDetail ile aynı şekil.
-// bkz. satın alma denetimi PF-12: beden/renk order_items.variant_id
-// üzerinden canlı varyant satırından okunur (migration yok, snapshot
-// DEĞİL - satıcı varyantı sonradan yeniden adlandırırsa eski siparişte de
-// yeni ad görünür; kalıcı snapshot ayrı bir migration kararıdır).
-function variantLabelOf(size: string | null, color: string | null): string | null {
+// bkz. satın alma denetimi PF-12: beden/renk satın alma anında
+// order_items.variant_label'a yazılır (0078). O kolondan önceki kalemlerde
+// null'dır; o zaman order_items.variant_id üzerinden canlı varyant
+// satırına düşülür (COALESCE(snapshot, canlı etiket)).
+export function variantLabelOf(size: string | null, color: string | null): string | null {
   const label = [size, color].filter((part): part is string => typeof part === "string" && part.trim().length > 0).join(" / ");
   return label || null;
+}
+
+export function resolveOrderItemVariantLabel(snapshot: string | null, size: string | null, color: string | null): string | null {
+  if (typeof snapshot === "string" && snapshot.trim().length > 0) return snapshot;
+  return variantLabelOf(size, color);
 }
 
 export async function findOrderItemsForDetail(orderId: number) {
@@ -645,6 +657,7 @@ export async function findOrderItemsForDetail(orderId: number) {
     .select({
       id: orderItems.id,
       variantId: orderItems.variantId,
+      variantLabelSnapshot: orderItems.variantLabel,
       variantSize: productVariants.size,
       variantColor: productVariants.color,
       productNameSnapshot: orderItems.productNameSnapshot,
@@ -672,7 +685,10 @@ export async function findOrderItemsForDetail(orderId: number) {
     .leftJoin(productVariants, eq(productVariants.id, orderItems.variantId))
     .leftJoin(productImages, and(eq(productImages.productId, products.id), eq(productImages.isPrimary, true)))
     .where(eq(orderItems.orderId, orderId));
-  return rows.map(({ variantSize, variantColor, ...row }) => ({ ...row, variantLabel: variantLabelOf(variantSize, variantColor) }));
+  return rows.map(({ variantLabelSnapshot, variantSize, variantColor, ...row }) => ({
+    ...row,
+    variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
+  }));
 }
 
 type OrderRow = typeof orders.$inferSelect;

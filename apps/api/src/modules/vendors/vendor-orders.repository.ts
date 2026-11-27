@@ -50,6 +50,9 @@ export async function listVendorOrderItems(vendorId: number) {
       orderNumber: orders.orderNumber,
       productId: orderItems.productId,
       productNameSnapshot: orderItems.productNameSnapshot,
+      // bkz. satın alma denetimi PF-12: satın alma anındaki beden/renk
+      // (0078 öncesi kalemlerde null; panel o zaman canlı varyanta düşer).
+      variantLabel: orderItems.variantLabel,
       variantSize: productVariants.size,
       variantColor: productVariants.color,
       unitPrice: orderItems.unitPrice,

@@ -70,6 +70,21 @@ export interface CheckoutPricingOptions {
   ignoreInvalidCoupon?: boolean;
 }
 
+export interface CheckoutOptions extends CheckoutPricingOptions {
+  // bkz. satın alma denetimi PF-8: sözleşmeyi kabul eden isteğin
+  // User-Agent'ı; IP startCheckout'un buyerIp parametresidir (request.ip).
+  acceptanceUserAgent?: string;
+}
+
+// Sözleşme kabul delili için User-Agent: kontrol karakterleri temizlenir,
+// en fazla 512 karakter saklanır; boşsa hiç yazılmaz.
+export function normalizeAcceptanceUserAgent(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  // eslint-disable-next-line no-control-regex
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  return cleaned ? cleaned.slice(0, 512) : undefined;
+}
+
 function assertPayableTotal(total: number) {
   const kurus = toKurus(total.toFixed(2));
   if (kurus === null || kurus <= 0n) throw new ZeroTotalCheckoutError();
@@ -353,7 +368,7 @@ export async function startCheckout(
   sessionBinding?: string,
   checkoutIdempotencyKey?: string,
   reservePendingOrderSlot?: (customerId: number, orderNumber: string) => Promise<void>,
-  options: CheckoutPricingOptions = {},
+  options: CheckoutOptions = {},
 ) {
   if (cart.length === 0) throw new EmptyCartError();
   const customerContext = await resolveCheckoutCustomerContext(sessionCustomerId, email);
@@ -401,16 +416,16 @@ export async function startCheckout(
       paymentItemRef: randomUUID(),
       variantId: item.variantId,
       productNameSnapshot: item.productName,
+      // bkz. satın alma denetimi PF-12: beden/renk sipariş kalemine donmuş
+      // kopya olarak yazılır (order_items.variant_label) ve sözleşmeye girer.
+      variantLabel: item.variantLabel || undefined,
       unitPrice: item.unitPrice,
       quantity: item.quantity,
       total: item.lineTotal,
     };
   });
 
-  const variantLabels = new Map(hydrated.items.map((item) => [`${item.productId}:${item.variantId ?? 0}`, item.variantLabel]));
-  const { vendorBlocks } = await buildContractVendorBlocks(
-    items.map((item) => ({ ...item, variantLabel: variantLabels.get(`${item.productId}:${item.variantId ?? 0}`) })),
-  );
+  const { vendorBlocks } = await buildContractVendorBlocks(items);
   const buyer = {
     fullName: shippingAddress.fullName,
     phone: shippingAddress.phone,
@@ -491,6 +506,9 @@ export async function startCheckout(
       items,
       contractSnapshot,
       contractAcceptedAt: new Date(),
+      // bkz. satın alma denetimi PF-8: kabul delili (müşteriye dönmez).
+      contractAcceptedIp: buyerIp?.slice(0, 64),
+      contractAcceptedUserAgent: normalizeAcceptanceUserAgent(options.acceptanceUserAgent),
       checkoutIdempotencyKey,
       checkoutRequestHash: requestHash,
     });

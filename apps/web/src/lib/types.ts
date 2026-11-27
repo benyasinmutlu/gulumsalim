@@ -447,6 +447,8 @@ export interface VendorOrderItem {
   productId: number;
   productNameSnapshot: string;
   productImageUrl: string | null;
+  // bkz. satın alma denetimi PF-12: satın alma anındaki beden/renk; eski kalemlerde null.
+  variantLabel?: string | null;
   variantSize: string | null;
   variantColor: string | null;
   unitPrice: string;

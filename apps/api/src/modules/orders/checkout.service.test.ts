@@ -47,6 +47,7 @@ import {
   handlePaymentCallback,
   InvalidContractAcceptanceError,
   maskIdentityNumber,
+  normalizeAcceptanceUserAgent,
   startCheckout,
   ZeroTotalCheckoutError,
 } from "./checkout.service";
@@ -62,7 +63,7 @@ import {
   markOrderPaid,
   markOrderPaymentFailed,
 } from "./order.repository";
-import { retrieveCheckoutForm } from "./iyzico.client";
+import { initializeCheckoutForm, retrieveCheckoutForm } from "./iyzico.client";
 import { emitBehavioralEvent } from "../analytics/events.client";
 import { createGuestCustomer, findCustomerByEmail, findCustomerById } from "../auth/auth.repository";
 import { hydrateCart } from "../cart/cart.service";
@@ -534,6 +535,79 @@ describe("startCheckout contract gate", () => {
       await expect(runCheckout(vi.fn(async () => undefined))).rejects.toBeInstanceOf(CheckoutAttemptClosedError);
       expect(createOrder).not.toHaveBeenCalled();
     });
+  });
+
+  // bkz. satın alma denetimi PF-12 / PF-8.
+  it("stores the variant label snapshot and contract acceptance evidence on the order", async () => {
+    prepareCheckoutMocks();
+    vi.mocked(hydrateCart).mockResolvedValue({
+      items: [{
+        productId: 11,
+        variantId: 101,
+        variantLabel: "M / Siyah",
+        productName: "Test Ürün",
+        productSlug: "test-urun",
+        image: null,
+        unitPrice: "100.00",
+        quantity: 1,
+        lineTotal: "100.00",
+      }],
+    } as never);
+    vi.mocked(createGuestCustomer).mockResolvedValue({ id: 77 } as never);
+    vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
+    vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(null as never);
+    vi.mocked(createOrder).mockResolvedValue({ order: { id: 9, orderNumber: "GS9" }, items: [] } as never);
+    vi.mocked(initializeCheckoutForm).mockResolvedValue({ status: "success", token: "tok", checkoutFormContent: "<form></form>" } as never);
+    const token = createContractAcceptanceToken({
+      version: 1,
+      sessionBinding: "session-binding",
+      identityNumber: "12345678901",
+      cartLines: [{ productId: 11, variantId: 101, quantity: 1 }],
+      buyer: { ...address, email: "guest@example.com" },
+      vendorBlocks: [{
+        vendorId: 3,
+        storeName: "Test Mağaza",
+        legalName: "Test Satıcı",
+        taxId: null,
+        legalAddress: null,
+        items: [{ productNameSnapshot: "Test Ürün", variantLabel: "M / Siyah", unitPrice: "100.00", quantity: 1, total: "100.00" }],
+        lineTotal: "100.00",
+      }],
+      subtotal: "100.00",
+      shippingFee: "0.00",
+      couponCode: null,
+      discountAmount: "0.00",
+      total: "100.00",
+    });
+
+    await expect(startCheckout(
+      undefined,
+      [{ productId: 11, variantId: 101, quantity: 1 }],
+      address,
+      "guest@example.com",
+      undefined,
+      true,
+      undefined,
+      "12345678901",
+      "203.0.113.7",
+      token,
+      "session-binding",
+      "checkout-key-123456789",
+      async () => undefined,
+      { acceptanceUserAgent: "Mozilla/5.0\r\nX-Test: 1" },
+    )).resolves.toEqual({ orderNumber: "GS9", checkoutFormContent: "<form></form>" });
+
+    expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
+      contractAcceptedIp: "203.0.113.7",
+      contractAcceptedUserAgent: "Mozilla/5.0  X-Test: 1",
+      items: [expect.objectContaining({ variantId: 101, variantLabel: "M / Siyah" })],
+    }));
+  });
+
+  it("normalises the acceptance User-Agent", () => {
+    expect(normalizeAcceptanceUserAgent(undefined)).toBeUndefined();
+    expect(normalizeAcceptanceUserAgent("   ")).toBeUndefined();
+    expect(normalizeAcceptanceUserAgent("a".repeat(600))).toHaveLength(512);
   });
 
   // bkz. satın alma denetimi PF-19.
