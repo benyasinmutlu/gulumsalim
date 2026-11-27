@@ -38,6 +38,7 @@ import {
   InvalidTcknError,
   lockedLegalIdentityFields,
   VendorLegalIdentityLockedError,
+  VendorSuspendedError,
   type LegalIdentityField,
 } from "./vendor-auth.service";
 
@@ -129,6 +130,15 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof VendorBannedError) {
         return reply.status(403).send({ error: { message: "Bu satıcı hesabı yasaklanmış" } });
+      }
+      // bkz. mağaza denetimi VU-16.
+      if (err instanceof VendorSuspendedError) {
+        return reply.status(403).send({
+          error: {
+            code: "vendor_suspended",
+            message: "Satıcı hesabınız geçici olarak askıya alınmış. Ayrıntılar ve bekleyen siparişleriniz için destek ekibimizle iletişime geçin.",
+          },
+        });
       }
       if (err instanceof VendorClosedError) {
         return reply.status(403).send({ error: { message: "Bu satıcı hesabı kapatılmış" } });

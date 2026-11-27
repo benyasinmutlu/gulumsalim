@@ -39,9 +39,13 @@ import {
   InvalidTcknError,
   lockedLegalIdentityFields,
   updateVendorAccount,
+  VendorBannedError,
   VendorLegalIdentityLockedError,
+  VendorSuspendedError,
+  verifyVendorCredentials,
   WrongCurrentPasswordError,
 } from "./vendor-auth.service";
+import { findVendorByEmail } from "./vendor.repository";
 
 let customerHash = "";
 let vendorHash = "";
@@ -101,6 +105,22 @@ describe("updateVendorAccount bank change re-auth", () => {
     vi.mocked(findVendorById).mockResolvedValue(vendor({ vendorType: "business", customerId: 9 }) as never);
     await expect(updateVendorAccount(5, { ...bankChange, currentPassword: "musteri-sifre" })).rejects.toBeInstanceOf(WrongCurrentPasswordError);
     expect(findCustomerById).not.toHaveBeenCalled();
+  });
+});
+
+// bkz. mağaza denetimi VU-16.
+describe("verifyVendorCredentials account status", () => {
+  it("reports a suspended vendor as suspended, not banned", async () => {
+    vi.mocked(findVendorByEmail).mockResolvedValue(vendor({ status: "suspended", passwordHash: vendorHash, emailVerifiedAt: new Date() }) as never);
+    await expect(verifyVendorCredentials({ email: "a@example.com", password: "eski-kopya-sifre" })).rejects.toBeInstanceOf(VendorSuspendedError);
+
+    vi.mocked(findVendorByEmail).mockResolvedValue(vendor({ status: "banned", passwordHash: vendorHash, emailVerifiedAt: new Date() }) as never);
+    await expect(verifyVendorCredentials({ email: "a@example.com", password: "eski-kopya-sifre" })).rejects.toBeInstanceOf(VendorBannedError);
+  });
+
+  it("still hides the status behind invalid credentials for a wrong password", async () => {
+    vi.mocked(findVendorByEmail).mockResolvedValue(vendor({ status: "suspended", passwordHash: vendorHash }) as never);
+    await expect(verifyVendorCredentials({ email: "a@example.com", password: "yanlis" })).rejects.not.toBeInstanceOf(VendorSuspendedError);
   });
 });
 
