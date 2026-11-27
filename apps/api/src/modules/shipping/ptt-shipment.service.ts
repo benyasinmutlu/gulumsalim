@@ -337,9 +337,12 @@ export async function refreshPttShipment(vendorId: number, shipmentId: number) {
     throw new PttShipmentValidationError("Bu gönderi henüz PTT'ye kaydedilmemiş");
   }
   const client = configuredClient();
-  const result = existing.shipment.trackingNumber
-    ? await client.trackByBarcode(existing.shipment.trackingNumber)
-    : await client.trackByReference(existing.shipment.providerReference);
+  // bkz. mağaza denetimi VB-17: trackingNumber satıcının elle yazdığı bir
+  // değer olabilir (yazım hatası ya da BAŞKA bir satıcının PTT barkodu -
+  // platform kimlik bilgileriyle o gönderinin hareketleri bu satıcıya
+  // dönüyor, bu gönderiyi "teslim edildi" yapabiliyordu). PTT'ye bizim
+  // kaydettiğimiz gönderiler her zaman kendi müşteri referansımızla izlenir.
+  const result = await client.trackByReference(existing.shipment.providerReference);
   if (!result.found) {
     await db.update(shipments).set({ providerLastCheckedAt: new Date(), updatedAt: new Date() }).where(eq(shipments.id, shipmentId));
     if (existing.shipment.providerStatus === "registration_pending") {
