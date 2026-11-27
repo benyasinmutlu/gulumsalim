@@ -3,6 +3,7 @@ import { db } from "../../db/client";
 import { orderItems, vendorEarnings, vendors } from "../../db/schema/index";
 import { env } from "../../config/env";
 import { emailButton, emailHeading, emailProductRow, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { escapeHtml } from "../../lib/escape-html";
 import { recomputeOrderStatus } from "../orders/order.repository";
 import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
 import { findCustomerById } from "../auth/auth.repository";
@@ -92,7 +93,7 @@ export async function transitionOrderItemStatus(
       `Siparişiniz Teslim Edildi - #${item.orderNumber}`,
       `Siparişiniz teslim edildi - #${item.orderNumber}`,
       emailHeading("Siparişiniz Teslim Edildi ✅") +
-        `<p>#${item.orderNumber} numaralı siparişinizdeki ürün teslim edildi olarak işaretlendi:</p>` +
+        `<p>#${escapeHtml(item.orderNumber)} numaralı siparişinizdeki ürün teslim edildi olarak işaretlendi:</p>` +
         emailProductRow({
           image: item.productImage,
           name: item.productNameSnapshot,
@@ -128,7 +129,7 @@ export async function transitionOrderItemStatus(
       `Siparişiniz Kargoya Verildi - #${item.orderNumber}`,
       `Siparişiniz kargoya verildi - #${item.orderNumber}`,
       emailHeading("Siparişiniz Kargoya Verildi 📦") +
-        `<p>#${item.orderNumber} numaralı siparişinizdeki ürün kargoya verildi:</p>` +
+        `<p>#${escapeHtml(item.orderNumber)} numaralı siparişinizdeki ürün kargoya verildi:</p>` +
         emailProductRow({
           image: item.productImage,
           name: item.productNameSnapshot,
@@ -136,7 +137,7 @@ export async function transitionOrderItemStatus(
           priceHtml: `<strong>${Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</strong>`,
           href: item.productSlug ? `/urun/${item.productSlug}` : undefined,
         }) +
-        (tracking ? `<p>Kargo Firması: <strong>${tracking.carrier}</strong><br>Takip No: <strong>${tracking.number}</strong></p>` : "") +
+        (tracking ? `<p>Kargo Firması: <strong>${escapeHtml(tracking.carrier)}</strong><br>Takip No: <strong>${escapeHtml(tracking.number)}</strong></p>` : "") +
         emailButton(trackHref, "Siparişimi Takip Et"),
     );
   }

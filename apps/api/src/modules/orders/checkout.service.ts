@@ -9,6 +9,7 @@ import { createAddress, listAddressesByCustomer } from "../customers/customer-ad
 import { hydrateCart } from "../cart/cart.service";
 import { createNotification } from "../notifications/notifications.repository";
 import { emailButton, emailDivider, emailHeading, emailProductRow, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { escapeHtml } from "../../lib/escape-html";
 import type { CartLine } from "../cart/cart.types";
 import type { ShippingAddress } from "./checkout.schemas";
 import { renderDistanceSalesContract, type ContractVendorBlock } from "./contract-template";
@@ -580,8 +581,8 @@ export async function handlePaymentCallback(app: FastifyInstance, token: string)
         : `${env.SITE_URL}/hesabim/siparisler/${order.orderNumber}`;
       const body =
         emailHeading("Siparişiniz Alındı! 🎉") +
-        `<p>Merhaba ${orderCustomer.fullName},</p>` +
-        `<p><strong>#${order.orderNumber}</strong> numaralı siparişiniz alındı ve ödemeniz onaylandı. Ürünleriniz en kısa sürede hazırlanıp kargoya verilecek.</p>` +
+        `<p>Merhaba ${escapeHtml(orderCustomer.fullName)},</p>` +
+        `<p><strong>#${escapeHtml(order.orderNumber)}</strong> numaralı siparişiniz alındı ve ödemeniz onaylandı. Ürünleriniz en kısa sürede hazırlanıp kargoya verilecek.</p>` +
         emailDivider() +
         itemsHtml +
         emailDivider() +

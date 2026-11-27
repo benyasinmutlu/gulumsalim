@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import { randomBytes, createHash } from "node:crypto";
 import { env } from "../../config/env";
-import { emailButton, emailHeading, emailMuted, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { emailButton, emailHeading, emailMuted, escapeHtml, renderEmailLayout, sendMail } from "../../lib/mailer";
 import { deleteObject } from "../../lib/storage";
 import { slugify } from "../../lib/slugify";
 import { findCustomerById } from "../auth/auth.repository";
@@ -64,7 +64,7 @@ async function sendVendorVerificationEmail(vendor: { id: number; email: string; 
   const link = `${env.SITE_URL}/api/vendor/auth/verify-email?token=${token}`;
   const body =
     emailHeading("E-posta Adresinizi Doğrulayın") +
-    `<p>Merhaba ${vendor.fullName},</p>` +
+    `<p>Merhaba ${escapeHtml(vendor.fullName)},</p>` +
     `<p>Gülüm Şalım satıcı ailesine hoş geldiniz! Panelinizi kullanabilmek için e-posta adresinizi doğrulamanız gerekiyor.</p>` +
     emailButton(link, "E-postamı Doğrula") +
     emailMuted(`Bu bağlantı 24 saat geçerlidir. Buton çalışmazsa: <a href="${link}" style="color:#CC7C94;">${link}</a>`) +
@@ -88,7 +88,7 @@ export async function requestVendorPasswordReset(email: string) {
   const link = `${env.SITE_URL}/satici/sifre-sifirla?token=${token}`;
   const body =
     emailHeading("Şifre Sıfırlama") +
-    `<p>Merhaba ${vendor.fullName},</p>` +
+    `<p>Merhaba ${escapeHtml(vendor.fullName)},</p>` +
     `<p>Satıcı hesabınızın şifresini sıfırlamak için aşağıdaki butona tıklayın.</p>` +
     emailButton(link, "Şifremi Sıfırla") +
     emailMuted(`Bu bağlantı 1 saat geçerlidir. Buton çalışmazsa: <a href="${link}" style="color:#CC7C94;">${link}</a>`) +
@@ -283,7 +283,7 @@ export async function updateVendorAccount(vendorId: number, input: UpdateVendorP
       renderEmailLayout(
         "Banka hesabınız güncellendi",
         emailHeading("Banka Hesabınız Güncellendi")
-          + `<p>Merhaba ${updated.fullName}, ödeme hesabınız değiştirildi (IBAN sonu: <strong>${ibanLastFour}</strong>).</p>`
+          + `<p>Merhaba ${escapeHtml(updated.fullName)}, ödeme hesabınız değiştirildi (IBAN sonu: <strong>${escapeHtml(ibanLastFour)}</strong>).</p>`
           + `<p>Güvenliğiniz için yeni hesaba ödeme talepleri 24 saat sonra açılır.</p>`
           + emailMuted("Bu işlem size ait değilse hesabınızın şifresini değiştirip destek ekibimizle iletişime geçin."),
       ),

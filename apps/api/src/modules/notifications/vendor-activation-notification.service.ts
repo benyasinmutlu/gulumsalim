@@ -1,5 +1,5 @@
 import { env } from "../../config/env";
-import { emailButton, emailHeading, emailMuted, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { emailButton, emailHeading, emailMuted, escapeHtml, renderEmailLayout, sendMail } from "../../lib/mailer";
 import { createNotification } from "./notifications.repository";
 
 interface ActivatedVendor {
@@ -18,8 +18,8 @@ export async function notifyVendorActivated(vendor: ActivatedVendor): Promise<vo
   const message = `${vendor.storeName} satıcı hesabınız onaylandı. Ürünlerinizi ekleyip satışa başlayabilirsiniz.`;
   const body =
     emailHeading(title) +
-    `<p>Merhaba ${vendor.fullName},</p>` +
-    `<p><strong>${vendor.storeName}</strong> satıcı hesabınız onaylandı ve kullanıma açıldı.</p>` +
+    `<p>Merhaba ${escapeHtml(vendor.fullName)},</p>` +
+    `<p><strong>${escapeHtml(vendor.storeName)}</strong> satıcı hesabınız onaylandı ve kullanıma açıldı.</p>` +
     `<p>Satıcı panelinden ürünlerinizi ekleyebilir ve mağazanızı yönetebilirsiniz.</p>` +
     emailButton(panelUrl, "Satıcı Paneline Git") +
     emailMuted("Bu e-posta Gülüm Şalım üyelik başvurunuzla ilgili otomatik olarak gönderilmiştir.");
