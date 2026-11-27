@@ -3,8 +3,9 @@ import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { apiFetchJson } from "@/lib/api";
-import type { CartResponse, CustomerAddress, CustomerProfile } from "@/lib/types";
+import type { CartResponse, CustomerAddress, CustomerProfile, PendingPaymentInfo } from "@/lib/types";
 import CheckoutForm from "./checkout-form";
+import PendingPaymentResume from "./pending-payment-resume";
 
 export const metadata: Metadata = { title: "Ödeme | Gülüm Şalım" };
 
@@ -39,6 +40,17 @@ async function getCustomer(): Promise<CustomerProfile | null> {
 // bkz. kullanıcı isteği: "adresi kayıtlı ise teslimat bilgileri kısmı
 // direkt dolu olarak gelsin" - kayıtlı adreslerden varsayılan olanı (yoksa
 // ilkini) teslimat formunu önceden doldurmak için kullanılır.
+// bkz. satın alma denetimi PF-3: bu oturumun/müşterinin hâlâ devam
+// ettirilebilir bekleyen ödemesi (yoksa ya da API cevap vermezse null).
+async function getPendingPayment(): Promise<PendingPaymentInfo | null> {
+  try {
+    const data = await apiFetchJson<{ pendingPayment: PendingPaymentInfo | null }>("/checkout/pending-payment");
+    return data.pendingPayment;
+  } catch {
+    return null;
+  }
+}
+
 async function getDefaultAddress(): Promise<CustomerAddress | null> {
   try {
     const addresses = await apiFetchJson<CustomerAddress[]>("/addresses");
@@ -58,10 +70,37 @@ export default async function CheckoutPage({ searchParams }: Props) {
   const customer = await getCustomer();
   const defaultAddress = customer ? await getDefaultAddress() : null;
 
-  const cart = await apiFetchJson<CartResponse>(selected ? `/cart?selected=${encodeURIComponent(selected)}` : "/cart");
-  if (cart.items.length === 0) redirect("/sepet");
+  const [cart, pendingPayment] = await Promise.all([
+    apiFetchJson<CartResponse>(selected ? `/cart?selected=${encodeURIComponent(selected)}` : "/cart"),
+    getPendingPayment(),
+  ]);
+  if (cart.items.length === 0) {
+    // Kendi rezervasyonumuz yüzünden ödenecek satır kalmamış olabilir; boş
+    // sepete atmak yerine bekleyen ödemeye devam seçeneği sunulur (PF-3).
+    if (!pendingPayment) redirect("/sepet");
+    return (
+      <main className="main-content">
+        <section className="checkout-section">
+          <div className="container-hero">
+            <div className="checkout-inner">
+              <h1 className="page-title">Ödeme</h1>
+              <PendingPaymentResume pending={pendingPayment} nonce={nonce} />
+              <p style={{ marginTop: "1rem" }}>
+                <Link href="/sepet">Sepete dön</Link>
+              </p>
+            </div>
+          </div>
+        </section>
+      </main>
+    );
+  }
 
   const selectedLines = parseSelectedLines(selected);
+  // Ödenecek satırların özeti (bkz. checkout-form.tsx kayıtlı deneme anahtarı).
+  const cartSignature = cart.items
+    .map((item) => `${item.productId}:${item.variantId ?? 0}:${item.quantity}`)
+    .sort()
+    .join(",");
 
   const shippingFee = Number(cart.shippingFee);
   const discountAmount = Number(cart.discountAmount);
@@ -99,15 +138,35 @@ export default async function CheckoutPage({ searchParams }: Props) {
             </div>
           )}
 
+          {pendingPayment && <PendingPaymentResume pending={pendingPayment} nonce={nonce} compact />}
+
+          {cart.heldLines && cart.heldLines.length > 0 && (
+            <div className="cart-stock-notice">
+              {cart.heldLines.map((line) => (
+                <p key={`${line.productId}:${line.variantId ?? 0}`}>
+                  <i className="fas fa-clock" /> <strong>{line.productName}</strong> tamamlanmamış ödemeniz için ayrıldı; o ödemeye devam
+                  edebilir ya da ödeme kapandıktan sonra (en geç yaklaşık bir saat) yeniden satın alabilirsiniz.
+                </p>
+              ))}
+            </div>
+          )}
+
           <div className="checkout-grid">
-            <CheckoutForm nonce={nonce} isGuest={!customer} defaultAddress={defaultAddress} selectedLines={selectedLines} />
+            <CheckoutForm
+              nonce={nonce}
+              isGuest={!customer}
+              defaultAddress={defaultAddress}
+              selectedLines={selectedLines}
+              cartSignature={cartSignature}
+            />
 
             <div className="cart-summary">
               <h3>Sipariş Özeti</h3>
               {cart.items.map((item) => (
                 <div key={`${item.productId}:${item.variantId ?? 0}`} className="summary-row">
                   <span>
-                    {item.productName} x{item.quantity}
+                    {item.productName}
+                    {item.variantLabel ? ` (${item.variantLabel})` : ""} x{item.quantity}
                   </span>
                   <span>{Number(item.lineTotal).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
                 </div>
@@ -126,6 +185,18 @@ export default async function CheckoutPage({ searchParams }: Props) {
                     <i className="fas fa-bullhorn" /> Kampanya indirimi
                   </span>
                   <span>-{discountAmount.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
+                </div>
+              )}
+              {/* bkz. satın alma denetimi PF-7/PF-18: kupon ile kampanya
+                  birleşmez; uygulanmayan kupon açıkça belirtilir. */}
+              {cart.couponCode && cart.couponApplicable === false && (
+                <div className="summary-row cart-selected-note">
+                  <span>Kupon ({cart.couponCode}) seçili ürünlere uygulanamıyor</span>
+                </div>
+              )}
+              {cart.couponCode && cart.couponApplicable !== false && cart.discountSource === "campaign" && (
+                <div className="summary-row cart-selected-note">
+                  <span>Kampanya indirimi kuponunuzdan avantajlı olduğu için kupon ({cart.couponCode}) uygulanmadı</span>
                 </div>
               )}
               <div className="summary-row">

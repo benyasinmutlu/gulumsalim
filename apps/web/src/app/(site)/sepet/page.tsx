@@ -162,8 +162,13 @@ export default function CartPage() {
   const selectedItems = cart?.items.filter((i) => selected.has(lineId(i.productId, i.variantId))) ?? [];
   const selectedSubtotal = selectedItems.reduce((sum, i) => sum + Number(i.lineTotal), 0);
   const allSelected = cart !== null && cart.items.length > 0 && cart.items.every((i) => selected.has(lineId(i.productId, i.variantId)));
+  // bkz. satın alma denetimi PF-3: bekleyen ödemeniz için ayrılmış satırlar
+  // sepette korunur ama şu an ödenemez; o zaman seçim her zaman açıkça
+  // gönderilir (aksi halde checkout tüm session sepetini işleyip "bazı
+  // ürünler uygun değil" hatası verirdi).
+  const heldLines = cart?.heldLines ?? [];
   const checkoutHref =
-    selectedItems.length > 0 && cart && selectedItems.length < cart.items.length
+    selectedItems.length > 0 && cart && (selectedItems.length < cart.items.length || heldLines.length > 0)
       ? `/odeme?selected=${selectedItems.map((i) => lineId(i.productId, i.variantId)).join(",")}`
       : "/odeme";
 
@@ -192,6 +197,18 @@ export default function CartPage() {
                 <p key={i}>
                   <i className="fas fa-exclamation-triangle" /> <strong>{n.productName}{n.variantLabel ? ` (${n.variantLabel})` : ""}</strong>{" "}
                   için stok yetersiz, sepetinizdeki miktar {n.availableStock} adete güncellendi.
+                </p>
+              ))}
+            </div>
+          )}
+
+          {heldLines.length > 0 && (
+            <div className="cart-stock-notice">
+              {heldLines.map((line) => (
+                <p key={lineId(line.productId, line.variantId)}>
+                  <i className="fas fa-clock" /> <strong>{line.productName}</strong> tamamlanmamış ödemeniz için ayrıldı.{" "}
+                  <Link href="/odeme">Bekleyen ödemenize devam edin</Link> ya da ödeme kapandıktan sonra (en geç yaklaşık bir saat) yeniden
+                  satın alın.
                 </p>
               ))}
             </div>
@@ -319,6 +336,14 @@ export default function CartPage() {
                   </form>
                 )}
                 {couponError && <p className="coupon-error">{couponError}</p>}
+                {/* bkz. satın alma denetimi PF-7/PF-18: kupon ve kampanya
+                    birleşmez; uygulanmayan kupon sessizce "uygulandı" görünmesin. */}
+                {cart.couponCode && pricedCart?.couponApplicable === false && (
+                  <p className="coupon-error">Kupon seçili ürünlere uygulanamıyor; seçimi değiştirirseniz yeniden uygulanır.</p>
+                )}
+                {cart.couponCode && pricedCart?.couponApplicable !== false && pricedCart?.discountSource === "campaign" && (
+                  <p className="coupon-error">Kampanya indirimi kuponunuzdan avantajlı olduğu için kupon yerine kampanya uygulandı.</p>
+                )}
 
                 <div className="summary-row">
                   <span>Ara Toplam</span>
