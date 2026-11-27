@@ -1,4 +1,5 @@
-import { findReviewableOrderItem, insertReview } from "./reviews.repository";
+import { deleteReview, findReviewableOrderItem, insertReview, notifyVendorOfApprovedReview, updateReviewStatus } from "./reviews.repository";
+import { syncProductToIndexInBackground } from "../catalog/search-index.service";
 import { isUniqueViolation } from "../../lib/pg-errors";
 
 export class NotPurchasedError extends Error {}
@@ -29,4 +30,30 @@ export async function submitReview(
     }
     throw err;
   }
+}
+
+// bkz. listeleme denetimi PL-7 / mağaza denetimi VU-23: arama indeksindeki
+// avgRating/reviewCount (search-index.service.ts) yalnız onaylı
+// değerlendirmelerden hesaplanır; moderasyon ve silme sonrası ürün yeniden
+// senkronlanır (arka planda, hata loglanır, isteği düşürmez). Satıcı
+// bildirimi de onay anında gider.
+export async function moderateProductReview(reviewId: number, status: "approved" | "rejected" | "pending") {
+  const result = await updateReviewStatus(reviewId, status);
+  if (!result) return null;
+  if (result.changed) {
+    syncProductToIndexInBackground(result.productId, "review moderation");
+    if (status === "approved") {
+      notifyVendorOfApprovedReview(result.productId).catch((err) =>
+        console.warn("[reviews] onay bildirimi gönderilemedi", err instanceof Error ? err.message : err),
+      );
+    }
+  }
+  return result;
+}
+
+export async function removeProductReview(reviewId: number): Promise<boolean> {
+  const deleted = await deleteReview(reviewId);
+  if (!deleted) return false;
+  if (deleted.status === "approved") syncProductToIndexInBackground(deleted.productId, "review deletion");
+  return true;
 }
