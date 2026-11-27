@@ -425,7 +425,8 @@ export interface VendorOrderItem {
   unitPrice: string;
   quantity: number;
   total: string;
-  vendorStatus: "pending" | "processing" | "shipped" | "delivered" | "cancelled";
+  // bkz. mağaza UI denetimi VU-17: admin para iadesi kalemi "refunded" yapar.
+  vendorStatus: "pending" | "processing" | "shipped" | "delivered" | "cancelled" | "refunded";
   trackingCarrier: string | null;
   trackingNumber: string | null;
   shippedAt: string | null;
@@ -436,9 +437,11 @@ export interface VendorOrderItem {
   shipmentProviderLastError: string | null;
   shipmentProviderEvents: Array<{ sequence: number | null; statusId: string | null; description: string; location: string | null; date: string | null }>;
   orderCreatedAt: string;
-  shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string };
+  // bkz. VB-11: tamamlanan kalemlerde teslimat adresi/telefon/not null gelir,
+  // müşteri e-postası satıcıya artık döndürülmeyebilir.
+  shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string } | null;
   orderNote: string | null;
-  customerEmail: string;
+  customerEmail?: string | null;
 }
 
 export interface VendorWallet {
@@ -503,7 +506,8 @@ export interface VendorFinanceRefund {
   id: number;
   orderNumber: string | null;
   reason: string;
-  status: "pending" | "approved" | "rejected";
+  // bkz. mağaza UI denetimi VU-2: order_refund_status enum'unun tamamı.
+  status: VendorRefund["status"];
   amount: string;
   requestedAt: string;
 }
@@ -947,7 +951,7 @@ export interface VendorRefund {
   source: RefundSource;
   productNameSnapshot: string;
   orderNumber: string;
-  customerEmail: string;
+  customerEmail?: string | null;
 }
 
 export interface ResolvedHomepageCollection {

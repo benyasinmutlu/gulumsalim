@@ -3,32 +3,18 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorOrderItem, VendorRefund } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
+import ConfirmDialog from "../confirm-dialog";
+import { refundStatusBadge } from "../refund-status";
 
 // bkz. kullanıcı isteği: "100 tane sipariş olduğunda kafası karışmasın" -
 // durum filtresi + arama + sayfalama olmadan tek uzun bir tabloda yüzlerce
 // satır arasında hazırlanması gereken siparişi bulmak pratik değildi.
 const PAGE_SIZE = 15;
-const FILTERS = ["Tümü", "pending", "processing", "shipped", "delivered", "cancelled"] as const;
+// bkz. mağaza UI denetimi VU-17: admin para iadesi kalemi "refunded" yapar.
+const FILTERS = ["Tümü", "pending", "processing", "shipped", "delivered", "cancelled", "refunded"] as const;
 
 const CARRIER_OPTIONS = ["Yurtiçi Kargo", "Aras Kargo", "MNG Kargo", "PTT Kargo", "Sürat Kargo", "UPS", "DHL", "FedEx", "Diğer"];
-
-const REFUND_STATUS_LABEL: Record<VendorRefund["status"], string> = {
-  pending: "İade Bekliyor (karar sizde)",
-  approved: "Onaylandı, kargo bekleniyor",
-  rejected: "İade Reddedildi",
-  item_received: "Ürün Teslim Alındı",
-  refunding: "Para İadesi Kontrol Ediliyor",
-  refunded: "Para İade Edildi",
-};
-
-const REFUND_STATUS_CLASS: Record<VendorRefund["status"], string> = {
-  pending: "warn",
-  approved: "info",
-  rejected: "danger",
-  item_received: "purple",
-  refunding: "warn",
-  refunded: "success",
-};
 
 const STATUS_LABEL: Record<VendorOrderItem["vendorStatus"], string> = {
   pending: "Beklemede",
@@ -36,6 +22,7 @@ const STATUS_LABEL: Record<VendorOrderItem["vendorStatus"], string> = {
   shipped: "Kargoda",
   delivered: "Teslim Edildi",
   cancelled: "İptal",
+  refunded: "İade Edildi",
 };
 
 const STATUS_CLASS: Record<VendorOrderItem["vendorStatus"], string> = {
@@ -44,6 +31,7 @@ const STATUS_CLASS: Record<VendorOrderItem["vendorStatus"], string> = {
   shipped: "purple",
   delivered: "success",
   cancelled: "danger",
+  refunded: "muted",
 };
 
 const NEXT_ACTION: Partial<Record<VendorOrderItem["vendorStatus"], { label: string; next: string }>> = {
@@ -51,6 +39,50 @@ const NEXT_ACTION: Partial<Record<VendorOrderItem["vendorStatus"], { label: stri
   processing: { label: "Kargoya Ver", next: "shipped" },
   shipped: { label: "Teslim Edildi Olarak İşaretle", next: "delivered" },
 };
+
+// bkz. mağaza UI denetimi VU-6/VU-8: API yalnızca henüz kargolanmamış
+// kalemlerin iptaline ve PTT kaydına izin verir.
+const OPEN_ITEM_STATUSES: VendorOrderItem["vendorStatus"][] = ["pending", "processing"];
+
+// bkz. mağaza UI denetimi VU-7: geri alınamayan işlemler onay penceresinden geçer.
+type PendingConfirm =
+  | { kind: "deliver"; item: VendorOrderItem }
+  | { kind: "cancel"; item: VendorOrderItem }
+  | { kind: "reject"; item: VendorOrderItem; refund: VendorRefund }
+  | { kind: "receivedWithoutTracking"; item: VendorOrderItem; refund: VendorRefund };
+
+function confirmCopy(pending: PendingConfirm): { title: string; body: string; confirmLabel: string; danger: boolean } {
+  switch (pending.kind) {
+    case "deliver":
+      return {
+        title: "Teslim edildi olarak işaretlensin mi?",
+        body: "Bu işlem geri alınamaz: kalem teslim edilmiş sayılır ve kazancınız bakiyenize eklenir. Yalnızca ürün müşteriye gerçekten ulaştıysa onaylayın.",
+        confirmLabel: "Teslim Edildi Olarak İşaretle",
+        danger: false,
+      };
+    case "cancel":
+      return {
+        title: "Sipariş kalemi iptal edilsin mi?",
+        body: "Bu siparişin ödemesi alınmış olduğu için iptal ettiğinizde müşteriye para iadesi süreci başlatılır (iade, yönetici onayıyla tamamlanır) ve ürünün stoğu geri yüklenir. Bu işlem geri alınamaz.",
+        confirmLabel: "Evet, İptal Et",
+        danger: true,
+      };
+    case "reject":
+      return {
+        title: "İade talebi reddedilsin mi?",
+        body: "Bu karar kesindir ve geri alınamaz. Müşteri, iade talebinin reddedildiğini ve varsa yazdığınız notu görecek.",
+        confirmLabel: "İadeyi Reddet",
+        danger: true,
+      };
+    case "receivedWithoutTracking":
+      return {
+        title: "Ürünü teslim aldınız mı?",
+        body: "Müşteri iade kargo takip bilgisi girmedi. Ürünü gerçekten elinize aldıysanız onaylayın; para iadesi yönetici onayına gönderilir ve bu adım geri alınamaz.",
+        confirmLabel: "Teslim Aldım",
+        danger: false,
+      };
+  }
+}
 
 const PTT_STATUS_LABEL: Record<NonNullable<VendorOrderItem["shipmentProviderStatus"]>, string> = {
   not_registered: "PTT kaydı oluşturulmadı",
@@ -92,7 +124,13 @@ function ageLabel(iso: string): string {
 export default function OrdersTable() {
   const [items, setItems] = useState<VendorOrderItem[] | null>(null);
   const [refunds, setRefunds] = useState<VendorRefund[]>([]);
-  const [busyId, setBusyId] = useState<number | null>(null);
+  // bkz. mağaza UI denetimi VU-5: tek bir busyId, B satırında işlem başlayınca
+  // A satırının isteği sürerken butonlarını yeniden açıyordu.
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [rowErrors, setRowErrors] = useState<Record<number, string>>({});
+  const [confirmAction, setConfirmAction] = useState<PendingConfirm | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [shippingDraftId, setShippingDraftId] = useState<number | null>(null);
   const [carrier, setCarrier] = useState(CARRIER_OPTIONS[0]);
@@ -103,20 +141,61 @@ export default function OrdersTable() {
   const [pttWidth, setPttWidth] = useState("");
   const [pttLength, setPttLength] = useState("");
   const [pttHeight, setPttHeight] = useState("");
-  const [pttMessage, setPttMessage] = useState<string | null>(null);
-  const [refundNoteDraft, setRefundNoteDraft] = useState("");
+  const [pttMessage, setPttMessage] = useState<{ itemId: number; text: string; error: boolean } | null>(null);
+  // bkz. mağaza UI denetimi VU-24: not taslağı iade id'sine bağlı - A iadesine
+  // yazılan not B iadesi açıldığında oraya taşınıp gönderilmesin.
+  const [refundNotes, setRefundNotes] = useState<Record<number, string>>({});
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("Tümü");
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [page, setPage] = useState(1);
 
+  // bkz. mağaza UI denetimi VU-5: ilk yükleme hata verirse sayfa sonsuza dek
+  // "Yükleniyor..." kalıyordu; artık hata mesajı + "Tekrar Dene" gösterilir.
   async function load() {
-    const [orderItems, refundRows] = await Promise.all([
-      fetchJson<VendorOrderItem[]>("/vendor/orders"),
-      fetchJson<VendorRefund[]>("/vendor/refunds"),
-    ]);
-    setItems(orderItems);
-    setRefunds(refundRows);
+    try {
+      const [orderItems, refundRows] = await Promise.all([
+        fetchJson<VendorOrderItem[]>("/vendor/orders"),
+        fetchJson<VendorRefund[]>("/vendor/refunds"),
+      ]);
+      setItems(orderItems);
+      setRefunds(refundRows);
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(handleVendorApiError(err, "Siparişler yüklenemedi"));
+    }
+  }
+
+  function setBusy(key: string, on: boolean) {
+    setBusyKeys((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
+
+  function setRowError(itemId: number, message: string | null) {
+    setRowErrors((prev) => {
+      const next = { ...prev };
+      if (message) next[itemId] = message;
+      else delete next[itemId];
+      return next;
+    });
+  }
+
+  // bkz. mağaza UI denetimi VU-5: her satır işlemi hatayı yakalar ve API'nin
+  // mesajını o satırda gösterir (409 yarış, 400 doğrulama, 401/403 oturum).
+  async function runRowAction(itemId: number, key: string, fallback: string, action: () => Promise<void>) {
+    setBusy(key, true);
+    setRowError(itemId, null);
+    try {
+      await action();
+    } catch (err) {
+      setRowError(itemId, handleVendorApiError(err, fallback));
+    } finally {
+      setBusy(key, false);
+    }
   }
 
   useEffect(() => {
@@ -128,7 +207,7 @@ export default function OrdersTable() {
   }, [search, filter, overdueOnly]);
 
   const stats = useMemo(() => {
-    const counts: Record<string, number> = { pending: 0, processing: 0, shipped: 0, delivered: 0, cancelled: 0, total: 0 };
+    const counts: Record<string, number> = { pending: 0, processing: 0, shipped: 0, delivered: 0, cancelled: 0, refunded: 0, total: 0 };
     for (const item of items ?? []) counts[item.vendorStatus] = (counts[item.vendorStatus] ?? 0) + 1;
     counts.total = items?.length ?? 0;
     return counts;
@@ -144,16 +223,29 @@ export default function OrdersTable() {
       if (filter !== "Tümü" && item.vendorStatus !== filter) return false;
       if (overdueOnly && orderUrgency(item) === "ok") return false;
       if (!q) return true;
+      // bkz. VB-11: API müşteri e-postasını artık döndürmeyebilir, tamamlanan
+      // kalemlerde teslimat adresi null gelebilir.
       return (
         item.orderNumber.toLowerCase().includes(q) ||
         item.productNameSnapshot.toLowerCase().includes(q) ||
-        item.customerEmail.toLowerCase().includes(q)
+        (item.customerEmail ?? "").toLowerCase().includes(q) ||
+        (item.shippingAddress?.fullName ?? "").toLowerCase().includes(q)
       );
     });
   }, [items, search, filter, overdueOnly]);
 
   const pageCount = filtered ? Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)) : 1;
-  const paged = filtered?.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) ?? null;
+  // bkz. mağaza UI denetimi VU-24: liste küçülünce (ör. işlem sonrası) boş
+  // sayfada kalınmasın.
+  const currentPage = Math.min(page, pageCount);
+  const paged = filtered?.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE) ?? null;
+
+  async function updateStatus(item: VendorOrderItem, status: string, fallback: string) {
+    await runRowAction(item.id, `item:${item.id}`, fallback, async () => {
+      await mutateJson(`/vendor/orders/${item.id}`, "PATCH", { status });
+      await load();
+    });
+  }
 
   async function advance(item: VendorOrderItem) {
     const action = NEXT_ACTION[item.vendorStatus];
@@ -163,40 +255,40 @@ export default function OrdersTable() {
     // buradan değil formun "Kargoya Verildi Olarak Kaydet" butonundan tetiklenir.
     if (action.next === "shipped") {
       setShippingDraftId(item.id);
-      setCarrier(CARRIER_OPTIONS[0]);
-      setCustomCarrier("");
-      setTrackingNumber("");
+      // bkz. mağaza UI denetimi VU-8: PTT kaydı barkodu ve "PTT Kargo"yu
+      // kaleme zaten yazıyor; form sıfırlanınca varsayılan "Yurtiçi Kargo"
+      // yanlış taşıyıcıyı kaydediyordu.
+      const knownCarrier = item.trackingCarrier && CARRIER_OPTIONS.includes(item.trackingCarrier) ? item.trackingCarrier : null;
+      setCarrier(knownCarrier ?? (item.trackingCarrier ? "Diğer" : CARRIER_OPTIONS[0]));
+      setCustomCarrier(!knownCarrier && item.trackingCarrier ? item.trackingCarrier : "");
+      setTrackingNumber(item.trackingNumber ?? "");
       return;
     }
-    setBusyId(item.id);
-    try {
-      await mutateJson(`/vendor/orders/${item.id}`, "PATCH", { status: action.next });
-      await load();
-    } finally {
-      setBusyId(null);
+    if (action.next === "delivered") {
+      setConfirmAction({ kind: "deliver", item });
+      return;
     }
+    await updateStatus(item, action.next, "Sipariş durumu güncellenemedi");
   }
 
-  async function confirmShipping(itemId: number) {
+  async function confirmShipping(item: VendorOrderItem) {
     const resolvedCarrier = carrier === "Diğer" ? customCarrier.trim() : carrier;
     if (!resolvedCarrier || !trackingNumber.trim()) return;
-    setBusyId(itemId);
-    try {
-      await mutateJson(`/vendor/orders/${itemId}`, "PATCH", {
+    await runRowAction(item.id, `item:${item.id}`, "Kargo bilgisi kaydedilemedi", async () => {
+      await mutateJson(`/vendor/orders/${item.id}`, "PATCH", {
         status: "shipped",
         trackingCarrier: resolvedCarrier,
         trackingNumber: trackingNumber.trim(),
       });
       setShippingDraftId(null);
       await load();
-    } finally {
-      setBusyId(null);
-    }
+    });
   }
 
   async function registerWithPtt(item: VendorOrderItem) {
     if (!item.shipmentId) return;
-    setBusyId(item.id);
+    const key = `item:${item.id}`;
+    setBusy(key, true);
     setPttMessage(null);
     try {
       const numericWeight = Number(pttWeight);
@@ -212,53 +304,79 @@ export default function OrdersTable() {
         : {};
       await mutateJson(`/vendor/shipments/${item.shipmentId}/ptt/register`, "POST", body);
       setPttDraftId(null);
-      setPttMessage("PTT gönderi kaydı güvenli biçimde alındı.");
+      setPttMessage({ itemId: item.id, text: "PTT gönderi kaydı güvenli biçimde alındı.", error: false });
       await load();
     } catch (error) {
-      setPttMessage(error instanceof Error ? error.message : "PTT kaydı oluşturulamadı");
+      setPttMessage({ itemId: item.id, text: handleVendorApiError(error, "PTT kaydı oluşturulamadı"), error: true });
     } finally {
-      setBusyId(null);
+      setBusy(key, false);
     }
   }
 
   async function refreshPtt(item: VendorOrderItem) {
     if (!item.shipmentId) return;
-    setBusyId(item.id);
+    const key = `item:${item.id}`;
+    setBusy(key, true);
     setPttMessage(null);
     try {
       await mutateJson(`/vendor/shipments/${item.shipmentId}/ptt/refresh`, "POST");
-      setPttMessage("PTT takip bilgisi güncellendi.");
+      setPttMessage({ itemId: item.id, text: "PTT takip bilgisi güncellendi.", error: false });
       await load();
     } catch (error) {
-      setPttMessage(error instanceof Error ? error.message : "PTT takip bilgisi güncellenemedi");
+      setPttMessage({ itemId: item.id, text: handleVendorApiError(error, "PTT takip bilgisi güncellenemedi"), error: true });
     } finally {
-      setBusyId(null);
+      setBusy(key, false);
     }
   }
 
-  async function decideRefund(refundId: number, action: "approve" | "reject") {
-    setBusyId(refundId);
-    try {
-      await mutateJson(`/vendor/refunds/${refundId}`, "PATCH", { action, vendorNote: refundNoteDraft.trim() || undefined });
-      setRefundNoteDraft("");
+  async function decideRefund(item: VendorOrderItem, refund: VendorRefund, action: "approve" | "reject") {
+    const vendorNote = (refundNotes[refund.id] ?? "").trim();
+    await runRowAction(item.id, `refund:${refund.id}`, action === "approve" ? "İade onaylanamadı" : "İade reddedilemedi", async () => {
+      await mutateJson(`/vendor/refunds/${refund.id}`, "PATCH", { action, vendorNote: vendorNote || undefined });
+      setRefundNotes((prev) => {
+        const next = { ...prev };
+        delete next[refund.id];
+        return next;
+      });
       await load();
+    });
+  }
+
+  async function markReceived(item: VendorOrderItem, refund: VendorRefund) {
+    await runRowAction(item.id, `refund:${refund.id}`, "Ürün teslim alındı olarak işaretlenemedi", async () => {
+      await mutateJson(`/vendor/refunds/${refund.id}/received`, "POST");
+      await load();
+    });
+  }
+
+  async function runConfirmed() {
+    if (!confirmAction) return;
+    const pending = confirmAction;
+    setConfirmBusy(true);
+    try {
+      if (pending.kind === "deliver") await updateStatus(pending.item, "delivered", "Teslim durumu kaydedilemedi");
+      else if (pending.kind === "cancel") await updateStatus(pending.item, "cancelled", "Sipariş kalemi iptal edilemedi");
+      else if (pending.kind === "reject") await decideRefund(pending.item, pending.refund, "reject");
+      else await markReceived(pending.item, pending.refund);
     } finally {
-      setBusyId(null);
+      setConfirmBusy(false);
+      setConfirmAction(null);
     }
   }
 
-  async function markReceived(refundId: number) {
-    setBusyId(refundId);
-    try {
-      await mutateJson(`/vendor/refunds/${refundId}/received`, "POST");
-      await load();
-    } finally {
-      setBusyId(null);
-    }
-  }
+  const confirmText = confirmAction ? confirmCopy(confirmAction) : null;
 
   return (
     <div>
+      {items !== null && loadError && (
+        <div className="alert alert-er" role="alert" style={{ marginBottom: 16 }}>
+          <i className="fas fa-exclamation-circle" />
+          <span>{loadError}</span>
+          <button type="button" className="btn btn-sm btn-sec" style={{ marginLeft: "auto" }} onClick={() => void load()}>
+            Tekrar Dene
+          </button>
+        </div>
+      )}
       {(overdueCount > 0 || warningCount > 0) && (
         <div className={`alert ${overdueCount > 0 ? "alert-er" : "alert-wa"}`} style={{ marginBottom: 16 }}>
           <i className="fas fa-clock" />
@@ -311,7 +429,7 @@ export default function OrdersTable() {
           <input
             className="fi"
             style={{ maxWidth: 280 }}
-            placeholder="Sipariş no, ürün veya müşteri e-postası ara…"
+            placeholder="Sipariş no, ürün veya müşteri ara…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -338,7 +456,18 @@ export default function OrdersTable() {
         </div>
 
         {items === null ? (
-          <div className="card-body">Yükleniyor...</div>
+          loadError ? (
+            <div className="card-body">
+              <div className="alert alert-er" role="alert">
+                <i className="fas fa-exclamation-circle" /> {loadError}
+                <button type="button" className="btn btn-sec btn-sm" onClick={() => void load()} style={{ marginLeft: 12 }}>
+                  Tekrar Dene
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="card-body">Yükleniyor...</div>
+          )
         ) : items.length === 0 ? (
           <div className="empty">
             <i className="fas fa-shopping-bag" />
@@ -366,6 +495,9 @@ export default function OrdersTable() {
                 {paged?.map((item) => {
                 const action = NEXT_ACTION[item.vendorStatus];
                 const refund = refunds.find((r) => r.orderItemId === item.id);
+                const itemBusy = busyKeys.has(`item:${item.id}`);
+                const refundBusy = refund ? busyKeys.has(`refund:${refund.id}`) : false;
+                const address = item.shippingAddress;
                 return (
                   <Fragment key={item.id}>
                     <tr>
@@ -397,7 +529,7 @@ export default function OrdersTable() {
                       <td>{item.quantity}</td>
                       <td>{Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</td>
                       <td>
-                        <span className={`st st-${STATUS_CLASS[item.vendorStatus]}`}>{STATUS_LABEL[item.vendorStatus]}</span>
+                        <span className={`st st-${STATUS_CLASS[item.vendorStatus] ?? "muted"}`}>{STATUS_LABEL[item.vendorStatus] ?? item.vendorStatus}</span>
                         <div style={{ fontSize: 11, color: "var(--tx3)", marginTop: 4 }}>{ageLabel(item.orderCreatedAt)}</div>
                         {orderUrgency(item) !== "ok" && (
                           <div style={{ marginTop: 2 }}>
@@ -408,10 +540,10 @@ export default function OrdersTable() {
                         )}
                         {refund && (
                           <div style={{ marginTop: 4 }}>
-                            <span className={`st st-${REFUND_STATUS_CLASS[refund.status]}`}>
+                            <span className={`st st-${refundStatusBadge(refund.status).cls}`}>
                               {refund.source === "vendor_cancel" && refund.status === "item_received"
                                 ? "İptal: Para İadesi Bekleniyor"
-                                : REFUND_STATUS_LABEL[refund.status]}
+                                : refundStatusBadge(refund.status).label}
                             </span>
                           </div>
                         )}
@@ -424,9 +556,27 @@ export default function OrdersTable() {
                           {expandedId === item.id ? "Gizle" : "Detay"}
                         </button>
                         {action && (
-                          <button className="btn btn-sec btn-sm" style={{ marginLeft: 6 }} disabled={busyId === item.id} onClick={() => advance(item)}>
+                          <button className="btn btn-sec btn-sm" style={{ marginLeft: 6 }} disabled={itemBusy} onClick={() => advance(item)}>
                             {action.label}
                           </button>
+                        )}
+                        {/* bkz. mağaza UI denetimi VU-6: stoğu biten/hasarlı ödenmiş kalem
+                            için satıcının iptal yolu yoktu; API pending/processing -> cancelled
+                            geçişine ve iade yükümlülüğüne zaten izin veriyor. */}
+                        {OPEN_ITEM_STATUSES.includes(item.vendorStatus) && (
+                          <button
+                            className="btn btn-sec btn-sm"
+                            style={{ marginLeft: 6, color: "var(--er)" }}
+                            disabled={itemBusy}
+                            onClick={() => setConfirmAction({ kind: "cancel", item })}
+                          >
+                            İptal Et
+                          </button>
+                        )}
+                        {rowErrors[item.id] && (
+                          <div role="alert" style={{ color: "var(--er)", fontSize: 12, marginTop: 6 }}>
+                            {rowErrors[item.id]}
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -436,16 +586,26 @@ export default function OrdersTable() {
                           <div className="row2" style={{ fontSize: "0.85rem", padding: "8px 0" }}>
                             <div>
                               <strong>Teslimat Adresi</strong>
-                              <p style={{ marginTop: 4 }}>
-                                {item.shippingAddress.fullName} — {item.shippingAddress.phone}
-                                <br />
-                                {item.shippingAddress.addressLine}, {item.shippingAddress.district}/{item.shippingAddress.city}
-                                {item.shippingAddress.zipCode ? ` (${item.shippingAddress.zipCode})` : ""}
-                              </p>
+                              {address ? (
+                                <p style={{ marginTop: 4 }}>
+                                  {[address.fullName, address.phone].filter(Boolean).join(" — ")}
+                                  <br />
+                                  {[address.addressLine, [address.district, address.city].filter(Boolean).join("/")].filter(Boolean).join(", ")}
+                                  {address.zipCode ? ` (${address.zipCode})` : ""}
+                                </p>
+                              ) : (
+                                <p style={{ marginTop: 4, color: "var(--tx3)" }}>
+                                  Bu kalem tamamlandığı için müşterinin teslimat bilgileri artık gösterilmiyor.
+                                </p>
+                              )}
                             </div>
                             <div>
-                              <strong>Müşteri</strong>
-                              <p style={{ marginTop: 4 }}>{item.customerEmail}</p>
+                              {item.customerEmail && (
+                                <>
+                                  <strong>Müşteri</strong>
+                                  <p style={{ marginTop: 4 }}>{item.customerEmail}</p>
+                                </>
+                              )}
                               {item.orderNote && (
                                 <>
                                   <strong>Sipariş Notu</strong>
@@ -478,11 +638,14 @@ export default function OrdersTable() {
                                   </p>
                                 </div>
                                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                                  {(!item.shipmentProviderStatus || ["not_registered", "registration_failed"].includes(item.shipmentProviderStatus)) && (
+                                  {/* bkz. mağaza UI denetimi VU-8: kargolanmış/teslim edilmiş/iptal
+                                      edilmiş kalemlerde PTT kaydı mevcut takibi PTT barkoduyla ezerdi. */}
+                                  {OPEN_ITEM_STATUSES.includes(item.vendorStatus) &&
+                                    (!item.shipmentProviderStatus || ["not_registered", "registration_failed"].includes(item.shipmentProviderStatus)) && (
                                     <button
                                       type="button"
                                       className="btn btn-pr btn-sm"
-                                      disabled={busyId === item.id}
+                                      disabled={itemBusy}
                                       onClick={() => {
                                         setPttDraftId(pttDraftId === item.id ? null : item.id);
                                         setPttMessage(null);
@@ -496,7 +659,7 @@ export default function OrdersTable() {
                                     </button>
                                   )}
                                   {item.shipmentProvider === "ptt" && item.shipmentProviderStatus !== "not_registered" && (
-                                    <button type="button" className="btn btn-sec btn-sm" disabled={busyId === item.id} onClick={() => refreshPtt(item)}>
+                                    <button type="button" className="btn btn-sec btn-sm" disabled={itemBusy} onClick={() => refreshPtt(item)}>
                                       PTT Takibini Yenile
                                     </button>
                                   )}
@@ -512,8 +675,8 @@ export default function OrdersTable() {
                                     <input className="fi" style={{ maxWidth: 110 }} inputMode="decimal" placeholder="En (cm)" value={pttWidth} onChange={(e) => setPttWidth(e.target.value)} />
                                     <input className="fi" style={{ maxWidth: 110 }} inputMode="decimal" placeholder="Boy (cm)" value={pttLength} onChange={(e) => setPttLength(e.target.value)} />
                                     <input className="fi" style={{ maxWidth: 130 }} inputMode="decimal" placeholder="Yükseklik (cm)" value={pttHeight} onChange={(e) => setPttHeight(e.target.value)} />
-                                    <button type="button" className="btn btn-pr btn-sm" disabled={busyId === item.id} onClick={() => registerWithPtt(item)}>
-                                      {busyId === item.id ? "Oluşturuluyor..." : "Kaydı Onayla"}
+                                    <button type="button" className="btn btn-pr btn-sm" disabled={itemBusy} onClick={() => registerWithPtt(item)}>
+                                      {itemBusy ? "Oluşturuluyor..." : "Kaydı Onayla"}
                                     </button>
                                   </div>
                                 </div>
@@ -527,7 +690,11 @@ export default function OrdersTable() {
                                   {item.shipmentProviderEvents.at(-1)?.location ? ` · ${item.shipmentProviderEvents.at(-1)?.location}` : ""}
                                 </p>
                               )}
-                              {pttMessage && <p style={{ marginTop: 8 }}>{pttMessage}</p>}
+                              {pttMessage?.itemId === item.id && (
+                                <p role={pttMessage.error ? "alert" : undefined} style={{ marginTop: 8, color: pttMessage.error ? "var(--er)" : undefined }}>
+                                  {pttMessage.text}
+                                </p>
+                              )}
                             </div>
                           )}
 
@@ -552,14 +719,15 @@ export default function OrdersTable() {
                                     className="fi"
                                     rows={2}
                                     placeholder="Müşteriye not (opsiyonel)..."
-                                    value={refundNoteDraft}
-                                    onChange={(e) => setRefundNoteDraft(e.target.value)}
+                                    maxLength={500}
+                                    value={refundNotes[refund.id] ?? ""}
+                                    onChange={(e) => setRefundNotes((prev) => ({ ...prev, [refund.id]: e.target.value }))}
                                   />
                                   <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-                                    <button className="btn btn-pr btn-sm" disabled={busyId === refund.id} onClick={() => decideRefund(refund.id, "approve")}>
+                                    <button className="btn btn-pr btn-sm" disabled={refundBusy} onClick={() => decideRefund(item, refund, "approve")}>
                                       İadeyi Onayla
                                     </button>
-                                    <button className="btn btn-sec btn-sm" disabled={busyId === refund.id} onClick={() => decideRefund(refund.id, "reject")}>
+                                    <button className="btn btn-sec btn-sm" disabled={refundBusy} onClick={() => setConfirmAction({ kind: "reject", item, refund })}>
                                       Reddet
                                     </button>
                                   </div>
@@ -572,7 +740,7 @@ export default function OrdersTable() {
                                     <>
                                       Müşteri kargoladı: <strong>{refund.returnTrackingCarrier} — {refund.returnTrackingNumber}</strong>
                                       <br />
-                                      <button className="btn btn-pr btn-sm" style={{ marginTop: 6 }} disabled={busyId === refund.id} onClick={() => markReceived(refund.id)}>
+                                      <button className="btn btn-pr btn-sm" style={{ marginTop: 6 }} disabled={refundBusy} onClick={() => markReceived(item, refund)}>
                                         Ürünü Teslim Aldım
                                       </button>
                                     </>
@@ -582,7 +750,12 @@ export default function OrdersTable() {
                                   {!refund.returnTrackingNumber && (
                                     <>
                                       <br />
-                                      <button className="btn btn-sec btn-sm" style={{ marginTop: 6 }} disabled={busyId === refund.id} onClick={() => markReceived(refund.id)}>
+                                      <button
+                                        className="btn btn-sec btn-sm"
+                                        style={{ marginTop: 6 }}
+                                        disabled={refundBusy}
+                                        onClick={() => setConfirmAction({ kind: "receivedWithoutTracking", item, refund })}
+                                      >
                                         Ürünü Yine de Teslim Aldım
                                       </button>
                                     </>
@@ -625,19 +798,19 @@ export default function OrdersTable() {
                             {carrier === "Diğer" && (
                               <div>
                                 <label style={{ fontSize: "0.75rem", display: "block", marginBottom: 4 }}>Firma Adı</label>
-                                <input className="fi" value={customCarrier} onChange={(e) => setCustomCarrier(e.target.value)} />
+                                <input className="fi" maxLength={60} value={customCarrier} onChange={(e) => setCustomCarrier(e.target.value)} />
                               </div>
                             )}
                             <div>
                               <label style={{ fontSize: "0.75rem", display: "block", marginBottom: 4 }}>Takip Numarası</label>
-                              <input className="fi" value={trackingNumber} onChange={(e) => setTrackingNumber(e.target.value)} />
+                              <input className="fi" maxLength={100} value={trackingNumber} onChange={(e) => setTrackingNumber(e.target.value)} />
                             </div>
                             <button
                               className="btn btn-pr btn-sm"
-                              disabled={busyId === item.id || !trackingNumber.trim() || (carrier === "Diğer" && !customCarrier.trim())}
-                              onClick={() => confirmShipping(item.id)}
+                              disabled={itemBusy || !trackingNumber.trim() || (carrier === "Diğer" && !customCarrier.trim())}
+                              onClick={() => confirmShipping(item)}
                             >
-                              {busyId === item.id ? "Kaydediliyor..." : "Kargoya Verildi Olarak Kaydet"}
+                              {itemBusy ? "Kaydediliyor..." : "Kargoya Verildi Olarak Kaydet"}
                             </button>
                             <button className="btn btn-sec btn-sm" onClick={() => setShippingDraftId(null)}>
                               Vazgeç
@@ -656,18 +829,45 @@ export default function OrdersTable() {
 
         {pageCount > 1 && (
           <div className="pagination">
-            <button className="btn btn-sec btn-sm" disabled={page === 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+            <button
+              className="btn btn-sec btn-sm"
+              aria-label="Önceki sayfa"
+              disabled={currentPage === 1}
+              onClick={() => setPage(Math.max(1, currentPage - 1))}
+            >
               <i className="fas fa-chevron-left" />
             </button>
             <span style={{ fontSize: "0.85rem", color: "var(--tx2)", padding: "0 8px", display: "flex", alignItems: "center" }}>
-              Sayfa {page} / {pageCount}
+              Sayfa {currentPage} / {pageCount}
             </span>
-            <button className="btn btn-sec btn-sm" disabled={page === pageCount} onClick={() => setPage((p) => Math.min(pageCount, p + 1))}>
+            <button
+              className="btn btn-sec btn-sm"
+              aria-label="Sonraki sayfa"
+              disabled={currentPage === pageCount}
+              onClick={() => setPage(Math.min(pageCount, currentPage + 1))}
+            >
               <i className="fas fa-chevron-right" />
             </button>
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmText !== null}
+        title={confirmText?.title ?? ""}
+        confirmLabel={confirmText?.confirmLabel ?? "Onayla"}
+        danger={confirmText?.danger ?? false}
+        busy={confirmBusy}
+        onConfirm={() => void runConfirmed()}
+        onClose={() => setConfirmAction(null)}
+      >
+        {confirmAction && (
+          <p style={{ marginBottom: 8, fontWeight: 600, color: "var(--tx)" }}>
+            #{confirmAction.item.orderNumber} · {confirmAction.item.productNameSnapshot}
+          </p>
+        )}
+        <p>{confirmText?.body}</p>
+      </ConfirmDialog>
     </div>
   );
 }

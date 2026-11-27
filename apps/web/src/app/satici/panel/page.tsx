@@ -14,6 +14,9 @@ const STATUS_LABEL: Record<string, string> = {
   shipped: "Kargoda",
   delivered: "Teslim Edildi",
   cancelled: "İptal",
+  // bkz. mağaza UI denetimi VU-17: admin para iadesi kalemi "refunded" yapar;
+  // panelde İngilizce "refunded" görünüyordu.
+  refunded: "İade Edildi",
 };
 
 const EMPTY: VendorDashboardData = {
