@@ -25,6 +25,9 @@ export const CHECKOUT_BUYER_RATE_LIMIT_MAX = 5;
 // dakikada 10 çağrı.
 export const VENDOR_PTT_RATE_LIMIT_MAX = 10;
 export const VENDOR_PTT_RATE_LIMIT_WINDOW_SECONDS = 60;
+// bkz. mağaza denetimi VB-18: mağaza şikayeti müşteri başına saatte 5.
+export const VENDOR_COMPLAINT_RATE_LIMIT_MAX = 5;
+export const VENDOR_COMPLAINT_RATE_LIMIT_WINDOW_SECONDS = 60 * 60;
 const LOGIN_RATE_LIMIT_WINDOW_SECONDS = 15 * 60;
 
 const INCREMENT_WITH_EXPIRY = `
@@ -51,6 +54,7 @@ declare module "fastify" {
     publicAnalyticsRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     checkoutRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     vendorPttRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    vendorComplaintRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }
 }
 
@@ -212,13 +216,19 @@ function buildCheckoutRateLimiter(app: FastifyInstance) {
   };
 }
 
-// bkz. mağaza denetimi VB-17: giriş yapmış satıcı başına kota (requireVendor
-// SONRASINDA çalışmalı); oturumda satıcı yoksa IP'ye düşer.
-function buildVendorRateLimiter(app: FastifyInstance, scope: string, maximum: number, windowSeconds: number) {
+// bkz. mağaza denetimi VB-17 / VB-18: giriş yapmış hesap (satıcı/müşteri)
+// başına kota - requireVendor/requireCustomer SONRASINDA çalışmalı; oturumda
+// hesap yoksa IP'ye düşer.
+function buildPrincipalRateLimiter(
+  app: FastifyInstance,
+  scope: string,
+  maximum: number,
+  windowSeconds: number,
+  principal: (request: FastifyRequest) => string | null,
+) {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     const route = request.routeOptions.url ?? "unknown-route";
-    const vendorId = request.session?.vendorId;
-    const identifier = vendorId ? `vendor:${vendorId}` : `ip:${request.ip}`;
+    const identifier = principal(request) ?? `ip:${request.ip}`;
     await incrementAndEnforce(app, reply, rateLimitKey(scope, route, identifier), maximum, windowSeconds);
   };
 }
@@ -232,7 +242,18 @@ const loginRateLimitPlugin: FastifyPluginAsync = async (app) => {
   app.decorate("checkoutRateLimit", buildCheckoutRateLimiter(app));
   app.decorate(
     "vendorPttRateLimit",
-    buildVendorRateLimiter(app, "vendor-ptt", VENDOR_PTT_RATE_LIMIT_MAX, VENDOR_PTT_RATE_LIMIT_WINDOW_SECONDS),
+    buildPrincipalRateLimiter(app, "vendor-ptt", VENDOR_PTT_RATE_LIMIT_MAX, VENDOR_PTT_RATE_LIMIT_WINDOW_SECONDS, (request) =>
+      request.session?.vendorId ? `vendor:${request.session.vendorId}` : null),
+  );
+  app.decorate(
+    "vendorComplaintRateLimit",
+    buildPrincipalRateLimiter(
+      app,
+      "vendor-complaint",
+      VENDOR_COMPLAINT_RATE_LIMIT_MAX,
+      VENDOR_COMPLAINT_RATE_LIMIT_WINDOW_SECONDS,
+      (request) => (request.session?.customerId ? `customer:${request.session.customerId}` : null),
+    ),
   );
   app.addHook("onResponse", async (request, reply) => {
     const attempt = pendingLoginAttempts.get(request);

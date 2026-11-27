@@ -9,6 +9,7 @@ import loginRateLimitPlugin, {
   knownLoginIpsKey,
   loginAccountIpRateLimitKey,
   LOGIN_RATE_LIMIT_MAX,
+  VENDOR_COMPLAINT_RATE_LIMIT_MAX,
   VENDOR_PTT_RATE_LIMIT_MAX,
 } from "./login-rate-limit";
 
@@ -59,6 +60,7 @@ async function buildApp(session: () => Record<string, unknown>): Promise<Fastify
   });
   app.post("/checkout", { preHandler: app.checkoutRateLimit }, async () => ({ ok: true }));
   app.post("/vendor/shipments/:id/ptt/refresh", { preHandler: app.vendorPttRateLimit }, async () => ({ ok: true }));
+  app.post("/vendors/:slug/complaints", { preHandler: app.vendorComplaintRateLimit }, async () => ({ ok: true }));
   // Gerçek admin girişinin yanıt kodlarını taklit eder: doğru şifre 200,
   // yanlış 401, "unverified" doğru şifre ama başka bir engel (403).
   app.post("/admin/auth/login", { preHandler: app.loginRateLimit }, async (request, reply) => {
@@ -197,6 +199,23 @@ describe("vendorPttRateLimit", () => {
     expect(await refresh("198.51.100.250")).toBe(429);
     vendorId = 8;
     expect(await refresh("198.51.100.250")).toBe(200);
+    await app.close();
+  });
+});
+
+// bkz. mağaza denetimi VB-18.
+describe("vendorComplaintRateLimit", () => {
+  it("limits complaints per customer across stores", async () => {
+    let customerId = 11;
+    const app = await buildApp(() => ({ customerId }));
+    const complain = (slug: string) =>
+      app.inject({ method: "POST", url: `/vendors/${slug}/complaints`, remoteAddress: "203.0.113.20" }).then((r) => r.statusCode);
+    for (let index = 0; index < VENDOR_COMPLAINT_RATE_LIMIT_MAX; index += 1) {
+      expect(await complain(`magaza-${index}`)).toBe(200);
+    }
+    expect(await complain("baska-magaza")).toBe(429);
+    customerId = 12;
+    expect(await complain("baska-magaza")).toBe(200);
     await app.close();
   });
 });
