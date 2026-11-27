@@ -6,9 +6,24 @@ export { escapeHtml };
 
 const resend = new Resend(env.RESEND_API_KEY);
 
+// bkz. satın alma denetimi PF-4: Resend SDK'sı zaman aşımı uygulamıyor;
+// takılan bir gönderim, onu bekleyen isteği (ör. ödeme dönüşü) nginx'in 30 sn
+// sınırına kadar asılı tutabiliyordu. Gönderim 10 sn içinde dönmezse hata
+// fırlatılır (çağıranlar zaten yakalayıp loglar); SDK isteği arka planda
+// tamamlanabilir.
+export const MAIL_SEND_TIMEOUT_MS = 10_000;
+
 export async function sendMail(to: string, subject: string, html: string) {
-  const { error } = await resend.emails.send({ from: env.SMTP_FROM, to, subject, html });
-  if (error) throw new Error(`Resend gönderim hatası: ${error.message}`);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`E-posta gönderimi ${MAIL_SEND_TIMEOUT_MS} ms içinde tamamlanmadı`)), MAIL_SEND_TIMEOUT_MS);
+  });
+  try {
+    const { error } = await Promise.race([resend.emails.send({ from: env.SMTP_FROM, to, subject, html }), timeout]);
+    if (error) throw new Error(`Resend gönderim hatası: ${error.message}`);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ---- E-posta tasarım sistemi -------------------------------------------

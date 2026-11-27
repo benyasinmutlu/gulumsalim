@@ -14,7 +14,9 @@ import { escapeHtml } from "../../lib/escape-html";
 import type { CartLine } from "../cart/cart.types";
 import type { ShippingAddress } from "./checkout.schemas";
 import { renderDistanceSalesContract, type ContractVendorBlock } from "./contract-template";
-import { initializeCheckoutForm, retrieveCheckoutForm, verifyCheckoutFormSignature } from "./iyzico.client";
+import { classifyCheckoutFormResult, initializeCheckoutForm, retrieveCheckoutForm, verifyCheckoutFormSignature } from "./iyzico.client";
+import { findCampaignNameById } from "./campaign.repository";
+import { toKurus } from "../accounting/accounting-money";
 import {
   createOrder,
   fetchProductsForCheckout,
@@ -33,7 +35,12 @@ import { isVerifiedSuccessfulPayment, verifyPaymentItemTransactions } from "./or
 import { recordCouponRedemption } from "./coupon.repository";
 import { createOrderAccessToken } from "./order-access-token";
 import { resolveCheckoutTotals } from "./checkout-totals";
-import { checkoutPayloadDigest, createContractAcceptanceToken, verifyContractAcceptanceToken } from "./checkout-security";
+import {
+  checkoutPayloadDigest,
+  createContractAcceptanceToken,
+  readContractAcceptanceDigest,
+  verifyContractAcceptanceToken,
+} from "./checkout-security";
 
 export { InsufficientStockError };
 
@@ -45,6 +52,46 @@ export class EmailBelongsToAccountError extends Error {}
 export class InvalidContractAcceptanceError extends Error {}
 export class IdempotencyConflictError extends Error {}
 export class CheckoutInProgressError extends Error {}
+// bkz. satın alma denetimi PF-3: aynı anahtarla açılmış deneme artık ödenmiş,
+// kapanmış ya da iyzico formunun ömrü dolmuş - istemci yeni anahtar üretir.
+export class CheckoutAttemptClosedError extends Error {}
+// bkz. satın alma denetimi PF-19: 0 TL'lik tutar iyzico'ya gönderilemez.
+export class ZeroTotalCheckoutError extends Error {}
+
+// bkz. satın alma denetimi PF-3: iyzico Checkout Form token'ı ~30 dk
+// geçerli. Bu pencereden eski bir denemenin formu yeniden döndürülmez
+// (müşteriye ölü bir ödeme formu göstermemek için).
+export const CHECKOUT_FORM_RESUME_WINDOW_MS = 25 * 60 * 1000;
+
+export interface CheckoutPricingOptions {
+  // bkz. satın alma denetimi PF-18: sepetin bir alt kümesi ödenirken o
+  // kümeye uymayan session kuponu hata vermez, yalnız uygulanmaz (session'dan
+  // da silinmez). Sepet, ödeme özeti, sözleşme ve checkout aynı kuralı izler.
+  ignoreInvalidCoupon?: boolean;
+}
+
+function assertPayableTotal(total: number) {
+  const kurus = toKurus(total.toFixed(2));
+  if (kurus === null || kurus <= 0n) throw new ZeroTotalCheckoutError();
+}
+
+// bkz. satın alma denetimi PF-3: idempotency isteği özeti, imzalı sözleşme
+// kabul durumunun özetine (token digest'i) ve sipariş notuna bağlanır. Böylece
+// aynı anahtarla gelen tekrar sepeti yeniden hesaplamadan doğrulanabilir.
+// Yeni siparişte digest, doğrulanmış acceptanceState'ten hesaplanır (token
+// zaten bu duruma bağlı olduğu için ikisi aynı değerdir).
+function checkoutRequestHash(acceptanceDigest: string, orderNote: string | undefined) {
+  return checkoutPayloadDigest({ version: 2, acceptanceDigest, orderNote: orderNote?.trim() || null });
+}
+
+// bkz. satın alma denetimi PF-2: bireysel satıcının TCKN'si önizlemede
+// yalnız ilk 3 ve son 2 hanesiyle gösterilir.
+export function maskIdentityNumber(value: string | null): string | null {
+  if (!value) return value;
+  const trimmed = value.trim();
+  if (trimmed.length <= 5) return "*".repeat(trimmed.length);
+  return `${trimmed.slice(0, 3)}${"*".repeat(trimmed.length - 5)}${trimmed.slice(-2)}`;
+}
 
 function contractAcceptanceState(input: {
   sessionBinding: string;
@@ -103,16 +150,21 @@ function replayExistingCheckout(
   existing: Awaited<ReturnType<typeof findOrderByCheckoutIdempotencyKey>>,
   customerId: number,
   requestHash: string,
+  now = Date.now(),
 ) {
   if (!existing) return null;
   if (existing.customerId !== customerId || existing.checkoutRequestHash !== requestHash) {
     throw new IdempotencyConflictError();
   }
+  // bkz. satın alma denetimi PF-3: ödenmiş/başarısız bir denemenin formu
+  // tekrar verilmez (başarısız siparişin hâlâ açık iyzico formuyla ödeme
+  // alınırsa para "eşleşmeyen ödeme"ye düşerdi); ömrü dolmuş form da öyle.
+  if (existing.paymentStatus !== "pending") throw new CheckoutAttemptClosedError();
   if (existing.checkoutFormContent) {
+    if (now - existing.createdAt.getTime() > CHECKOUT_FORM_RESUME_WINDOW_MS) throw new CheckoutAttemptClosedError();
     return { orderNumber: existing.orderNumber, checkoutFormContent: existing.checkoutFormContent };
   }
-  if (existing.paymentStatus === "pending") throw new CheckoutInProgressError();
-  throw new IdempotencyConflictError();
+  throw new CheckoutInProgressError();
 }
 
 // checkout.php'deki misafir sipariş akışının karşılığı - oturum açmış
@@ -137,19 +189,26 @@ async function resolveCustomerId(sessionCustomerId: number | undefined, email: s
 }
 
 // Sepetten Mesafeli Satış Sözleşmesi için satıcı bloklarını üretir - hem
-// gerçek checkout hem önizleme (previewContract) AYNI fonksiyonu kullanır,
-// böylece gösterilenle DB'ye yazılan snapshot birebir aynı olur.
+// gerçek checkout hem önizleme (previewContract) AYNI fonksiyonu kullanır;
+// sözleşme kabul token'ı her zaman tam (maskesiz) bloklara bağlanır.
+//
+// bkz. satın alma denetimi PF-2: önizleme girişsiz ziyaretçiye de açık.
+// Bireysel satıcının TCKN'si maskelenir, ev adresi yerine yalnız il/ilçe
+// gösterilir (previewVendorBlocks). Siparişe yazılan sözleşme metni
+// (contractSnapshot) DEĞİŞMEDİ - tam metnin içeriği hukuk kararını bekliyor.
 async function buildContractVendorBlocks(
-  items: Array<{ vendorId: number; productNameSnapshot: string; unitPrice: string; quantity: number; total: string }>,
-): Promise<ContractVendorBlock[]> {
+  items: Array<{ vendorId: number; productNameSnapshot: string; variantLabel?: string; unitPrice: string; quantity: number; total: string }>,
+): Promise<{ vendorBlocks: ContractVendorBlock[]; previewVendorBlocks: ContractVendorBlock[] }> {
   const vendorIds = [...new Set(items.map((i) => i.vendorId))];
   const vendorRows = await fetchVendorsForCheckout(vendorIds);
   const vendorMap = new Map(vendorRows.map((v) => [v.id, v]));
-  return vendorIds.map((vendorId) => {
+  const vendorBlocks: ContractVendorBlock[] = [];
+  const previewVendorBlocks: ContractVendorBlock[] = [];
+  for (const vendorId of vendorIds) {
     const vendorItems = items.filter((i) => i.vendorId === vendorId);
     const vendor = vendorMap.get(vendorId);
     const lineTotal = vendorItems.reduce((sum, i) => sum + Number(i.total), 0).toFixed(2);
-    return {
+    const block: ContractVendorBlock = {
       vendorId,
       storeName: vendor?.storeName ?? "—",
       legalName: vendor ? (vendor.vendorType === "individual" ? vendor.fullName : vendor.storeName) : "—",
@@ -157,13 +216,35 @@ async function buildContractVendorBlocks(
       legalAddress: vendor?.legalAddress ?? null,
       items: vendorItems.map((i) => ({
         productNameSnapshot: i.productNameSnapshot,
+        // bkz. satın alma denetimi PF-12: beden/renk sözleşmede de görünür.
+        ...(i.variantLabel ? { variantLabel: i.variantLabel } : {}),
         unitPrice: i.unitPrice,
         quantity: i.quantity,
         total: i.total,
       })),
       lineTotal,
     };
-  });
+    vendorBlocks.push(block);
+    if (vendor?.vendorType === "individual") {
+      const location = [vendor.shippingDistrict, vendor.shippingCity ?? vendor.city]
+        .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+        .join(" / ");
+      previewVendorBlocks.push({
+        ...block,
+        taxId: maskIdentityNumber(block.taxId),
+        legalAddress: `${location || "—"} (açık adres önizlemede gizlenmiştir)`,
+      });
+    } else {
+      previewVendorBlocks.push(block);
+    }
+  }
+  return { vendorBlocks, previewVendorBlocks };
+}
+
+// bkz. satın alma denetimi PF-6: kampanya indirimi sözleşmede adıyla görünür.
+async function campaignNameFor(campaignId: number | null): Promise<string | null> {
+  if (!campaignId) return null;
+  return findCampaignNameById(campaignId).catch(() => null);
 }
 
 // Sepet + adres bilgisiyle, sipariş oluşturmadan Mesafeli Satış Sözleşmesi
@@ -182,6 +263,7 @@ export async function previewContract(
   sessionBinding: string,
   email?: string,
   couponCode?: string,
+  options: CheckoutPricingOptions = {},
 ) {
   if (cart.length === 0) throw new EmptyCartError();
   const customerContext = await resolveCheckoutCustomerContext(sessionCustomerId, email);
@@ -195,7 +277,8 @@ export async function previewContract(
   const productRows = await fetchProductsForCheckout(productIds);
   const productMap = new Map(productRows.map((p) => [p.id, p]));
 
-  const totals = await resolveCheckoutTotals(hydrated.items, productMap, couponCode, customerContext.customerIdForTotals);
+  const totals = await resolveCheckoutTotals(hydrated.items, productMap, couponCode, customerContext.customerIdForTotals, options);
+  assertPayableTotal(totals.total);
 
   const items = hydrated.items.map((item) => {
     const product = productMap.get(item.productId);
@@ -203,13 +286,14 @@ export async function previewContract(
     return {
       vendorId: product.vendorId,
       productNameSnapshot: item.productName,
+      variantLabel: item.variantLabel,
       unitPrice: item.unitPrice,
       quantity: item.quantity,
       total: item.lineTotal,
     };
   });
 
-  const vendorBlocks = await buildContractVendorBlocks(items);
+  const { vendorBlocks, previewVendorBlocks } = await buildContractVendorBlocks(items);
 
   const buyer = {
     fullName: shippingAddress.fullName,
@@ -239,6 +323,8 @@ export async function previewContract(
   return {
     html: renderDistanceSalesContract({
       ...contractData,
+      vendorBlocks: previewVendorBlocks,
+      campaignName: await campaignNameFor(totals.campaignId),
       buyer: {
         fullName: buyer.fullName,
         phone: buyer.phone,
@@ -267,9 +353,27 @@ export async function startCheckout(
   sessionBinding?: string,
   checkoutIdempotencyKey?: string,
   reservePendingOrderSlot?: (customerId: number, orderNumber: string) => Promise<void>,
+  options: CheckoutPricingOptions = {},
 ) {
   if (cart.length === 0) throw new EmptyCartError();
   const customerContext = await resolveCheckoutCustomerContext(sessionCustomerId, email);
+  if (!checkoutIdempotencyKey) throw new IdempotencyConflictError();
+
+  // bkz. satın alma denetimi PF-3: sayfa yenilenince/geri gelinince istemci
+  // aynı anahtarı (sessionStorage) tekrar gönderir. İlk denemenin stok
+  // rezervasyonu stok-1 ürünü "pasif" yaptığı için sepet artık
+  // hesaplanamaz; tekrar bu yüzden sepet hydrate EDİLMEDEN, imzalı sözleşme
+  // özeti + not + müşteri eşleşmesiyle doğrulanır ve kayıtlı iyzico formu
+  // döndürülür (yeni sipariş/rezervasyon açılmaz).
+  const replayDigest = contractAccepted ? readContractAcceptanceDigest(contractAcceptanceToken) : null;
+  if (replayDigest && customerContext.customerIdForTotals !== undefined) {
+    const replay = replayExistingCheckout(
+      await findOrderByCheckoutIdempotencyKey(checkoutIdempotencyKey),
+      customerContext.customerIdForTotals,
+      checkoutRequestHash(replayDigest, orderNote),
+    );
+    if (replay) return replay;
+  }
 
   // hydrateCart zaten pasif/silinmiş ürünleri sessizce eler - eğer eledikten
   // sonra satır sayısı azaldıysa, kullanıcı hâlâ artık geçersiz bir ürünü
@@ -284,7 +388,8 @@ export async function startCheckout(
   const productMap = new Map(productRows.map((p) => [p.id, p]));
 
   const { subtotal, shippingFee, discountAmount, total, couponId, couponCode: appliedCouponCode, campaignId } =
-    await resolveCheckoutTotals(hydrated.items, productMap, couponCode, customerContext.customerIdForTotals);
+    await resolveCheckoutTotals(hydrated.items, productMap, couponCode, customerContext.customerIdForTotals, options);
+  assertPayableTotal(total);
   const orderNumber = `GS${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
   const items = hydrated.items.map((item) => {
@@ -302,7 +407,10 @@ export async function startCheckout(
     };
   });
 
-  const vendorBlocks = await buildContractVendorBlocks(items);
+  const variantLabels = new Map(hydrated.items.map((item) => [`${item.productId}:${item.variantId ?? 0}`, item.variantLabel]));
+  const { vendorBlocks } = await buildContractVendorBlocks(
+    items.map((item) => ({ ...item, variantLabel: variantLabels.get(`${item.productId}:${item.variantId ?? 0}`) })),
+  );
   const buyer = {
     fullName: shippingAddress.fullName,
     phone: shippingAddress.phone,
@@ -334,8 +442,7 @@ export async function startCheckout(
   const customer = await findCustomerById(customerId);
   if (!customer) throw new Error("Müşteri bulunamadı");
 
-  const requestHash = checkoutPayloadDigest({ acceptanceState, orderNote: orderNote?.trim() || null });
-  if (!checkoutIdempotencyKey) throw new IdempotencyConflictError();
+  const requestHash = checkoutRequestHash(checkoutPayloadDigest(acceptanceState), orderNote);
   const existingCheckout = replayExistingCheckout(
     await findOrderByCheckoutIdempotencyKey(checkoutIdempotencyKey),
     customerId,
@@ -361,6 +468,7 @@ export async function startCheckout(
     subtotal: subtotal.toFixed(2),
     shippingFee: shippingFee.toFixed(2),
     couponCode: appliedCouponCode,
+    campaignName: await campaignNameFor(campaignId),
     discountAmount: discountAmount.toFixed(2),
     total: total.toFixed(2),
     orderNumber,
@@ -485,10 +593,96 @@ export async function startCheckout(
   };
 }
 
-export async function handlePaymentCallback(app: FastifyInstance, token: string) {
-  const result = await retrieveCheckoutForm(token);
-  const order = await findOrderByPaymentRef(token);
+// bkz. satın alma denetimi PF-1: ödeme sonucu üç durumludur. "pending",
+// iyzico'nun kesin bir cevap vermediği (hata gövdesi, HTML/5xx, eksik
+// paymentStatus, 3-D Secure sürüyor, doğrulama uyuşmazlığı, fraudStatus 0)
+// durumdur: sipariş "pending" kalır, stok/kupon serbest BIRAKILMAZ,
+// mutabakat (order-reconciliation.service.ts) tekrar sorar.
+export type PaymentCallbackOutcome = "paid" | "failed" | "pending";
+
+export interface PaymentCallbackResult {
+  orderNumber: string;
+  // Geriye dönük uyumluluk: yalnız outcome "paid" iken true.
+  success: boolean;
+  outcome: PaymentCallbackOutcome;
+  pending?: true;
+  purchasedLines?: Array<{ productId: number; variantId?: number }>;
+}
+
+export interface PaymentCallbackOptions {
+  // Tarayıcı dönüşünde (callback) kesin FAILURE siparişi hemen kapatır.
+  // Mutabakat false geçer: alıcı açık formda yeniden deneyebileceği için
+  // kapatma kararı PAYMENT_ABANDON_MS sonrasına bırakılır.
+  closeOnDefinitiveFailure?: boolean;
+  // Çağıran siparişi zaten token'la bulduysa tekrar sorgulanmaz.
+  order?: Awaited<ReturnType<typeof findOrderByPaymentRef>>;
+}
+
+type PaidOrderRow = NonNullable<Awaited<ReturnType<typeof findOrderByPaymentRef>>>;
+
+function formatTl(value: string): string {
+  return `${Number(value).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`;
+}
+
+// bkz. kullanıcı isteği: "kargo sipariş şifre ... gibi mailler
+// gönderelim" - ödeme gerçekten başarılı olunca müşteriye sipariş
+// onayı e-postası gider. bkz. satın alma denetimi PF-4: çağıran bunu
+// BEKLEMEZ (ateşle-unut), Resend takılsa da ödeme dönüşü gecikmez.
+// PF-6/PF-12: indirim satırı ve beden/renk e-postada da görünür; tutarlar
+// siparişte saklanan değerlerden gelir (yeniden hesaplanmaz).
+async function sendOrderConfirmationEmail(order: PaidOrderRow) {
+  const orderCustomer = await findCustomerById(order.customerId);
+  if (!orderCustomer) return;
+  const orderItemsDetail = await findOrderItemsForDetail(order.id);
+  const itemsHtml = orderItemsDetail
+    .map((i) =>
+      emailProductRow({
+        image: i.productImage,
+        name: i.productNameSnapshot,
+        meta: [i.vendorStoreName, i.variantLabel, `${i.quantity} adet`].filter(Boolean).join(" · "),
+        priceHtml: `<strong>${formatTl(i.total)}</strong>`,
+        href: `/urun/${i.productSlug}`,
+      }),
+    )
+    .join("");
+  const hasDiscount = (toKurus(order.discountAmount) ?? 0n) > 0n;
+  const discountLabel = order.couponId ? "Kupon indirimi" : "Kampanya indirimi";
+  const shippingText = (toKurus(order.shippingFee) ?? 0n) > 0n ? formatTl(order.shippingFee) : "Ücretsiz";
+  const summaryRow = (label: string, value: string, strong = false) =>
+    `<tr><td style="font-size:14px;padding:2px 0;${strong ? "font-weight:700;font-size:16px;" : ""}">${label}</td><td style="font-size:14px;padding:2px 0;text-align:right;${strong ? "font-weight:700;font-size:16px;" : ""}">${value}</td></tr>`;
+  const trackHref = orderCustomer.isGuest
+    ? `${env.SITE_URL}/siparis-sonucu?order=${encodeURIComponent(order.orderNumber)}&success=true&access=${createOrderAccessToken(order.orderNumber)}`
+    : `${env.SITE_URL}/hesabim/siparisler/${order.orderNumber}`;
+  const body =
+    emailHeading("Siparişiniz Alındı! 🎉") +
+    `<p>Merhaba ${escapeHtml(orderCustomer.fullName)},</p>` +
+    `<p><strong>#${escapeHtml(order.orderNumber)}</strong> numaralı siparişiniz alındı ve ödemeniz onaylandı. Ürünleriniz en kısa sürede hazırlanıp kargoya verilecek.</p>` +
+    emailDivider() +
+    itemsHtml +
+    emailDivider() +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">` +
+    summaryRow("Ara Toplam", formatTl(order.subtotal)) +
+    (hasDiscount ? summaryRow(discountLabel, `-${formatTl(order.discountAmount)}`) : "") +
+    summaryRow("Kargo", shippingText) +
+    summaryRow("Toplam", formatTl(order.total), true) +
+    `</table>` +
+    emailButton(trackHref, "Siparişimi Takip Et");
+  await sendMail(orderCustomer.email, `Siparişiniz Alındı - #${order.orderNumber}`, renderEmailLayout(`Siparişiniz onaylandı - #${order.orderNumber}`, body));
+}
+
+export async function handlePaymentCallback(
+  app: FastifyInstance,
+  token: string,
+  options: PaymentCallbackOptions = {},
+): Promise<PaymentCallbackResult | null> {
+  const { closeOnDefinitiveFailure = true } = options;
+  // bkz. satın alma denetimi PF-4 / güvenlik denetimi L1: sipariş token'la
+  // ÖNCE bulunur - bilinmeyen token iyzico çağrısı harcatmaz, zaten ödenmiş
+  // siparişte iyzico'ya hiç gidilmez.
+  const order = options.order !== undefined ? options.order : await findOrderByPaymentRef(token);
   if (!order) return null;
+  const pendingResult = (): PaymentCallbackResult => ({ orderNumber: order.orderNumber, success: false, outcome: "pending", pending: true });
+  const failedResult = (): PaymentCallbackResult => ({ orderNumber: order.orderNumber, success: false, outcome: "failed" });
 
   // İdempotentlik: iyzico aynı token için callback'i birden fazla kez
   // tetikleyebilir (kullanıcı /siparis-sonucu'nu yenilerse tarayıcı formu
@@ -508,17 +702,26 @@ export async function handlePaymentCallback(app: FastifyInstance, token: string)
   }
 
   if (order.paymentStatus === "paid") {
-    return { orderNumber: order.orderNumber, success: true, purchasedLines: await getPurchasedLines(order.id) };
+    return { orderNumber: order.orderNumber, success: true, outcome: "paid", purchasedLines: await getPurchasedLines(order.id) };
   }
 
-  if (result.paymentStatus === "SUCCESS") {
+  const result = await retrieveCheckoutForm(token);
+  const classification = classifyCheckoutFormResult(result, { token, basketId: order.orderNumber });
+
+  if (classification === "success") {
     // Callback tutar + token doğrulaması: iyzico'dan server-to-server alınan
     // sonuç, siparişin paymentRef'i/numarası ve tutarlarıyla (BigInt kuruş)
     // birebir eşleşmeli. Tamper edilmiş/yanlış-tutarlı "success" reddedilir.
+    // bkz. satın alma denetimi PF-1/PF-4: uyuşmazlık (fraudStatus 0 = para
+    // çekildi ama incelemede dahil) "başarısız" DEĞİL "pending"dir - müşteri
+    // "tekrar deneyin" görüp ikinci kez ödemesin.
     const paymentItems = verifyPaymentItemTransactions(result.itemTransactions, await findOrderItemsForPayment(order.id));
     if (!verifyCheckoutFormSignature(result) || !paymentItems || !isVerifiedSuccessfulPayment(result, order)) {
-      app.log.warn({ orderId: order.id }, "Ödeme sağlayıcı sonucu bekleyen siparişle eşleşmedi");
-      return { orderNumber: order.orderNumber, success: false };
+      app.log.error(
+        { orderId: order.id, orderNumber: order.orderNumber, fraudStatus: result.fraudStatus, paymentId: result.paymentId },
+        "Ödeme sağlayıcı sonucu bekleyen siparişle doğrulanamadı; sipariş bekletiliyor, inceleme gerekli",
+      );
+      return pendingResult();
     }
 
     // Koşullu geçiş (pending -> paid) yalnız BİR çağrıda başarılı olur;
@@ -528,7 +731,7 @@ export async function handlePaymentCallback(app: FastifyInstance, token: string)
     if (!transitioned) {
       const current = await findOrderByPaymentRef(token);
       if (current?.paymentStatus === "paid") {
-        return { orderNumber: order.orderNumber, success: true, purchasedLines: await getPurchasedLines(order.id) };
+        return { orderNumber: order.orderNumber, success: true, outcome: "paid", purchasedLines: await getPurchasedLines(order.id) };
       }
       if (current?.paymentStatus === "failed") {
         // bkz. muhasebe denetim raporu H1: mutabakat siparişi "failed" yaptıktan
@@ -552,10 +755,10 @@ export async function handlePaymentCallback(app: FastifyInstance, token: string)
         }).catch((err) =>
           app.log.error({ err, orderId: order.id, paymentId: result.paymentId }, "Geç gelen ödeme muhasebe outbox'ına yazılamadı"),
         );
-        return { orderNumber: order.orderNumber, success: false };
+        return failedResult();
       }
       app.log.warn({ orderId: order.id, paymentStatus: current?.paymentStatus }, "Ödeme başarı geçişi başka bir durum tarafından kazanıldı");
-      return { orderNumber: order.orderNumber, success: false };
+      return pendingResult();
     }
 
     // Kupon kullanımı SADECE ödeme gerçekten başarılı olunca sayılır (vendor
@@ -572,63 +775,81 @@ export async function handlePaymentCallback(app: FastifyInstance, token: string)
     // genel bir "sipariş tamamlandı" event'i yerine (plan §4).
     const items = await findOrderItemsWithProductInfo(order.id);
     for (const item of items) {
-      emitBehavioralEvent(app, {
-        type: "purchase",
-        customerId: order.customerId,
-        productId: item.productId,
-        vendorId: item.vendorId,
-        categoryId: item.categoryId,
-      });
+      try {
+        emitBehavioralEvent(app, {
+          type: "purchase",
+          customerId: order.customerId,
+          productId: item.productId,
+          vendorId: item.vendorId,
+          categoryId: item.categoryId,
+        });
+      } catch (err) {
+        app.log.warn({ err, orderId: order.id }, "Satın alma event'i yayınlanamadı");
+      }
       recordContentEvent("product", item.productId, "purchase", item.quantity).catch(() => {});
     }
 
-    // bkz. kullanıcı isteği: "kargo sipariş şifre ... gibi mailler
-    // gönderelim" - ödeme gerçekten başarılı olunca müşteriye sipariş
-    // onayı e-postası gider. E-posta gönderimi başarısız olursa (ör. geçici
-    // Resend hatası) ödeme akışını bozmasın diye hata yutulur, sadece
-    // loglanır - sipariş zaten "paid" olarak işaretlendi.
-    const orderCustomer = await findCustomerById(order.customerId);
-    if (orderCustomer) {
-      const orderItemsDetail = await findOrderItemsForDetail(order.id);
-      const itemsHtml = orderItemsDetail
-        .map((i) =>
-          emailProductRow({
-            image: i.productImage,
-            name: i.productNameSnapshot,
-            meta: `${i.vendorStoreName} · ${i.quantity} adet`,
-            priceHtml: `<strong>${Number(i.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</strong>`,
-            href: `/urun/${i.productSlug}`,
-          }),
-        )
-        .join("");
-      const trackHref = orderCustomer.isGuest
-        ? `${env.SITE_URL}/siparis-sonucu?order=${encodeURIComponent(order.orderNumber)}&success=true&access=${createOrderAccessToken(order.orderNumber)}`
-        : `${env.SITE_URL}/hesabim/siparisler/${order.orderNumber}`;
-      const body =
-        emailHeading("Siparişiniz Alındı! 🎉") +
-        `<p>Merhaba ${escapeHtml(orderCustomer.fullName)},</p>` +
-        `<p><strong>#${escapeHtml(order.orderNumber)}</strong> numaralı siparişiniz alındı ve ödemeniz onaylandı. Ürünleriniz en kısa sürede hazırlanıp kargoya verilecek.</p>` +
-        emailDivider() +
-        itemsHtml +
-        emailDivider() +
-        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="font-size:16px;font-weight:700;text-align:right;">Toplam: ${Number(order.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</td></tr></table>` +
-        emailButton(trackHref, "Siparişimi Takip Et");
-      await sendMail(orderCustomer.email, `Siparişiniz Alındı - #${order.orderNumber}`, renderEmailLayout(`Siparişiniz onaylandı - #${order.orderNumber}`, body)).catch(
-        (err) => app.log.warn({ err, orderId: order.id }, "Sipariş onayı e-postası gönderilemedi"),
-      );
-    }
+    // bkz. satın alma denetimi PF-4: sipariş "paid" olarak commit edildi;
+    // e-posta ve satıcı bildirimleri yanıtı BEKLETMEZ (ateşle-unut, hata
+    // loglanır). Aksi halde Resend/DB takılması ödemesi alınmış müşteriye
+    // 500/504 gösterip ikinci ödemeye itiyordu.
+    void sendOrderConfirmationEmail(order).catch((err) =>
+      app.log.warn({ err, orderId: order.id }, "Sipariş onayı e-postası gönderilemedi"),
+    );
 
     // Her satıcıya (bir sipariş birden fazla satıcıya yayılabildiği için
     // tekilleştirilmiş) yeni sipariş bildirimi düşer.
     const vendorIds = [...new Set(items.map((i) => i.vendorId))];
-    await Promise.all(
+    void Promise.allSettled(
       vendorIds.map((vendorId) =>
         createNotification(vendorId, "new_order", "Yeni Sipariş", `#${order.orderNumber} numaralı yeni bir siparişiniz var.`, "/satici/panel/siparisler"),
       ),
-    );
+    ).then((results) => {
+      for (const failed of results.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {
+        app.log.warn({ err: failed.reason, orderId: order.id }, "Satıcıya yeni sipariş bildirimi yazılamadı");
+      }
+    });
 
-    return { orderNumber: order.orderNumber, success: true, purchasedLines: items.map((i) => ({ productId: i.productId, variantId: i.variantId ?? undefined })) };
+    return {
+      orderNumber: order.orderNumber,
+      success: true,
+      outcome: "paid",
+      purchasedLines: items.map((i) => ({ productId: i.productId, variantId: i.variantId ?? undefined })),
+    };
   }
-  await markOrderPaymentFailed(order.id);
-  return { orderNumber: order.orderNumber, success: false };
+
+  // Sipariş zaten kapanmış (failed/refunded) ve iyzico başarı demiyor:
+  // yapılacak bir şey yok.
+  if (order.paymentStatus !== "pending") return failedResult();
+
+  if (classification === "failure") {
+    if (!closeOnDefinitiveFailure) return failedResult();
+    await markOrderPaymentFailed(order.id);
+    return failedResult();
+  }
+
+  // Kesin olmayan cevap: sipariş "pending" kalır. Tarayıcı dönüşünde error
+  // seviyesinde loglanır (para çekilmiş olabilir); mutabakat her turda
+  // tekrar sorduğu için orada warn yeterli.
+  const raw = (result && typeof result === "object" ? result : {}) as Partial<CheckoutFormRetrieveSummary>;
+  app.log[closeOnDefinitiveFailure ? "error" : "warn"](
+    {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      providerStatus: raw.status,
+      paymentStatus: raw.paymentStatus,
+      errorCode: raw.errorCode,
+      errorMessage: raw.errorMessage,
+      responseType: typeof result,
+    },
+    "iyzico ödeme sonucu kesin değil; sipariş bekletiliyor (başarısız sayılmadı)",
+  );
+  return pendingResult();
+}
+
+interface CheckoutFormRetrieveSummary {
+  status: string;
+  paymentStatus: string;
+  errorCode: string;
+  errorMessage: string;
 }

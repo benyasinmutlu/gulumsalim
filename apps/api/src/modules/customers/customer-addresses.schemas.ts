@@ -1,12 +1,10 @@
 import { z } from "zod";
+import { shippingAddressSchema } from "../orders/checkout.schemas";
 
-export const addressBodySchema = z.object({
-  fullName: z.string().min(2),
-  phone: z.string().min(10),
-  city: z.string().min(2),
-  district: z.string().min(2),
-  addressLine: z.string().min(5),
-  zipCode: z.string().optional(),
+// bkz. satın alma denetimi PF-16: kayıtlı adresler ödeme formunu ön-doldurur;
+// checkout ile AYNI sınırlar ve telefon doğrulaması kullanılır (aksi halde
+// kayıtlı adresle ödeme sunucuda reddedilirdi).
+export const addressBodySchema = shippingAddressSchema.extend({
   isDefault: z.boolean().optional(),
 });
 

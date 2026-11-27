@@ -1,7 +1,8 @@
-import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
+import { campaigns, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
+import { syncProductToIndex } from "../catalog/search-index.service";
 import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
 import { sortStockReservations, withTransactionRetry } from "./order-concurrency";
 import { CouponUsageLimitError } from "./coupon.service";
@@ -10,6 +11,48 @@ import { orderPaidEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// bkz. ürün listeleme denetimi PL-7: bireysel satıcının tek parça ürünü
+// rezervasyonla otomatik "inactive" olduğunda (ya da stok geri yüklenip
+// yeniden "active" olduğunda) Meilisearch dokümanı güncellenmiyordu; satılan
+// ürün aramada/önerilerde görünmeye devam edip 404'e götürüyordu. Senkron
+// transaction COMMIT edildikten SONRA, ateşle-unut çalışır (dokümanı DB'nin
+// o anki hâlinden üretir); hata yalnız loglanır, sipariş akışını bozmaz.
+export function syncProductsToIndexAfterCommit(
+  productIds: Iterable<number>,
+  log: (err: unknown, productId: number) => void = (err, productId) =>
+    console.warn("Ürün arama indeksi güncellenemedi", { productId, err }),
+) {
+  for (const productId of new Set(productIds)) {
+    void syncProductToIndex(productId).catch((err) => log(err, productId));
+  }
+}
+
+// bkz. satıcı denetimi VB-9: kalem geçişleri (satıcı hazırlama/kargo/teslim/
+// iptal, admin iptali) sipariş satırını kilitleyerek başlar. Aynı siparişin
+// iki kalemi eşzamanlı geçerse ikisi de diğerini eski durumda görüp
+// recomputeOrderStatus ile yanlış genel durum yazıyordu (write skew); kilit
+// bu transaction'ları sıraya sokar. Kilit sırası markOrderPaid ile aynıdır
+// (önce orders, sonra order_items).
+export async function lockOrderRow(tx: Tx, orderId: number) {
+  const [row] = await tx
+    .select({ id: orders.id, paymentStatus: orders.paymentStatus })
+    .from(orders)
+    .where(eq(orders.id, orderId))
+    .limit(1)
+    .for("update");
+  return row ?? null;
+}
+
+export async function lockOrderRowForItem(tx: Tx, orderItemId: number) {
+  const [item] = await tx
+    .select({ orderId: orderItems.orderId })
+    .from(orderItems)
+    .where(eq(orderItems.id, orderItemId))
+    .limit(1);
+  if (!item) return null;
+  return lockOrderRow(tx, item.orderId);
+}
 
 export class InsufficientStockError extends Error {
   constructor(public productId: number) {
@@ -30,7 +73,10 @@ export class InsufficientStockError extends Error {
 // düşürülür. Bireysel satıcıda stok 0'a inince ürün otomatik "inactive"
 // olur (siteden kalkar); kurumsal satıcıda sadece "Tükendi" gösterilir,
 // ürün aktif kalır (satıcı yeniden stok girip devam edebilir).
-async function decrementOrderItemStock(tx: Tx, items: CreateOrderItemInput[]) {
+// Dönüş: stoğu düşürülen bireysel satıcı ürünleri (otomatik pasife düşmüş
+// olabilirler) - bkz. syncProductsToIndexAfterCommit (PL-7).
+async function decrementOrderItemStock(tx: Tx, items: CreateOrderItemInput[]): Promise<number[]> {
+  const individualProductIds: number[] = [];
   for (const item of sortStockReservations(items)) {
     if (item.variantId) {
       const updated = await tx
@@ -69,6 +115,7 @@ async function decrementOrderItemStock(tx: Tx, items: CreateOrderItemInput[]) {
       .where(and(eq(products.id, item.productId), gte(products.stock, item.quantity)))
       .returning({ id: products.id, stock: products.stock });
     if (updated.length === 0) throw new InsufficientStockError(item.productId);
+    if (vendorRow?.vendorType === "individual") individualProductIds.push(item.productId);
 
     // Kanal senkronu: bu ürünün aktif kanal listing'lerine yeni merkez stoğunu
     // outbox üzerinden it (İkas/Trendyol vb.). Sipariş akışını ASLA bloklamaz -
@@ -77,6 +124,7 @@ async function decrementOrderItemStock(tx: Tx, items: CreateOrderItemInput[]) {
     // varyantsız ürünlerin merkez stoğu senkronlanır.)
     await enqueueStockSyncTx(tx, item.productId, updated[0]!.stock);
   }
+  return individualProductIds;
 }
 
 // Bireysel satıcının tek parça ürünü satılınca otomatik "inactive" olduğu
@@ -101,7 +149,9 @@ export function stockRestoreStatusSql(reservedAt: Date) {
   return sql`CASE WHEN ${products.status} = 'inactive' AND ${products.stock} <= 0 AND ${products.updatedAt} <= ${reservedAt} THEN 'active' ELSE ${products.status} END`;
 }
 
-async function restoreProductStock(tx: Tx, productId: number, quantity: number, reservedAt: Date) {
+// Dönüş: bireysel satıcı ürünüyse productId (yeniden "active" olmuş
+// olabilir; çağıran commit sonrası arama indeksini günceller, bkz. PL-7).
+async function restoreProductStock(tx: Tx, productId: number, quantity: number, reservedAt: Date): Promise<number | null> {
   const [vendorRow] = await tx
     .select({ vendorType: vendors.vendorType })
     .from(products)
@@ -117,17 +167,20 @@ async function restoreProductStock(tx: Tx, productId: number, quantity: number, 
     .where(eq(products.id, productId))
     .returning({ stock: products.stock });
   if (updated) await enqueueStockSyncTx(tx, productId, updated.stock);
+  return vendorRow?.vendorType === "individual" ? productId : null;
 }
 
 // Ödeme başarısız olduğunda (bkz. checkout.service markOrderPaymentFailed)
 // veya admin bir siparişi iptal ettiğinde (bkz. admin-orders.repository
 // updateOrderStatus) düşürülen stoğun geri yüklenmesi için ortak fonksiyon.
-export async function restoreOrderItemStock(tx: Tx, orderId: number) {
+// Dönüş: arama indeksi commit sonrası güncellenecek ürünler (PL-7).
+export async function restoreOrderItemStock(tx: Tx, orderId: number): Promise<number[]> {
   const items = await tx
     .select({ variantId: orderItems.variantId, productId: orderItems.productId, quantity: orderItems.quantity, reservedAt: orders.createdAt })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .where(eq(orderItems.orderId, orderId));
+  const reindex: number[] = [];
   for (const item of sortStockReservations(items)) {
     if (item.variantId) {
       const [updated] = await tx
@@ -138,8 +191,10 @@ export async function restoreOrderItemStock(tx: Tx, orderId: number) {
       if (updated) await enqueueVariantStockSyncTx(tx, item.variantId, updated.stock);
       continue;
     }
-    await restoreProductStock(tx, item.productId, item.quantity, item.reservedAt);
+    const productId = await restoreProductStock(tx, item.productId, item.quantity, item.reservedAt);
+    if (productId !== null) reindex.push(productId);
   }
+  return reindex;
 }
 
 // restoreOrderItemStock TÜM siparişin stoğunu geri yükler (ödeme
@@ -147,14 +202,15 @@ export async function restoreOrderItemStock(tx: Tx, orderId: number) {
 // kalemi iptal ettiği durumda (bkz. vendor-orders.repository.ts
 // updateVendorOrderItemStatus) sadece o kalemin stoğu geri yüklenmeli,
 // aynı siparişteki diğer (iptal edilmeyen) kalemler etkilenmemeli.
-export async function restoreOrderItemStockSingle(tx: Tx, orderItemId: number) {
+// Dönüş: arama indeksi commit sonrası güncellenecek ürünler (PL-7).
+export async function restoreOrderItemStockSingle(tx: Tx, orderItemId: number): Promise<number[]> {
   const [item] = await tx
     .select({ variantId: orderItems.variantId, productId: orderItems.productId, quantity: orderItems.quantity, reservedAt: orders.createdAt })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .where(eq(orderItems.id, orderItemId))
     .limit(1);
-  if (!item) return;
+  if (!item) return [];
   if (item.variantId) {
     const [updated] = await tx
       .update(productVariants)
@@ -162,9 +218,10 @@ export async function restoreOrderItemStockSingle(tx: Tx, orderItemId: number) {
       .where(eq(productVariants.id, item.variantId))
       .returning({ stock: productVariants.stock });
     if (updated) await enqueueVariantStockSyncTx(tx, item.variantId, updated.stock);
-    return;
+    return [];
   }
-  await restoreProductStock(tx, item.productId, item.quantity, item.reservedAt);
+  const productId = await restoreProductStock(tx, item.productId, item.quantity, item.reservedAt);
+  return productId !== null ? [productId] : [];
 }
 
 export async function fetchProductsForCheckout(productIds: number[]) {
@@ -226,6 +283,11 @@ export async function fetchVendorsForCheckout(vendorIds: number[]) {
       vendorType: vendors.vendorType,
       taxId: vendors.taxId,
       legalAddress: vendors.legalAddress,
+      // bkz. satın alma denetimi PF-2: önizlemede bireysel satıcının ev
+      // adresi yerine yalnız il/ilçe gösterilir.
+      city: vendors.city,
+      shippingCity: vendors.shippingCity,
+      shippingDistrict: vendors.shippingDistrict,
     })
     .from(vendors)
     .where(inArray(vendors.id, vendorIds));
@@ -261,18 +323,21 @@ async function createOrderOnce(data: CreateOrderInput) {
       .values(data.items.map((item) => ({ ...item, orderId: order.id })))
       .returning();
 
-    await decrementOrderItemStock(tx, data.items);
+    const individualProductIds = await decrementOrderItemStock(tx, data.items);
 
     if (data.couponId && !(await reserveCouponUse(tx, data.couponId, data.customerId))) {
       throw new CouponUsageLimitError();
     }
 
-    return { order, items: insertedItems };
+    return { order, items: insertedItems, individualProductIds };
   });
 }
 
 export async function createOrder(data: CreateOrderInput) {
-  return withTransactionRetry(() => createOrderOnce(data));
+  const created = await withTransactionRetry(() => createOrderOnce(data));
+  // bkz. PL-7: rezervasyonla pasife düşen bireysel ürün aramadan çıksın.
+  syncProductsToIndexAfterCommit(created.individualProductIds);
+  return { order: created.order, items: created.items };
 }
 
 export async function setOrderCheckoutPaymentData(orderId: number, paymentRef: string, checkoutFormContent: string) {
@@ -291,9 +356,59 @@ export async function findOrderByCheckoutIdempotencyKey(key: string) {
       paymentStatus: orders.paymentStatus,
       checkoutRequestHash: orders.checkoutRequestHash,
       checkoutFormContent: orders.checkoutFormContent,
+      createdAt: orders.createdAt,
     })
     .from(orders)
     .where(eq(orders.checkoutIdempotencyKey, key))
+    .limit(1);
+  return row ?? null;
+}
+
+// bkz. satın alma denetimi PF-3: aynı müşterinin/oturumun açık (ödemesi
+// sonuçlanmamış) siparişlerinin kalemleri. Sepet, kendi rezervasyonu
+// yüzünden geçici olarak "tükenmiş/pasif" görünen satırı session'dan
+// SİLMEZ; sipariş kapanınca (stok geri gelince) satır yeniden satın
+// alınabilir hâle gelir.
+export async function findOwnPendingOrderLines(subject: { customerId?: number; orderNumbers?: string[] }) {
+  const conditions = [];
+  if (subject.customerId) conditions.push(eq(orders.customerId, subject.customerId));
+  if (subject.orderNumbers && subject.orderNumbers.length > 0) conditions.push(inArray(orders.orderNumber, subject.orderNumbers));
+  if (conditions.length === 0) return [];
+  return db
+    .select({ productId: orderItems.productId, variantId: orderItems.variantId })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(and(eq(orders.paymentStatus, "pending"), or(...conditions)));
+}
+
+// bkz. satın alma denetimi PF-3: "Bekleyen bir ödemeniz var - devam et".
+// Yalnız iyzico formu hâlâ geçerli olabilecek (CHECKOUT_FORM_RESUME_WINDOW_MS)
+// ve formu kaydedilmiş en yeni açık sipariş döner.
+export async function findResumablePendingOrder(
+  subject: { customerId?: number; orderNumbers?: string[] },
+  createdAfter: Date,
+  orderNumber?: string,
+) {
+  const conditions = [];
+  if (subject.customerId) conditions.push(eq(orders.customerId, subject.customerId));
+  if (subject.orderNumbers && subject.orderNumbers.length > 0) conditions.push(inArray(orders.orderNumber, subject.orderNumbers));
+  if (conditions.length === 0) return null;
+  const [row] = await db
+    .select({
+      orderNumber: orders.orderNumber,
+      total: orders.total,
+      createdAt: orders.createdAt,
+      checkoutFormContent: orders.checkoutFormContent,
+    })
+    .from(orders)
+    .where(and(
+      eq(orders.paymentStatus, "pending"),
+      isNotNull(orders.checkoutFormContent),
+      gt(orders.createdAt, createdAfter),
+      or(...conditions),
+      ...(orderNumber ? [eq(orders.orderNumber, orderNumber)] : []),
+    ))
+    .orderBy(desc(orders.createdAt))
     .limit(1);
   return row ?? null;
 }
@@ -455,7 +570,7 @@ export async function findOrderItemsForPayment(orderId: number) {
 // bile stok yalnızca bir kez geri yüklenir (zaten "failed" olan bir
 // siparişte hiçbir şey yapılmaz).
 export async function markOrderPaymentFailed(orderId: number) {
-  return db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
     const transitioned = await tx
       .update(orders)
       .set({ paymentStatus: "failed", status: "cancelled" })
@@ -463,12 +578,15 @@ export async function markOrderPaymentFailed(orderId: number) {
       .returning({ id: orders.id, couponId: orders.couponId });
     // Yalnız 'pending' -> 'failed'. Zaten 'paid' bir sipariş asla failed
     // yapılmaz (ve stoğu ikinci kez geri yüklenmez); zaten 'failed' ise no-op.
-    if (transitioned.length !== 1) return false;
+    if (transitioned.length !== 1) return { changed: false, reindex: [] as number[] };
     await tx.update(orderItems).set({ vendorStatus: "cancelled", cancelledAt: new Date() }).where(eq(orderItems.orderId, orderId));
-    await restoreOrderItemStock(tx, orderId);
+    const reindex = await restoreOrderItemStock(tx, orderId);
     if (transitioned[0]!.couponId) await releaseCouponUse(tx, transitioned[0]!.couponId);
-    return true;
+    return { changed: true, reindex };
   });
+  // bkz. PL-7: yeniden satışa açılan bireysel ürün aramaya geri dönsün.
+  syncProductsToIndexAfterCommit(outcome.reindex);
+  return outcome.changed;
 }
 
 // Satın alma event'lerini (bkz. checkout.service.ts handlePaymentCallback)
@@ -489,10 +607,22 @@ export async function findOrderItemsWithProductInfo(orderId: number) {
 
 // Sipariş detay ekranı (hesabim/siparisler/[orderNumber]) için kalemleri de
 // döner - admin-orders.repository.ts findOrderDetail ile aynı şekil.
+// bkz. satın alma denetimi PF-12: beden/renk order_items.variant_id
+// üzerinden canlı varyant satırından okunur (migration yok, snapshot
+// DEĞİL - satıcı varyantı sonradan yeniden adlandırırsa eski siparişte de
+// yeni ad görünür; kalıcı snapshot ayrı bir migration kararıdır).
+function variantLabelOf(size: string | null, color: string | null): string | null {
+  const label = [size, color].filter((part): part is string => typeof part === "string" && part.trim().length > 0).join(" / ");
+  return label || null;
+}
+
 export async function findOrderItemsForDetail(orderId: number) {
-  return db
+  const rows = await db
     .select({
       id: orderItems.id,
+      variantId: orderItems.variantId,
+      variantSize: productVariants.size,
+      variantColor: productVariants.color,
       productNameSnapshot: orderItems.productNameSnapshot,
       unitPrice: orderItems.unitPrice,
       quantity: orderItems.quantity,
@@ -515,8 +645,54 @@ export async function findOrderItemsForDetail(orderId: number) {
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
     .innerJoin(products, eq(orderItems.productId, products.id))
+    .leftJoin(productVariants, eq(productVariants.id, orderItems.variantId))
     .leftJoin(productImages, and(eq(productImages.productId, products.id), eq(productImages.isPrimary, true)))
     .where(eq(orderItems.orderId, orderId));
+  return rows.map(({ variantSize, variantColor, ...row }) => ({ ...row, variantLabel: variantLabelOf(variantSize, variantColor) }));
+}
+
+type OrderRow = typeof orders.$inferSelect;
+
+// bkz. satın alma denetimi PF-6: sipariş detayında indirim satırının
+// etiketi (kupon kodu veya kampanya adı) - siparişte saklanan couponId/
+// campaignId'den okunur, tutar orders.discount_amount'tur.
+async function discountLabelFor(row: Pick<OrderRow, "couponId" | "campaignId" | "discountAmount">): Promise<string | null> {
+  if (Number(row.discountAmount) <= 0) return null;
+  if (row.couponId) {
+    const [coupon] = await db.select({ code: coupons.code }).from(coupons).where(eq(coupons.id, row.couponId)).limit(1);
+    return coupon ? `Kupon (${coupon.code})` : "Kupon indirimi";
+  }
+  if (row.campaignId) {
+    const [campaign] = await db.select({ name: campaigns.name }).from(campaigns).where(eq(campaigns.id, row.campaignId)).limit(1);
+    return campaign ? `Kampanya (${campaign.name})` : "Kampanya indirimi";
+  }
+  return "İndirim";
+}
+
+// bkz. güvenlik denetimi L2 / satın alma denetimi PF-2, PF-11: müşteriye ve
+// erişim bağlantısı sahibine dönen sipariş, tüm `orders` satırı yerine açık
+// bir alan listesidir. paymentRef, iyzico form içeriği, idempotency
+// anahtarı/özeti ve sözleşme snapshot'ı (satıcı TCKN/adresi içerir) dönmez.
+async function toCustomerOrderView(row: OrderRow) {
+  const [items, discountLabel] = await Promise.all([findOrderItemsForDetail(row.id), discountLabelFor(row)]);
+  return {
+    id: row.id,
+    orderNumber: row.orderNumber,
+    status: row.status,
+    paymentStatus: row.paymentStatus,
+    paymentProvider: row.paymentProvider,
+    subtotal: row.subtotal,
+    discountAmount: row.discountAmount,
+    discountLabel,
+    shippingFee: row.shippingFee,
+    total: row.total,
+    shippingAddress: row.shippingAddress,
+    orderNote: row.orderNote,
+    createdAt: row.createdAt,
+    paidAt: row.paidAt,
+    contractAcceptedAt: row.contractAcceptedAt,
+    items,
+  };
 }
 
 export async function findOrderByNumber(orderNumber: string, customerId: number) {
@@ -526,8 +702,7 @@ export async function findOrderByNumber(orderNumber: string, customerId: number)
     .where(and(eq(orders.orderNumber, orderNumber), eq(orders.customerId, customerId)))
     .limit(1);
   if (!row) return null;
-  const items = await findOrderItemsForDetail(row.id);
-  return { ...row, items };
+  return toCustomerOrderView(row);
 }
 
 // Misafir sipariş onay ekranı (siparis-sonucu) için - oturum açmamış bir
@@ -543,8 +718,7 @@ export async function findOrderByNumberAndEmail(orderNumber: string, email: stri
     .where(and(eq(orders.orderNumber, orderNumber), sql`lower(${customers.email}) = ${email.trim().toLowerCase()}`))
     .limit(1);
   if (!row) return null;
-  const items = await findOrderItemsForDetail(row.order.id);
-  return { ...row.order, items };
+  return toCustomerOrderView(row.order);
 }
 
 // Route bu sorguyu yalniz order-access-token dogrulandiktan sonra cagirir.
@@ -553,8 +727,7 @@ export async function findOrderByNumberAndEmail(orderNumber: string, email: stri
 export async function findOrderByNumberForSignedAccess(orderNumber: string) {
   const [row] = await db.select().from(orders).where(eq(orders.orderNumber, orderNumber)).limit(1);
   if (!row) return null;
-  const items = await findOrderItemsForDetail(row.id);
-  return { ...row, items };
+  return toCustomerOrderView(row);
 }
 
 // gulumsalim.com'daki account.php'nin sipariş geçmişi listesinin karşılığı
