@@ -94,6 +94,11 @@ export const orders = pgTable("orders", {
   // startCheckout()'ta iyzico çağrısından ÖNCE, aynı transaction'da yazılır.
   contractAcceptedAt: timestamp("contract_accepted_at", { withTimezone: true, precision: 3 }),
   contractSnapshot: text("contract_snapshot"),
+  // bkz. muhasebe denetim raporu H6: e-Arşiv "ödeme tarihi" ve cayma süresi
+  // için ödemenin kesinleştiği an. markOrderPaid pending->paid geçişinde
+  // yazılır; bu kolondan önceki siparişlerde null (backfill: createdAt değil,
+  // iyzico raporu esas alınmalı).
+  paidAt: timestamp("paid_at", { withTimezone: true, precision: 3 }),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
   customerIdx: index("idx_orders_customer").on(table.customerId, table.createdAt),
@@ -223,6 +228,15 @@ export const orderItems = pgTable("order_items", {
   // bu ikisi best-effort senkronize tutulur (bkz. vendor-orders.service.ts),
   // birbirinin YERİNE GEÇMEZ.
   shipmentId: bigint("shipment_id", { mode: "number" }).references(() => shipments.id),
+  // bkz. muhasebe denetim raporu B4/H5: iyzico'nun doğrulanmış CF Retrieve
+  // itemTransactions[].paidPrice değeri - bu kalem için müşteriden GERÇEKTEN
+  // tahsil edilen tutar (sipariş geneli indirim düşülmüş, kargo payı eklenmiş
+  // olabilir). Kalem bazlı iade bu tutarı aşamaz. Eski siparişlerde ve
+  // sağlayıcı değeri okunamadığında null (iade mevcut davranışa döner).
+  paidAmount: numeric("paid_amount", { precision: 10, scale: 2 }),
+  // Kalemin teslim edildiği / iptal edildiği an (e-Arşiv ve cayma süresi).
+  deliveredAt: timestamp("delivered_at", { withTimezone: true, precision: 3 }),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true, precision: 3 }),
 }, (table) => ({
   vendorIdx: index("idx_order_items_vendor").on(table.vendorId, table.vendorStatus),
   orderIdx: index("idx_order_items_order").on(table.orderId),
@@ -265,12 +279,26 @@ export const orderRefunds = pgTable("order_refunds", {
   receivedByVendorAt: timestamp("received_by_vendor_at", { withTimezone: true, precision: 3 }),
   // Admin'in iyzico üzerinden gerçek parasal iadeyi tamamladığı an.
   refundedAt: timestamp("refunded_at", { withTimezone: true, precision: 3 }),
+  // bkz. muhasebe denetim raporu B3/B4. source: customer = müşterinin iade
+  // talebi; vendor_cancel = satıcının ÖDENMİŞ bir kalemi iptal etmesiyle
+  // doğan iade yükümlülüğü (iade kargosu yok, doğrudan admin para iadesi
+  // kuyruğuna "item_received" olarak düşer); admin = ileride admin kaynaklı
+  // iadeler için ayrıldı.
+  source: text("source").notNull().default("customer"),
+  // "refunding" sırasında iyzico'ya İSTENEN tutar ve bu isteğe ait
+  // conversationId; "refunded" olunca imzalı sağlayıcı yanıtıyla doğrulanmış
+  // değerler. Yeniden açılan (item_received) taleplerde temizlenir. Raporlar
+  // bu kolonları yalnız status='refunded' satırlarda iade tutarı saymalıdır.
+  refundedAmount: numeric("refunded_amount", { precision: 10, scale: 2 }),
+  providerRefundRef: text("provider_refund_ref"),
 }, (table) => ({
   statusIdx: index("idx_refunds_status").on(table.status),
   vendorIdx: index("idx_refunds_vendor").on(table.vendorId),
   activeRequestUnique: uniqueIndex("uniq_active_refund_per_order_item")
     .on(table.orderItemId)
     .where(sql`${table.status} <> 'rejected'`),
+  sourceCheck: check("order_refund_source_check", sql`${table.source} IN ('customer', 'vendor_cancel', 'admin')`),
+  refundedAmountCheck: check("order_refund_amount_check", sql`${table.refundedAmount} IS NULL OR ${table.refundedAmount} > 0`),
 }));
 
 export const vendorEarnings = pgTable("vendor_earnings", {
