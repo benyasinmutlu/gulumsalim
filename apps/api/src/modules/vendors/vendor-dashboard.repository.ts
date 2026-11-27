@@ -40,7 +40,8 @@ export async function getVendorDashboardStats(vendorId: number) {
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
       .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid"), gte(orders.createdAt, monthStart))),
     db
-      .select({ count: sql<number>`COUNT(DISTINCT ${orderItems.orderId})` })
+      // bkz. mağaza denetimi VU-1: COUNT(DISTINCT) bigint -> sürücüde string.
+      .select({ count: sql<number>`COUNT(DISTINCT ${orderItems.orderId})`.mapWith(Number) })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
       .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid"))),
@@ -165,7 +166,7 @@ export async function getVendorPeriodComparison(vendorId: number) {
     db
       .select({
         revenue: sql<string>`COALESCE(SUM(${orderItems.total}), 0)`,
-        orders: sql<number>`COUNT(DISTINCT ${orderItems.orderId})`,
+        orders: sql<number>`COUNT(DISTINCT ${orderItems.orderId})`.mapWith(Number),
       })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
@@ -173,7 +174,7 @@ export async function getVendorPeriodComparison(vendorId: number) {
     db
       .select({
         revenue: sql<string>`COALESCE(SUM(${orderItems.total}), 0)`,
-        orders: sql<number>`COUNT(DISTINCT ${orderItems.orderId})`,
+        orders: sql<number>`COUNT(DISTINCT ${orderItems.orderId})`.mapWith(Number),
       })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))

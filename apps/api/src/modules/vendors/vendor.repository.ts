@@ -22,7 +22,12 @@ export async function listActiveVendors() {
         Number,
       ),
       followerCount: sql<number>`(SELECT COUNT(*) FROM ${vendorFollowers} WHERE ${vendorFollowers.vendorId} = ${outer(vendors.id)})`.mapWith(Number),
-      avgRating: sql<number | null>`(SELECT AVG(${vendorReviews.rating}) FROM ${vendorReviews} WHERE ${vendorReviews.vendorId} = ${outer(vendors.id)} AND ${vendorReviews.status} = 'approved')`,
+      // bkz. mağaza denetimi VU-1: AVG() NUMERIC döner, node-postgres bunu
+      // string ("4.5000000000000000") verir - anasayfadaki
+      // popular-vendors-section avgRating.toFixed() çağrısında SSR çöküyordu.
+      // mapWith(Number) null için çalışmaz (Drizzle null'da decoder atlar),
+      // yani değerlendirmesi olmayan mağaza null kalır.
+      avgRating: sql<number | null>`(SELECT AVG(${vendorReviews.rating}) FROM ${vendorReviews} WHERE ${vendorReviews.vendorId} = ${outer(vendors.id)} AND ${vendorReviews.status} = 'approved')`.mapWith(Number),
     })
     .from(vendors)
     .where(eq(vendors.status, "active"))
