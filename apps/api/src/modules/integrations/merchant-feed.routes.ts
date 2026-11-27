@@ -2,6 +2,9 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { encryptSecret } from "../../lib/crypto-secret";
 import { assertSelectableCategory, CategoryNotSelectableError } from "../catalog/category-guard";
+// drizzle-orm 0.45 sürücü hatasını DrizzleQueryError.cause içine sarar;
+// doğrudan err.code kontrolü hiç eşleşmiyordu (yinelenen ad 422'ye düşüyordu).
+import { pgErrorInfo } from "../vendors/vendor-products.rules";
 import { findVendorById } from "../vendors/vendor.repository";
 import { validateFeedUrl } from "./safe-feed-http";
 import { feedPreviewInputSchema, feedSourceInputSchema, feedStatusSchema } from "./merchant-feed.types";
@@ -84,7 +87,7 @@ const merchantFeedRoutes: FastifyPluginAsync = async (app) => {
       });
       return reply.status(201).send({ id: source.id, status: source.status, itemCount: inspected.items.length });
     } catch (error) {
-      if ((error as { code?: string })?.code === "23505") return reply.status(409).send({ error: { message: "Bu isimde bir feed kaynağı zaten var" } });
+      if (pgErrorInfo(error).code === "23505") return reply.status(409).send({ error: { message: "Bu isimde bir feed kaynağı zaten var" } });
       return reply.status(422).send({ error: { message: error instanceof Error ? error.message : "Feed kaynağı oluşturulamadı" } });
     }
   });
@@ -118,7 +121,7 @@ const merchantFeedRoutes: FastifyPluginAsync = async (app) => {
       }
       return reply.send({ id: source.id, status: source.status, itemCount: inspected.items.length });
     } catch (error) {
-      if ((error as { code?: string })?.code === "23505") return reply.status(409).send({ error: { message: "Bu isimde bir feed kaynağı zaten var" } });
+      if (pgErrorInfo(error).code === "23505") return reply.status(409).send({ error: { message: "Bu isimde bir feed kaynağı zaten var" } });
       return reply.status(422).send({ error: { message: error instanceof Error ? error.message : "Feed bağlantısı yenilenemedi" } });
     }
   });
