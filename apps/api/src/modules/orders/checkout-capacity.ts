@@ -75,3 +75,11 @@ export async function trackPendingOrder(redis: TrackingRedis, orderNumber: strin
     await redis.expire(key, TRACK_WINDOW_SECONDS);
   }
 }
+
+// bkz. satın alma denetimi PF-3: bu oturumda açılmış son sipariş numaraları
+// (misafirin "kendi" bekleyen siparişini tanımak için; durum DB'den okunur).
+export async function listSessionTrackedOrderNumbers(redis: Pick<Redis, "zrange">, sessionId: string): Promise<string[]> {
+  const [key] = pendingOrderTrackingKeys({ sessionId });
+  if (!key) return [];
+  return redis.zrange(key, -TRACK_MAX_ENTRIES, -1);
+}

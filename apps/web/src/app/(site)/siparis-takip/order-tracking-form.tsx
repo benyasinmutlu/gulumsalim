@@ -41,7 +41,13 @@ export default function OrderTrackingForm() {
       );
       setOrder(result);
     } catch (err) {
-      setError(err instanceof ClientApiError && err.status === 404 ? "Bu sipariş numarasıyla bir sipariş bulunamadı." : "Sipariş sorgulanırken bir hata oluştu.");
+      setError(
+        err instanceof ClientApiError && err.status === 404
+          ? "Bu sipariş numarasıyla bir sipariş bulunamadı."
+          : err instanceof ClientApiError && err.status === 429
+            ? "Çok fazla sorgu yaptınız, lütfen biraz sonra tekrar deneyin."
+            : "Sipariş sorgulanırken bir hata oluştu.",
+      );
     } finally {
       setLoading(false);
     }
@@ -93,7 +99,11 @@ export default function OrderTrackingForm() {
               <tbody>
                 {order.items.map((item) => (
                   <tr key={item.id}>
-                    <td>{item.productNameSnapshot}</td>
+                    <td>
+                      {item.productNameSnapshot}
+                      {/* bkz. satın alma denetimi PF-12 */}
+                      {item.variantLabel && <div className="lookup-table-meta">{item.variantLabel}</div>}
+                    </td>
                     <td className="lookup-table-meta">{item.vendorStoreName}</td>
                     <td>{item.quantity}</td>
                     <td>{ITEM_STATUS_LABEL[item.vendorStatus] ?? item.vendorStatus}</td>

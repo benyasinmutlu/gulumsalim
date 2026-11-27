@@ -39,6 +39,9 @@ export interface CustomerOrderDetail {
   paymentStatus: "pending" | "paid" | "failed" | "refunded";
   paymentProvider: string;
   subtotal: string;
+  // bkz. satın alma denetimi PF-6: kupon/kampanya indirimi ve etiketi.
+  discountAmount: string;
+  discountLabel: string | null;
   shippingFee: string;
   total: string;
   shippingAddress: Record<string, unknown>;
@@ -47,6 +50,8 @@ export interface CustomerOrderDetail {
   items: {
     id: number;
     productNameSnapshot: string;
+    // bkz. satın alma denetimi PF-12: beden/renk ("M / Siyah").
+    variantLabel: string | null;
     unitPrice: string;
     quantity: number;
     total: string;
@@ -59,6 +64,13 @@ export interface CustomerOrderDetail {
     trackingNumber: string | null;
     shippedAt: string | null;
   }[];
+}
+
+// bkz. satın alma denetimi PF-3: GET /checkout/pending-payment.
+export interface PendingPaymentInfo {
+  orderNumber: string;
+  total: string;
+  createdAt: string;
 }
 
 export interface CustomerRefund {
@@ -276,6 +288,12 @@ export interface CartResponse {
   discountAmount: string;
   total: string;
   stockNotices: CartStockNotice[];
+  // bkz. satın alma denetimi PF-18: session kuponu bu görünümde (seçili alt
+  // küme) uygulanmadı.
+  couponApplicable?: boolean;
+  // bkz. satın alma denetimi PF-3: bekleyen ödemeniz için ayrılmış, şu an
+  // satın alınamayan ama sepetten silinmeyen satırlar.
+  heldLines?: { productId: number; variantId?: number; productName: string }[];
 }
 
 export interface FeaturedCoupon {
@@ -1144,12 +1162,14 @@ export interface AdminOrderRow {
 export interface AdminOrderDetail extends AdminOrderRow {
   paymentProvider: string;
   subtotal: string;
+  discountAmount: string;
   shippingFee: string;
   shippingAddress: Record<string, unknown>;
   orderNote: string | null;
   items: {
     id: number;
     productNameSnapshot: string;
+    variantLabel: string | null;
     unitPrice: string;
     quantity: number;
     total: string;
@@ -1159,7 +1179,15 @@ export interface AdminOrderDetail extends AdminOrderRow {
     trackingCarrier: string | null;
     trackingNumber: string | null;
     shippedAt: string | null;
+    // bkz. satıcı denetimi VB-1/VB-5: PTT kayıt durumu (shipment yoksa null).
+    shipmentProviderStatus: string | null;
   }[];
+}
+
+// POST /admin/order-items/:id/cancel yanıtı.
+export interface AdminCancelOrderItemResult {
+  item: { id: number; vendorStatus: string; cancelledAt: string | null };
+  warning: string | null;
 }
 
 export interface AdminDashboardStats {

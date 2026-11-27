@@ -74,7 +74,10 @@ export default async function CustomerOrdersPage() {
               <div className="order-card-header">
                 <div className="order-card-header-left">
                   <span className="order-number">#{order.orderNumber}</span>
-                  <span className="order-date">{new Date(order.createdAt).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" })}</span>
+                  <span className="order-date">
+                    {/* bkz. satın alma denetimi PF-8 */}
+                    {new Date(order.createdAt).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Istanbul" })}
+                  </span>
                 </div>
                 <span className={`status-badge ${badge.className}`}>{badge.label}</span>
               </div>

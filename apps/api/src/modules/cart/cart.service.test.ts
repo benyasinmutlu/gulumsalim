@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { addToCart, removeCartItem, updateCartItem } from "./cart.service";
+import { addToCart, CartLineLimitError, MAX_CART_LINES, removeCartItem, updateCartItem, validateCartLine } from "./cart.service";
 import type { CartLine } from "./cart.types";
 
 // bkz. kullanıcı isteği: "stok durumu sürekli kontrol ettirilmeli hem
@@ -50,6 +50,21 @@ describe("addToCart", () => {
     const cart: CartLine[] = [{ productId: 1, quantity: 18 }];
     const result = addToCart(cart, { productId: 1, quantity: 10 });
     expect(result[0]?.quantity).toBe(20);
+  });
+
+  // bkz. satın alma denetimi PF-17: "Hemen Al" adedi toplamaz.
+  it("set modunda mevcut satırın adedini istenen adede eşitler", () => {
+    const cart: CartLine[] = [{ productId: 1, variantId: 5, quantity: 2 }];
+    const result = addToCart(cart, { productId: 1, variantId: 5, quantity: 1 }, "set");
+    expect(result).toEqual([{ productId: 1, variantId: 5, quantity: 1 }]);
+  });
+
+  // bkz. satın alma denetimi PF-2: farklı satır sayısı sınırlı.
+  it("satır sınırına ulaşan sepete yeni satır eklenmez", () => {
+    const cart: CartLine[] = Array.from({ length: MAX_CART_LINES }, (_, index) => ({ productId: index + 1, quantity: 1 }));
+    expect(() => addToCart(cart, { productId: 999, quantity: 1 })).toThrow(CartLineLimitError);
+    expect(() => updateCartItem(cart, { productId: 999, quantity: 1 })).toThrow(CartLineLimitError);
+    expect(addToCart(cart, { productId: 1, quantity: 1 })[0]?.quantity).toBe(2);
   });
 });
 
@@ -161,6 +176,68 @@ describe("hydrateCart", () => {
       { storeName: "Butik A", fee: "49.90", free: false },
       { storeName: "Butik B", fee: "49.90", free: false },
     ]);
+  });
+
+  // bkz. satın alma denetimi PF-5.
+  it("varyantlı ürünün varyantsız satırını ve başka ürünün varyantını düşürür", async () => {
+    const { fetchProductsForCart, fetchVariantsForCart } = await import("./cart.repository");
+    vi.mocked(fetchProductsForCart).mockResolvedValue([
+      { id: 1, name: "Elbise", slug: "elbise", basePrice: "400.00", status: "active", vendorId: 11, categoryId: 3, storeName: "Butik", vendorStatus: "active", freeShipping: false, stock: 10, hasVariants: true },
+      { id: 2, name: "Şal", slug: "sal", basePrice: "100.00", status: "active", vendorId: 11, categoryId: 3, storeName: "Butik", vendorStatus: "active", freeShipping: false, stock: 5, hasVariants: false },
+    ]);
+    vi.mocked(fetchVariantsForCart).mockResolvedValue([
+      { id: 10, productId: 1, priceOverride: "450.00", stock: 2, size: "M", color: null },
+    ]);
+    const { hydrateCart } = await import("./cart.service");
+    const result = await hydrateCart([
+      { productId: 1, quantity: 10 },
+      { productId: 2, variantId: 10, quantity: 1 },
+      { productId: 1, variantId: 10, quantity: 1 },
+    ]);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ productId: 1, variantId: 10, unitPrice: "450.00" });
+    expect(result.validCart).toEqual([{ productId: 1, variantId: 10, quantity: 1 }]);
+  });
+
+  // bkz. satın alma denetimi PF-3: kendi bekleyen siparişimizin rezerve
+  // ettiği (stok-1, otomatik pasif) satır session'dan silinmez.
+  it("kendi bekleyen siparişinin rezerve ettiği satırı korur, satın alınabilir göstermez", async () => {
+    const { fetchProductsForCart, fetchVariantsForCart } = await import("./cart.repository");
+    vi.mocked(fetchProductsForCart).mockResolvedValue([
+      { id: 2, name: "İkinci El Elbise", slug: "elbise", basePrice: "450.00", status: "inactive", vendorId: 11, categoryId: 3, storeName: "Ayşe", vendorStatus: "active", freeShipping: false, stock: 0 },
+      { id: 3, name: "Kazak", slug: "kazak", basePrice: "300.00", status: "active", vendorId: 11, categoryId: 3, storeName: "Ayşe", vendorStatus: "active", freeShipping: false, stock: 0 },
+    ]);
+    vi.mocked(fetchVariantsForCart).mockResolvedValue([]);
+    const { hydrateCart } = await import("./cart.service");
+    const cart = [
+      { productId: 2, quantity: 1 },
+      { productId: 3, quantity: 1 },
+    ];
+
+    const withoutHold = await hydrateCart(cart);
+    expect(withoutHold.validCart).toEqual([]);
+
+    const withHold = await hydrateCart(cart, { preserveLineKeys: new Set(["2:0", "3:0"]) });
+    expect(withHold.items).toEqual([]);
+    expect(withHold.validCart).toEqual(cart);
+    expect(withHold.heldLines).toEqual([
+      { productId: 2, variantId: undefined, productName: "İkinci El Elbise" },
+      { productId: 3, variantId: undefined, productName: "Kazak" },
+    ]);
+  });
+
+  it("validateCartLine varyant kuralını sepete eklemeden önce uygular", async () => {
+    const { fetchProductsForCart, fetchVariantsForCart } = await import("./cart.repository");
+    vi.mocked(fetchProductsForCart).mockResolvedValue([
+      { id: 1, name: "Elbise", slug: "elbise", basePrice: "400.00", status: "active", vendorId: 11, categoryId: 3, storeName: "Butik", vendorStatus: "active", freeShipping: false, stock: 10, hasVariants: true },
+    ]);
+    vi.mocked(fetchVariantsForCart).mockResolvedValue([{ id: 20, productId: 99, priceOverride: null, stock: 1, size: "S", color: null }]);
+    expect(await validateCartLine({ productId: 1 })).toBe("variant_required");
+    expect(await validateCartLine({ productId: 1, variantId: 20 })).toBe("variant_mismatch");
+    vi.mocked(fetchVariantsForCart).mockResolvedValue([{ id: 21, productId: 1, priceOverride: null, stock: 1, size: "M", color: null }]);
+    expect(await validateCartLine({ productId: 1, variantId: 21 })).toBe("ok");
+    vi.mocked(fetchProductsForCart).mockResolvedValue([]);
+    expect(await validateCartLine({ productId: 1 })).toBe("not_found");
   });
 
   it("eşiği geçen satıcının kargosu ücretsiz, eşiğin altındaki satıcıya kargo eklenir", async () => {

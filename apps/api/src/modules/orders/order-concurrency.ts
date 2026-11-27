@@ -23,10 +23,18 @@ export function sortStockReservations<T extends StockReservationKey>(items: read
 // baştan güvenle tekrar denenebilir. Sürücü/sarmalayıcı hatayı cause içine
 // koyabildiğinden birkaç katmanı kontrollü olarak tarıyoruz.
 export function isRetryableTransactionError(error: unknown): boolean {
+  return hasPgErrorCode(error, "40P01", "40001");
+}
+
+// drizzle-orm 0.45 her sürücü hatasını DrizzleQueryError ile sarar; pg'nin
+// .code/.constraint alanları err.cause'tadır. Üst seviyede `.code ===
+// "23505"` bakmak hiç eşleşmiyor, beklenen 409/"in_use" yerine 500 dönüyordu.
+// Zinciri sınırlı derinlikte tarar (bkz. isRetryableTransactionError).
+export function hasPgErrorCode(error: unknown, ...codes: string[]): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
     const candidate = current as { code?: unknown; cause?: unknown };
-    if (candidate.code === "40P01" || candidate.code === "40001") return true;
+    if (typeof candidate.code === "string" && codes.includes(candidate.code)) return true;
     current = candidate.cause;
   }
   return false;

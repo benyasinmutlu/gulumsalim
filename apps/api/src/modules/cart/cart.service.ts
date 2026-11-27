@@ -8,13 +8,22 @@ export function lineKey(line: Pick<CartLine, "productId" | "variantId">): string
   return `${line.productId}:${line.variantId ?? 0}`;
 }
 
-export function addToCart(cart: CartLine[], line: CartLine): CartLine[] {
+// bkz. satın alma denetimi PF-2: farklı satır sayısı sınırsızdı; tek bir
+// sözleşme önizlemesiyle tüm bireysel satıcıların bilgileri toplanabiliyordu.
+export const MAX_CART_LINES = 50;
+export class CartLineLimitError extends Error {}
+
+// mode "set" (bkz. satın alma denetimi PF-17, "Hemen Al"): satırın adedi
+// toplanmaz, istenen adede eşitlenir - sepette zaten 2 adet varken 1 adet
+// "Hemen Al" 3 adet tahsil etmesin.
+export function addToCart(cart: CartLine[], line: CartLine, mode: "add" | "set" = "add"): CartLine[] {
   const key = lineKey(line);
   const existing = cart.find((c) => lineKey(c) === key);
   if (existing) {
-    existing.quantity = Math.min(existing.quantity + line.quantity, 20);
+    existing.quantity = mode === "set" ? Math.min(line.quantity, 20) : Math.min(existing.quantity + line.quantity, 20);
     return cart;
   }
+  if (cart.length >= MAX_CART_LINES) throw new CartLineLimitError();
   return [...cart, line];
 }
 
@@ -28,7 +37,28 @@ export function updateCartItem(cart: CartLine[], line: CartLine): CartLine[] {
     existing.quantity = line.quantity;
     return cart;
   }
+  if (cart.length >= MAX_CART_LINES) throw new CartLineLimitError();
   return [...cart, line];
+}
+
+export type CartLineValidation = "ok" | "not_found" | "variant_required" | "variant_mismatch";
+
+// bkz. satın alma denetimi PF-5: varyantlı ürün varyantsız satırla, ya da
+// başka ürünün varyantıyla sepete eklenemez (yalnız elle hazırlanmış
+// POST /cart/items ile mümkündü; web arayüzü zaten varyant seçtiriyor).
+export async function validateCartLine(line: Pick<CartLine, "productId" | "variantId">): Promise<CartLineValidation> {
+  const [productRows, variantRows] = await Promise.all([
+    fetchProductsForCart([line.productId]),
+    line.variantId ? fetchVariantsForCart([line.variantId]) : Promise.resolve([]),
+  ]);
+  const product = productRows[0];
+  if (!product) return "not_found";
+  if (line.variantId) {
+    const variant = variantRows.find((v) => v.id === line.variantId);
+    if (!variant || variant.productId !== line.productId) return "variant_mismatch";
+    return "ok";
+  }
+  return product.hasVariants ? "variant_required" : "ok";
 }
 
 export function removeCartItem(cart: CartLine[], line: Pick<CartLine, "productId" | "variantId">): CartLine[] {
@@ -51,10 +81,26 @@ export function removeCartItem(cart: CartLine[], line: Pick<CartLine, "productId
 // sayfaları artık checkout ile TAMAMEN AYNI hesaplamayı (bkz. lib/shipping.ts)
 // kullanarak gerçek kargo ücretini görüyor, önceden sadece checkout bunu
 // biliyordu ve müşteriye hiç gösterilmiyordu.
-export async function hydrateCart(cart: CartLine[]) {
+// bkz. satın alma denetimi PF-3: `preserveLineKeys`, aynı müşterinin/
+// oturumun AÇIK bekleyen siparişinin rezerve ettiği satırlardır (bkz.
+// orders/own-pending-orders.ts). Bu satırlar kendi rezervasyonu yüzünden
+// "pasif/tükendi" görünse de validCart'ta (session) KORUNUR, items'a girmez
+// (şu an satın alınamaz) ve heldLines ile bildirilir. Sipariş ödenmeden
+// kapanınca stok geri gelir ve satır kendiliğinden yeniden geçerli olur.
+export interface HydrateCartOptions {
+  preserveLineKeys?: Set<string>;
+}
+
+export interface HeldCartLine {
+  productId: number;
+  variantId?: number;
+  productName: string;
+}
+
+export async function hydrateCart(cart: CartLine[], options: HydrateCartOptions = {}) {
   if (cart.length === 0) {
     const { freeShippingThreshold } = await getShippingConfig();
-    return { items: [], subtotal: "0.00", validCart: [] as CartLine[], shippingFee: "0.00", shippingBreakdown: [], freeShippingThreshold, stockNotices: [] };
+    return { items: [], subtotal: "0.00", validCart: [] as CartLine[], shippingFee: "0.00", shippingBreakdown: [], freeShippingThreshold, stockNotices: [], heldLines: [] as HeldCartLine[] };
   }
 
   const productIds = [...new Set(cart.map((c) => c.productId))];
@@ -98,19 +144,41 @@ export async function hydrateCart(cart: CartLine[]) {
   // bkz. order.repository.ts decrementOrderItemStock aynı kural), o yüzden
   // onlar da aynı şekilde sınırlanır.
   const stockNotices: { productName: string; variantLabel?: string; availableStock: number }[] = [];
+  const heldLines: HeldCartLine[] = [];
+  const preserveIfHeld = (line: CartLine, productName: string) => {
+    if (!options.preserveLineKeys?.has(lineKey(line))) return;
+    validCart.push(line);
+    heldLines.push({ productId: line.productId, variantId: line.variantId, productName });
+  };
 
   for (const line of cart) {
     const product = productMap.get(line.productId);
-    // Ürün silinmiş/pasife alınmışsa ya da satıcı askıya alınmışsa sepette
-    // sessizce görünmez olur - checkout aşamasında zaten yeniden doğrulanır.
-    if (!product || product.status !== "active" || product.vendorStatus !== "active") continue;
+    // Ürün silinmiş ya da satıcı askıya alınmışsa sepette sessizce görünmez
+    // olur - checkout aşamasında zaten yeniden doğrulanır.
+    if (!product || product.vendorStatus !== "active") continue;
+    // Pasif ürün: bireysel satıcının tek parçası kendi bekleyen siparişimizce
+    // rezerve edilmişse satır korunur (PF-3), aksi halde düşer.
+    if (product.status !== "active") {
+      preserveIfHeld(line, product.name);
+      continue;
+    }
 
     const variant = line.variantId ? variantMap.get(line.variantId) : undefined;
     if (line.variantId && !variant) continue;
+    // bkz. satın alma denetimi PF-5: varyant bu ürüne ait olmalı; varyantlı
+    // ürün varyantsız satırla (basePrice + bayat ürün stoğu) alınamaz.
+    if (variant && variant.productId !== line.productId) continue;
+    if (!variant && product.hasVariants) continue;
 
     const variantLabel = variant ? [variant.size, variant.color].filter(Boolean).join(" / ") : undefined;
     const availableStock = variant ? variant.stock : product.stock;
     let quantity = line.quantity;
+    if (availableStock <= 0 && options.preserveLineKeys?.has(lineKey(line))) {
+      // Stok kendi bekleyen siparişimizin rezervasyonuyla tükenmiş: satır
+      // korunur, uyarı yerine heldLines ile bildirilir (PF-3).
+      preserveIfHeld(line, product.name);
+      continue;
+    }
     if (quantity > availableStock) {
       stockNotices.push({ productName: product.name, variantLabel, availableStock });
       quantity = availableStock;
@@ -178,5 +246,5 @@ export async function hydrateCart(cart: CartLine[]) {
   const { total: shippingFee, breakdown } = await shippingProvider.calculateQuote(shippingLines, baseShippingFee, freeShippingThreshold);
   const shippingBreakdown = breakdown.map((b) => ({ storeName: b.storeName ?? "Mağaza", fee: b.fee.toFixed(2), free: b.free }));
 
-  return { items, subtotal: subtotal.toFixed(2), validCart, shippingFee: shippingFee.toFixed(2), shippingBreakdown, freeShippingThreshold, stockNotices };
+  return { items, subtotal: subtotal.toFixed(2), validCart, shippingFee: shippingFee.toFixed(2), shippingBreakdown, freeShippingThreshold, stockNotices, heldLines };
 }

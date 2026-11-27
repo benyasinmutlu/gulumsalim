@@ -4,7 +4,9 @@
 // anında (startCheckout, order.contractSnapshot) AYNI fonksiyonu çağırır -
 // böylece müşteriye ödeme öncesi gösterilenle DB'ye yazılan birebir aynı
 // olur (bkz. plan §2-3). `orderNumber` opsiyonel: önizlemede yok, gerçek
-// siparişte var.
+// siparişte var. İstisna (bkz. satın alma denetimi PF-2): girişsiz açılabilen
+// önizlemede bireysel satıcının TCKN'si maskeli, adresi yalnız il/ilçe
+// olarak verilir; snapshot tam metni korur (hukuk kararı bekliyor).
 
 const PLATFORM = {
   unvan: "Skywo Group İnşaat Gıda Otomotiv Bilişim Sistemleri ve Uluslararası Ticaret Limited Şirketi",
@@ -28,6 +30,8 @@ export interface ContractBuyer {
 
 export interface ContractLineItem {
   productNameSnapshot: string;
+  // bkz. satın alma denetimi PF-12: seçilen beden/renk ("M / Siyah").
+  variantLabel?: string;
   unitPrice: string;
   quantity: number;
   total: string;
@@ -53,6 +57,9 @@ export interface ContractInput {
   total: string;
   // bkz. coupon.service.ts - kupon uygulandıysa sözleşmede şeffaf gösterilir.
   couponCode?: string | null;
+  // bkz. satın alma denetimi PF-6: kupon yerine kampanya kazandıysa indirim
+  // yine gösterilir (aksi halde Ara Toplam + Kargo ≠ Genel Toplam idi).
+  campaignName?: string | null;
   discountAmount?: string;
   orderNumber?: string;
   date: Date;
@@ -62,15 +69,17 @@ function esc(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+// bkz. satın alma denetimi PF-8: sunucu UTC'de çalıştığı için 00:00-03:00
+// arası verilen siparişler bir önceki günün tarihini taşıyordu.
 function formatDate(date: Date): string {
-  return date.toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric" });
+  return date.toLocaleDateString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "Europe/Istanbul" });
 }
 
 function renderVendorBlock(block: ContractVendorBlock, index: number): string {
   const rows = block.items
     .map(
       (item) =>
-        `<tr><td style="padding:6px;border:1px solid #e5c9dc;">${esc(item.productNameSnapshot)}</td><td style="padding:6px;border:1px solid #e5c9dc;">${item.quantity}</td><td style="padding:6px;border:1px solid #e5c9dc;">${item.unitPrice} TL</td><td style="padding:6px;border:1px solid #e5c9dc;">${item.total} TL</td></tr>`,
+        `<tr><td style="padding:6px;border:1px solid #e5c9dc;">${esc(item.productNameSnapshot)}${item.variantLabel ? ` (${esc(item.variantLabel)})` : ""}</td><td style="padding:6px;border:1px solid #e5c9dc;">${item.quantity}</td><td style="padding:6px;border:1px solid #e5c9dc;">${item.unitPrice} TL</td><td style="padding:6px;border:1px solid #e5c9dc;">${item.total} TL</td></tr>`,
     )
     .join("");
   return `<div style="margin:16px 0;padding:12px;border:1px solid #e5c9dc;border-radius:8px;">
@@ -87,12 +96,14 @@ ${block.storeName !== block.legalName ? `<p style="margin:0 0 8px;font-size:0.9r
 }
 
 export function renderDistanceSalesContract(input: ContractInput): string {
-  const { buyer, vendorBlocks, subtotal, shippingFee, total, couponCode, discountAmount, orderNumber, date } = input;
+  const { buyer, vendorBlocks, subtotal, shippingFee, total, couponCode, campaignName, discountAmount, orderNumber, date } = input;
   const vendorHtml = vendorBlocks.map(renderVendorBlock).join("");
-  const discountLine =
-    couponCode && discountAmount && Number(discountAmount) > 0
+  const hasDiscount = Boolean(discountAmount && Number(discountAmount) > 0);
+  const discountLine = !hasDiscount
+    ? ""
+    : couponCode
       ? `Kupon (${esc(couponCode)}) İndirimi: -${discountAmount} TL<br/>`
-      : "";
+      : `Kampanya İndirimi${campaignName ? ` (${esc(campaignName)})` : ""}: -${discountAmount} TL<br/>`;
 
   return `<div style="font-size:0.95rem;line-height:1.7;">
 <h3>GÜLÜM ŞALIM MESAFELİ SATIŞ SÖZLEŞMESİ ve ÖN BİLGİLENDİRME FORMU</h3>

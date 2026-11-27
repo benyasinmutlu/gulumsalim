@@ -100,4 +100,43 @@ describe("renderDistanceSalesContract", () => {
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("<img src=x");
   });
+
+  // bkz. satın alma denetimi PF-6: kampanya kazanınca da indirim satırı var.
+  it("shows a campaign discount line so the totals add up", () => {
+    const html = renderDistanceSalesContract({
+      buyer,
+      vendorBlocks: [],
+      subtotal: "1000.00",
+      shippingFee: "59.90",
+      discountAmount: "200.00",
+      couponCode: null,
+      campaignName: "Kış İndirimi",
+      total: "859.90",
+      date: new Date("2026-01-01T00:00:00Z"),
+    });
+    expect(html).toContain("Kampanya İndirimi (Kış İndirimi): -200.00 TL");
+  });
+
+  // bkz. satın alma denetimi PF-12 / PF-8.
+  it("prints the variant label and uses the Istanbul date", () => {
+    const html = renderDistanceSalesContract({
+      buyer,
+      vendorBlocks: [{
+        vendorId: 1,
+        legalName: "Mağaza A",
+        storeName: "Mağaza A",
+        taxId: null,
+        legalAddress: null,
+        items: [{ productNameSnapshot: "Elbise", variantLabel: "M / Siyah", unitPrice: "450.00", quantity: 1, total: "450.00" }],
+        lineTotal: "450.00",
+      }],
+      subtotal: "450.00",
+      shippingFee: "0.00",
+      total: "450.00",
+      // UTC 22:30 = İstanbul'da ertesi gün 01:30.
+      date: new Date("2026-01-01T22:30:00Z"),
+    });
+    expect(html).toContain("Elbise (M / Siyah)");
+    expect(html).toContain("Tarih: 02.01.2026");
+  });
 });

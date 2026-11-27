@@ -17,7 +17,10 @@ vi.mock("./order.repository", () => ({
   setOrderCheckoutPaymentData: vi.fn(),
   InsufficientStockError: class extends Error {},
 }));
-vi.mock("./iyzico.client", () => ({
+// classifyCheckoutFormResult GERÇEK kalır (bkz. satın alma denetimi PF-1:
+// üç durumlu sınıflandırma bu testlerin konusu).
+vi.mock("./iyzico.client", async (importActual) => ({
+  ...(await importActual<typeof import("./iyzico.client")>()),
   retrieveCheckoutForm: vi.fn(),
   initializeCheckoutForm: vi.fn(),
   refundPayment: vi.fn(),
@@ -33,10 +36,20 @@ vi.mock("../auth/auth.repository", () => ({
   findCustomerByEmail: vi.fn(),
   updateGuestCustomerContact: vi.fn(),
 }));
-vi.mock("../../lib/mailer", () => ({ sendMail: vi.fn() }));
+vi.mock("../../lib/mailer", async (importActual) => ({
+  ...(await importActual<typeof import("../../lib/mailer")>()),
+  sendMail: vi.fn(),
+}));
 vi.mock("../accounting/accounting-outbox.repository", () => ({ recordOrphanedPayment: vi.fn() }));
 
-import { handlePaymentCallback, InvalidContractAcceptanceError, startCheckout } from "./checkout.service";
+import {
+  CheckoutAttemptClosedError,
+  handlePaymentCallback,
+  InvalidContractAcceptanceError,
+  maskIdentityNumber,
+  startCheckout,
+  ZeroTotalCheckoutError,
+} from "./checkout.service";
 import {
   createOrder,
   fetchProductsForCheckout,
@@ -47,6 +60,7 @@ import {
   findOrderItemsForPayment,
   findOrderItemsWithProductInfo,
   markOrderPaid,
+  markOrderPaymentFailed,
 } from "./order.repository";
 import { retrieveCheckoutForm } from "./iyzico.client";
 import { emitBehavioralEvent } from "../analytics/events.client";
@@ -55,6 +69,8 @@ import { hydrateCart } from "../cart/cart.service";
 import { resolveCheckoutTotals } from "./checkout-totals";
 import { checkoutPayloadDigest, createContractAcceptanceToken } from "./checkout-security";
 import { recordOrphanedPayment } from "../accounting/accounting-outbox.repository";
+import { createNotification } from "../notifications/notifications.repository";
+import { sendMail } from "../../lib/mailer";
 
 const fakeApp = { log: { warn: vi.fn(), error: vi.fn() } } as unknown as Parameters<typeof handlePaymentCallback>[0];
 
@@ -88,30 +104,50 @@ beforeEach(() => {
   vi.mocked(findOrderItemsForPayment).mockResolvedValue([{ id: 21, productId: 11, paymentItemRef: "item-ref-1" }] as never);
 });
 
+const pendingOut = { orderNumber: baseOrder.orderNumber, success: false, outcome: "pending", pending: true };
+const failedOut = { orderNumber: baseOrder.orderNumber, success: false, outcome: "failed" };
+
 describe("handlePaymentCallback (app/ canonical)", () => {
-  it("returns null for an unknown provider token", async () => {
+  it("returns null for an unknown provider token without calling iyzico", async () => {
     vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
     vi.mocked(findOrderByPaymentRef).mockResolvedValue(null as never);
     expect(await handlePaymentCallback(fakeApp, "unknown")).toBeNull();
     expect(markOrderPaid).not.toHaveBeenCalled();
+    // bkz. güvenlik denetimi L1 / PF-4: sipariş önce bulunur.
+    expect(retrieveCheckoutForm).not.toHaveBeenCalled();
   });
 
-  it("is idempotent for an already-paid order (no re-emit)", async () => {
+  it("is idempotent for an already-paid order (no re-emit, no provider call)", async () => {
     vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
     vi.mocked(findOrderByPaymentRef).mockResolvedValue({ ...baseOrder, paymentStatus: "paid" } as never);
     vi.mocked(findOrderItemsWithProductInfo).mockResolvedValue([{ productId: 11, variantId: null, vendorId: 3, categoryId: 9 }] as never);
     const out = await handlePaymentCallback(fakeApp, "provider-token");
-    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: true, purchasedLines: [{ productId: 11, variantId: undefined }] });
+    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: true, outcome: "paid", purchasedLines: [{ productId: 11, variantId: undefined }] });
     expect(markOrderPaid).not.toHaveBeenCalled();
     expect(emitBehavioralEvent).not.toHaveBeenCalled();
+    expect(retrieveCheckoutForm).not.toHaveBeenCalled();
   });
 
-  it("does NOT mark paid when the provider amount does not match", async () => {
+  // bkz. satın alma denetimi PF-1/PF-4: doğrulanamayan "SUCCESS" ne paid ne
+  // failed - para çekilmiş olabilir, sipariş bekletilir.
+  it("keeps the order pending when the provider amount does not match", async () => {
     vi.mocked(retrieveCheckoutForm).mockResolvedValue({ ...matchingResult, paidPrice: "1.00" } as never);
     vi.mocked(findOrderByPaymentRef).mockResolvedValue(baseOrder as never);
     const out = await handlePaymentCallback(fakeApp, "provider-token");
     expect(markOrderPaid).not.toHaveBeenCalled();
-    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: false });
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    // Sağlayıcı SUCCESS dedi: mutabakat bunu yaş eşiğinde de kapatmamalı.
+    expect(out).toEqual({ ...pendingOut, providerReportedSuccess: true });
+    expect(fakeApp.log.error).toHaveBeenCalledWith(expect.objectContaining({ orderId: baseOrder.id }), expect.any(String));
+  });
+
+  it("keeps a payment under fraud review (fraudStatus 0) pending instead of failing it", async () => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue({ ...matchingResult, fraudStatus: 0 } as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(baseOrder as never);
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+    expect(markOrderPaid).not.toHaveBeenCalled();
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    expect(out).toEqual({ ...pendingOut, providerReportedSuccess: true });
   });
 
   it("rejects a callback whose token does not belong to the order", async () => {
@@ -119,7 +155,48 @@ describe("handlePaymentCallback (app/ canonical)", () => {
     vi.mocked(findOrderByPaymentRef).mockResolvedValue(baseOrder as never);
     const out = await handlePaymentCallback(fakeApp, "provider-token");
     expect(markOrderPaid).not.toHaveBeenCalled();
-    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: false });
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    expect(out).toEqual(pendingOut);
+  });
+
+  it("marks failed only on a valid provider answer with paymentStatus FAILURE", async () => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue({ status: "success", paymentStatus: "FAILURE", token: "provider-token", basketId: baseOrder.orderNumber } as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(baseOrder as never);
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+    expect(markOrderPaymentFailed).toHaveBeenCalledWith(baseOrder.id);
+    expect(out).toEqual(failedOut);
+  });
+
+  it("leaves closing a definitive FAILURE to the caller when asked (reconciler)", async () => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue({ status: "success", paymentStatus: "FAILURE", token: "provider-token" } as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(baseOrder as never);
+    const out = await handlePaymentCallback(fakeApp, "provider-token", { closeOnDefinitiveFailure: false });
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    expect(out).toEqual(failedOut);
+  });
+
+  it.each([
+    ["an iyzico error body", { status: "failure", errorCode: "10000", errorMessage: "Sistem hatası" }],
+    ["an HTML 502 page", "<html><body>502 Bad Gateway</body></html>"],
+    ["a response without paymentStatus", { status: "success", token: "provider-token" }],
+    ["a 3-D Secure step still running", { status: "success", paymentStatus: "INIT_THREEDS", token: "provider-token" }],
+    ["FAILURE without a successful provider status", { status: "failure", paymentStatus: "FAILURE" }],
+    ["FAILURE for a different basket", { status: "success", paymentStatus: "FAILURE", basketId: "GS-OTHER" }],
+  ])("does not mark the order failed on %s (outcome pending)", async (_label, providerResult) => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue(providerResult as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(baseOrder as never);
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    expect(markOrderPaid).not.toHaveBeenCalled();
+    expect(out).toEqual(pendingOut);
+    expect(fakeApp.log.error).toHaveBeenCalledWith(expect.objectContaining({ orderId: baseOrder.id }), expect.any(String));
+  });
+
+  it("propagates a provider timeout so the route can show the pending page", async () => {
+    vi.mocked(retrieveCheckoutForm).mockRejectedValue(Object.assign(new Error("timeout"), { code: "IYZICO_TIMEOUT" }));
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(baseOrder as never);
+    await expect(handlePaymentCallback(fakeApp, "provider-token")).rejects.toThrow("timeout");
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
   });
 
   it("marks paid and emits one purchase event per item on a verified success", async () => {
@@ -136,11 +213,28 @@ describe("handlePaymentCallback (app/ canonical)", () => {
     expect(out).toEqual({
       orderNumber: baseOrder.orderNumber,
       success: true,
+      outcome: "paid",
       purchasedLines: [
         { productId: 11, variantId: 101 },
         { productId: 12, variantId: undefined },
       ],
     });
+  });
+
+  // bkz. satın alma denetimi PF-4: commit sonrası e-posta/bildirim yanıtı bekletmez.
+  it("answers a verified success without waiting for the e-mail or vendor notifications", async () => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue({ ...baseOrder, discountAmount: "20.00", shippingFee: "0.00", couponId: null } as never);
+    vi.mocked(markOrderPaid).mockResolvedValue(true);
+    vi.mocked(findOrderItemsWithProductInfo).mockResolvedValue([{ productId: 11, variantId: null, vendorId: 3, categoryId: 9 }] as never);
+    vi.mocked(findCustomerById).mockResolvedValue({ id: 7, email: "a@example.com", fullName: "A", isGuest: false } as never);
+    vi.mocked(findOrderItemsForDetail).mockResolvedValue([] as never);
+    vi.mocked(sendMail).mockReturnValue(new Promise(() => {}));
+    vi.mocked(createNotification).mockRejectedValue(new Error("db down"));
+
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(out).toMatchObject({ success: true, outcome: "paid" });
   });
 
   it("does not re-emit when the conditional transition is lost (race)", async () => {
@@ -152,7 +246,7 @@ describe("handlePaymentCallback (app/ canonical)", () => {
     vi.mocked(findOrderItemsWithProductInfo).mockResolvedValue([{ productId: 11, variantId: null, vendorId: 3, categoryId: 9 }] as never);
     const out = await handlePaymentCallback(fakeApp, "provider-token");
     expect(emitBehavioralEvent).not.toHaveBeenCalled();
-    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: true, purchasedLines: [{ productId: 11, variantId: undefined }] });
+    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: true, outcome: "paid", purchasedLines: [{ productId: 11, variantId: undefined }] });
   });
 
   it("does not report success when a failed state wins the payment race, but records the captured payment", async () => {
@@ -165,7 +259,7 @@ describe("handlePaymentCallback (app/ canonical)", () => {
 
     const out = await handlePaymentCallback(fakeApp, "provider-token");
 
-    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: false });
+    expect(out).toEqual(failedOut);
     expect(emitBehavioralEvent).not.toHaveBeenCalled();
     // bkz. muhasebe denetim raporu H1: para çekildi, sipariş failed - kayıt +
     // error log; otomatik iade veya failed->paid yok.
@@ -189,7 +283,7 @@ describe("handlePaymentCallback (app/ canonical)", () => {
 
     const out = await handlePaymentCallback(fakeApp, "provider-token");
 
-    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: false });
+    expect(out).toEqual(pendingOut);
     expect(recordOrphanedPayment).not.toHaveBeenCalled();
   });
 
@@ -203,8 +297,16 @@ describe("handlePaymentCallback (app/ canonical)", () => {
 
     const out = await handlePaymentCallback(fakeApp, "provider-token");
 
-    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: false });
+    expect(out).toEqual(failedOut);
     expect(fakeApp.log.error).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("maskIdentityNumber (PF-2 önizleme)", () => {
+  it("keeps only the first 3 and last 2 digits of a TCKN", () => {
+    expect(maskIdentityNumber("12345678901")).toBe("123******01");
+    expect(maskIdentityNumber("1234")).toBe("****");
+    expect(maskIdentityNumber(null)).toBeNull();
   });
 });
 
@@ -376,23 +478,96 @@ describe("startCheckout contract gate", () => {
       expect(createOrder).not.toHaveBeenCalled();
     });
 
-    it("does not consume a slot for an idempotent replay", async () => {
-      prepareCheckoutMocks();
-      vi.mocked(createGuestCustomer).mockResolvedValue({ id: 77 } as never);
-      vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
-      vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue({
+    // bkz. satın alma denetimi PF-3: istek özeti sözleşme durumunun özetine bağlı.
+    const storedRequestHash = () =>
+      checkoutPayloadDigest({ version: 2, acceptanceDigest: checkoutPayloadDigest(acceptanceState), orderNote: null });
+
+    function existingAttempt(overrides: Record<string, unknown> = {}) {
+      return {
         id: 5,
         customerId: 77,
         orderNumber: "GS1",
         paymentStatus: "pending",
-        checkoutRequestHash: checkoutPayloadDigest({ acceptanceState, orderNote: null }),
+        checkoutRequestHash: storedRequestHash(),
         checkoutFormContent: "<form></form>",
-      } as never);
+        createdAt: new Date(),
+        ...overrides,
+      };
+    }
+
+    it("does not consume a slot for an idempotent replay", async () => {
+      prepareCheckoutMocks();
+      vi.mocked(createGuestCustomer).mockResolvedValue({ id: 77 } as never);
+      vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
+      vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(existingAttempt() as never);
       const reserve = vi.fn(async () => undefined);
 
       await expect(runCheckout(reserve)).resolves.toEqual({ orderNumber: "GS1", checkoutFormContent: "<form></form>" });
       expect(reserve).not.toHaveBeenCalled();
       expect(createOrder).not.toHaveBeenCalled();
     });
+
+    // Sayfa yenilendiğinde: ilk denemenin rezervasyonu stok-1 ürünü pasif
+    // yaptığı için sepet artık hydrate edilemez; tekrar yine aynı formu döner.
+    it("replays the stored form after a reload even though the reserved item no longer hydrates", async () => {
+      prepareCheckoutMocks();
+      vi.mocked(findCustomerByEmail).mockResolvedValue({ id: 77, email: "guest@example.com", isGuest: true } as never);
+      vi.mocked(hydrateCart).mockResolvedValue({ items: [] } as never);
+      vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(existingAttempt() as never);
+      const reserve = vi.fn(async () => undefined);
+
+      await expect(runCheckout(reserve)).resolves.toEqual({ orderNumber: "GS1", checkoutFormContent: "<form></form>" });
+      expect(hydrateCart).not.toHaveBeenCalled();
+      expect(reserve).not.toHaveBeenCalled();
+      expect(createOrder).not.toHaveBeenCalled();
+    });
+
+    it("does not hand out the form of a closed or expired attempt", async () => {
+      prepareCheckoutMocks();
+      vi.mocked(findCustomerByEmail).mockResolvedValue({ id: 77, email: "guest@example.com", isGuest: true } as never);
+      vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValueOnce(existingAttempt({ paymentStatus: "failed" }) as never);
+      await expect(runCheckout(vi.fn(async () => undefined))).rejects.toBeInstanceOf(CheckoutAttemptClosedError);
+
+      vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValueOnce(
+        existingAttempt({ createdAt: new Date(Date.now() - 40 * 60 * 1000) }) as never,
+      );
+      await expect(runCheckout(vi.fn(async () => undefined))).rejects.toBeInstanceOf(CheckoutAttemptClosedError);
+      expect(createOrder).not.toHaveBeenCalled();
+    });
+  });
+
+  // bkz. satın alma denetimi PF-19.
+  it("rejects a zero total before reserving stock or calling iyzico", async () => {
+    prepareCheckoutMocks();
+    vi.mocked(resolveCheckoutTotals).mockResolvedValue({
+      subtotal: 100,
+      shippingFee: 0,
+      shippingBreakdown: [],
+      freeShippingThreshold: 500,
+      discountAmount: 100,
+      total: 0,
+      couponId: 4,
+      couponCode: "HEPSI",
+      campaignId: null,
+    });
+
+    await expect(
+      startCheckout(
+        undefined,
+        [{ productId: 11, quantity: 1 }],
+        address,
+        "guest@example.com",
+        undefined,
+        true,
+        "HEPSI",
+        "12345678901",
+        "127.0.0.1",
+        "any-token",
+        "session-binding",
+        "checkout-key-123456789",
+      ),
+    ).rejects.toBeInstanceOf(ZeroTotalCheckoutError);
+    expect(createOrder).not.toHaveBeenCalled();
+    expect(createGuestCustomer).not.toHaveBeenCalled();
   });
 });

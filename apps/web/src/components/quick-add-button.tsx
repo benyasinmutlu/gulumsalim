@@ -47,6 +47,10 @@ export default function QuickAddButton({
       setJustAdded(true);
       window.setTimeout(() => setJustAdded(false), 2500);
       router.refresh();
+    } catch {
+      // bkz. satın alma denetimi PF-5: sunucu varyant seçimi isterse (ya da
+      // sepet sınırı/stok hatası) sessizce kalmak yerine ürün sayfasına gidilir.
+      router.push(productHref);
     } finally {
       setLoading(false);
     }

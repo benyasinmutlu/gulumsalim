@@ -25,7 +25,41 @@ function createCheckoutForm(request: Record<string, unknown>): Promise<CheckoutF
   });
 }
 
-const RETRYABLE_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EPIPE"]);
+// bkz. satın alma denetimi PF-1/PF-4: iyzipay SDK'sı (postman-request)
+// zaman aşımı geçirmiyor - yanıt gelmezse istek sonsuza kadar bekliyordu.
+// nginx /api/'yi 30 sn'de kestiği için çağrılar bu sürelerin çok altında
+// tutulur: retrieve deneme başına 10 sn (en fazla 2 deneme ≈ 20 sn),
+// initialize tek deneme 20 sn. Zaman aşımında SDK isteği arka planda
+// sürebilir; biz yalnız beklemeyi bırakırız (sonuç "bilinmiyor" sayılır).
+export const IYZICO_RETRIEVE_TIMEOUT_MS = 10_000;
+export const IYZICO_RETRIEVE_MAX_ATTEMPTS = 2;
+export const IYZICO_INITIALIZE_TIMEOUT_MS = 20_000;
+export const IYZICO_TIMEOUT_CODE = "IYZICO_TIMEOUT";
+
+export class IyzicoTimeoutError extends Error {
+  readonly code = IYZICO_TIMEOUT_CODE;
+  constructor(operation: string, timeoutMs: number) {
+    super(`iyzico ${operation} isteği ${timeoutMs} ms içinde yanıt vermedi`);
+  }
+}
+
+function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new IyzicoTimeoutError(label, timeoutMs)), timeoutMs);
+    operation().then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+const RETRYABLE_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EPIPE", IYZICO_TIMEOUT_CODE]);
 
 // iyzico'nun sandbox uç noktası zaman zaman TLS bağlantısını sıfırlıyor
 // (ECONNRESET) - VPS'ten manuel curl/openssl testlerinde de görüldü, aynı
@@ -46,8 +80,12 @@ async function withNetworkRetry<T>(operation: () => Promise<T>, maxAttempts = 3)
   throw new Error("unreachable");
 }
 
+// bkz. satın alma denetimi PF-4: tek deneme, 20 sn tavan. Zaman aşımı/ağ
+// hatası çağıran tarafta (checkout.service.ts) mevcut PaymentInitError
+// yoluna düşer. Yeniden deneme bilinçli olarak yok: üç deneme × bekleme
+// nginx'in 30 sn sınırını aşıp tarayıcıya 504 döndürüyordu.
 export function initializeCheckoutForm(request: Record<string, unknown>): Promise<CheckoutFormInitResult> {
-  return withNetworkRetry(() => createCheckoutForm(request));
+  return withTimeout(() => createCheckoutForm(request), IYZICO_INITIALIZE_TIMEOUT_MS, "initialize");
 }
 
 export interface CheckoutFormRetrieveResult {
@@ -146,8 +184,35 @@ export function refundItemPayment(params: { paymentTransactionId: string; price:
 }
 
 // Mutabakat sorgusunda gecici ag hatasi siparisi pending birakmasin.
+// bkz. satın alma denetimi PF-1: deneme başına 10 sn, en fazla 2 deneme.
 export function retrieveCheckoutForm(token: string): Promise<CheckoutFormRetrieveResult> {
-  return withNetworkRetry(() => retrieveCheckoutFormOnce(token));
+  return withNetworkRetry(
+    () => withTimeout(() => retrieveCheckoutFormOnce(token), IYZICO_RETRIEVE_TIMEOUT_MS, "retrieve"),
+    IYZICO_RETRIEVE_MAX_ATTEMPTS,
+  );
+}
+
+export type CheckoutFormOutcome = "success" | "failure" | "unknown";
+
+// bkz. satın alma denetimi PF-1: SDK her HTTP durumunda çözümlenir - JSON
+// hata gövdesi ({status:"failure", errorMessage:"Sistem hatası"}), HTML 502
+// sayfası (string) ya da 3-D Secure'u hâlâ süren bir token (INIT_THREEDS)
+// eskiden "başarısız" sayılıp siparişi iptal ediyordu; para çekilmiş
+// olabilirdi. Artık yalnız GEÇERLİ bir iyzico cevabı (status "success") ve
+// paymentStatus "FAILURE" kesin başarısızlıktır. SUCCESS ayrıca imza/tutar
+// doğrulamasından geçer (bkz. checkout.service.ts). Geri kalan her şey
+// "unknown": sipariş bekler, mutabakat tekrar sorar.
+export function classifyCheckoutFormResult(
+  result: unknown,
+  expected: { token: string; basketId?: string },
+): CheckoutFormOutcome {
+  if (!result || typeof result !== "object") return "unknown";
+  const value = result as Partial<CheckoutFormRetrieveResult>;
+  if (value.token !== undefined && value.token !== expected.token) return "unknown";
+  if (value.basketId !== undefined && expected.basketId !== undefined && value.basketId !== expected.basketId) return "unknown";
+  if (value.paymentStatus === "SUCCESS") return "success";
+  if (value.status === "success" && value.paymentStatus === "FAILURE") return "failure";
+  return "unknown";
 }
 
 // bkz. kullanıcı isteği: "ürün satıcıya teslim edildiğinden emin
