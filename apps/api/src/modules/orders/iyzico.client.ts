@@ -120,7 +120,10 @@ export function verifyRefundSignature(result: RefundResult, secretKey = env.IYZI
   return expected.length === supplied.length && timingSafeEqual(expected, supplied);
 }
 
-export function refundItemPayment(params: { paymentTransactionId: string; price: string; ip: string }): Promise<RefundResult> {
+// conversationId çağıran tarafından verilebilir: iade talebi claim edilirken
+// order_refunds.provider_refund_ref'e yazılır, böylece sonucu belirsiz kalan bir
+// iade iyzico panelinde bu referansla aranabilir (bkz. admin-refunds.repository.ts).
+export function refundItemPayment(params: { paymentTransactionId: string; price: string; ip: string; conversationId?: string }): Promise<RefundResult> {
   return new Promise((resolve, reject) => {
     const refund = (iyzipay as unknown as {
       refund: { create: (request: Record<string, unknown>, callback: (err: unknown, result: unknown) => void) => void };
@@ -128,7 +131,7 @@ export function refundItemPayment(params: { paymentTransactionId: string; price:
     refund.create(
       {
         locale: "tr",
-        conversationId: randomUUID(),
+        conversationId: params.conversationId ?? randomUUID(),
         paymentTransactionId: params.paymentTransactionId,
         price: params.price,
         currency: "TRY",
@@ -151,12 +154,12 @@ export function retrieveCheckoutForm(token: string): Promise<CheckoutFormRetriev
 // olduğumuzda müşteriye parasını iade edeceğiz" - admin-refunds.service.ts
 // bu fonksiyonu, satıcı iade edilen ürünü fiziksel olarak aldığını
 // işaretledikten SONRA çağırır, sipariş oluşturulurken değil.
-export function refundPayment(params: { paymentId: string; price: string; ip: string }): Promise<RefundResult> {
+export function refundPayment(params: { paymentId: string; price: string; ip: string; conversationId?: string }): Promise<RefundResult> {
   return new Promise((resolve, reject) => {
     iyzipay.refundV2.create(
       {
         locale: "tr",
-        conversationId: randomUUID(),
+        conversationId: params.conversationId ?? randomUUID(),
         paymentId: params.paymentId,
         price: params.price,
         currency: "TRY",
