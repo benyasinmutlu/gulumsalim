@@ -243,6 +243,26 @@ export async function resendVendorVerificationEmail(email: string) {
   await sendVendorVerificationEmail(vendor);
 }
 
+// bkz. mağaza denetimi VU-4: bireysel satıcı panele MÜŞTERİ hesabıyla girer;
+// vendor.passwordHash açılışta müşteriden bir kez kopyalanmış (Google ile
+// kayıtlıysa rastgele) bir değerdir ve müşteri şifresini değiştirince/
+// sıfırlayınca güncellenmez. Bu yüzden IBAN/banka değişikliğindeki "mevcut
+// şifre" kontrolü bireysel satıcıda önce bağlı müşteri hesabının şifresine
+// bakar, olmazsa satıcı hash'ine düşer. Kurumsal satıcılar değişmedi.
+async function verifyBankChangePassword(
+  vendor: NonNullable<Awaited<ReturnType<typeof findVendorById>>>,
+  currentPassword: string | undefined,
+): Promise<boolean> {
+  const candidate = currentPassword ?? "";
+  if (vendor.vendorType === "individual" && vendor.customerId) {
+    const customer = await findCustomerById(vendor.customerId);
+    if (customer && !customer.deletedAt && customer.passwordHash && (await bcrypt.compare(candidate, customer.passwordHash))) {
+      return true;
+    }
+  }
+  return bcrypt.compare(candidate, vendor.passwordHash);
+}
+
 export async function updateVendorAccount(vendorId: number, input: UpdateVendorProfileInput) {
   const { currentPassword, newPassword, bankOwnershipConfirmed, ...rest } = input;
   const data: Record<string, unknown> = { ...rest };
@@ -258,7 +278,7 @@ export async function updateVendorAccount(vendorId: number, input: UpdateVendorP
   );
 
   if (bankChanged) {
-    const valid = await bcrypt.compare(currentPassword ?? "", vendor.passwordHash);
+    const valid = await verifyBankChangePassword(vendor, currentPassword);
     if (!valid) throw new WrongCurrentPasswordError();
     if (bankOwnershipConfirmed !== true) throw new BankAccountConfirmationError();
 
