@@ -27,6 +27,8 @@ import {
   VendorBannedError,
   VendorClosedError,
   VendorHasOpenOrdersError,
+  VendorHasOpenRefundsError,
+  VendorHasWithdrawableBalanceError,
   VendorNotFoundError,
   verifyVendorCredentials,
   verifyVendorEmailWithToken,
@@ -257,6 +259,16 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
       if (err instanceof VendorHasOpenOrdersError) {
         return reply.status(409).send({
           error: { message: "Bekleyen/tamamlanmamış siparişleriniz olduğu için hesabınızı kapatamazsınız. Önce bu siparişleri tamamlayın." },
+        });
+      }
+      if (err instanceof VendorHasOpenRefundsError) {
+        return reply.status(409).send({
+          error: { message: "Sonuçlanmamış iade talepleriniz olduğu için hesabınızı kapatamazsınız. Önce bu talepleri sonuçlandırın." },
+        });
+      }
+      if (err instanceof VendorHasWithdrawableBalanceError) {
+        return reply.status(409).send({
+          error: { message: "Hesabınızda çekilebilir bakiye var. Hesabınızı kapatmadan önce Finans sayfasından ödeme talebi oluşturun." },
         });
       }
       if (err instanceof VendorNotFoundError) {

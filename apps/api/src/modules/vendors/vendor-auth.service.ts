@@ -15,6 +15,7 @@ import {
   consumeVendorResetToken,
   closeVendorAccount,
   countOpenOrderItemsForVendor,
+  countOpenRefundsForVendor,
   createIndividualVendor,
   createVendor,
   deleteVendor,
@@ -28,6 +29,7 @@ import {
   setVendorResetToken,
   updateVendorProfile,
 } from "./vendor.repository";
+import { toKurus } from "../accounting/accounting-money";
 import type { BecomeIndividualSellerInput, UpdateVendorProfileInput, VendorLoginInput, VendorRegisterInput } from "./vendor-auth.schemas";
 import { DUMMY_PASSWORD_HASH } from "../../lib/password-security";
 
@@ -50,6 +52,11 @@ export class InvalidResetTokenError extends Error {}
 export class EmailNotVerifiedError extends Error {}
 export class VendorNotFoundError extends Error {}
 export class VendorHasOpenOrdersError extends Error {}
+export class VendorHasOpenRefundsError extends Error {}
+export class VendorHasWithdrawableBalanceError extends Error {}
+
+// vendor-finance.schemas.ts'teki minimum ödeme talebiyle aynı (50 TL).
+const MIN_WITHDRAWABLE_KURUS = 5000n;
 export class InvalidVerificationTokenError extends Error {}
 
 function hashResetToken(token: string) {
@@ -346,6 +353,13 @@ export async function closeVendorSelfAccount(vendorId: number): Promise<void> {
 
   const openOrders = await countOpenOrderItemsForVendor(vendorId);
   if (openOrders > 0) throw new VendorHasOpenOrdersError();
+
+  // bkz. mağaza denetimi VB-1: kapalı satıcı panele bir daha giremez - açık
+  // iade talebi askıda kalır, çekilebilir bakiye de hiç ödenemezdi. Minimum
+  // ödeme tutarının altındaki bakiye zaten çekilemediği için kapatmayı
+  // engellemez (aksi halde hesap hiç kapatılamazdı).
+  if ((await countOpenRefundsForVendor(vendorId)) > 0) throw new VendorHasOpenRefundsError();
+  if ((toKurus(vendor.walletBalance) ?? 0n) >= MIN_WITHDRAWABLE_KURUS) throw new VendorHasWithdrawableBalanceError();
 
   const result = await deleteVendorIfNoBusinessHistory(vendorId);
   if (result.status === "deleted") {

@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { orderItems, products, vendorFeedSources, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
+import { orderItems, orderRefunds, products, vendorFeedSources, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
 import { reindexVendorProducts } from "../catalog/search-index.service";
 
@@ -254,6 +254,17 @@ export async function countOpenOrderItemsForVendor(vendorId: number): Promise<nu
     .select({ count: sql<number>`count(*)`.mapWith(Number) })
     .from(orderItems)
     .where(and(eq(orderItems.vendorId, vendorId), sql`${orderItems.vendorStatus} IN ('pending', 'processing', 'shipped')`));
+  return row?.count ?? 0;
+}
+
+// bkz. mağaza denetimi VB-1: hesap kapatılırken sonuçlanmamış iade talebi
+// (müşteri parası henüz iade edilmemiş) kalmamalı - kapalı satıcı panele
+// giremeyeceği için talep sonsuza kadar askıda kalırdı.
+export async function countOpenRefundsForVendor(vendorId: number): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)`.mapWith(Number) })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.vendorId, vendorId), sql`${orderRefunds.status} IN ('pending', 'approved', 'item_received', 'refunding')`));
   return row?.count ?? 0;
 }
 
