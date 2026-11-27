@@ -547,6 +547,13 @@
       "when": 1795775376772,
       "tag": "0077_accounting_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1795797530660,
+      "tag": "0078_order_snapshots_contract_evidence",
+      "breakpoints": true
     }
   ]
 }

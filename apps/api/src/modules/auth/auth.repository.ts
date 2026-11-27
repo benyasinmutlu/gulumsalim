@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   cookieConsents,
@@ -23,8 +23,26 @@ import {
 } from "../../db/schema/index";
 import type { SizePrefs } from "../../db/schema/customers";
 
+// bkz. satın alma denetimi PF-14: yeni satırlar küçük harfle yazılır (giriş
+// şemaları ve aşağıdaki create* fonksiyonları), ama eski satırlarda karışık
+// harfli e-posta kalmış olabilir. Arama boşluk ve harf büyüklüğüne duyarsızdır:
+// önce birebir eşleşme (benzersiz index), yoksa lower(email) eşleşmesi
+// (idx_customers_email_lower). Yalnız harf büyüklüğüyle ayrışan birden fazla
+// eski satır varsa en eskisi (en küçük id) döner.
+export function normalizeEmailForLookup(email: string): string {
+  return email.trim().toLowerCase();
+}
+
 export async function findCustomerByEmail(email: string) {
-  const [row] = await db.select().from(customers).where(eq(customers.email, email)).limit(1);
+  const trimmed = email.trim();
+  const [exact] = await db.select().from(customers).where(eq(customers.email, trimmed)).limit(1);
+  if (exact) return exact;
+  const [row] = await db
+    .select()
+    .from(customers)
+    .where(sql`lower(${customers.email}) = ${normalizeEmailForLookup(trimmed)}`)
+    .orderBy(asc(customers.id))
+    .limit(1);
   return row ?? null;
 }
 
@@ -42,7 +60,8 @@ export async function findCustomerByGoogleId(googleId: string) {
 // onay henüz alınmamıştır (bkz. auth.service.ts loginWithGoogle,
 // completeGoogleConsent).
 export async function createGoogleCustomer(data: { email: string; fullName: string; googleId: string; emailVerifiedAt: Date; avatarUrl?: string }) {
-  const [row] = await db.insert(customers).values(data).returning();
+  // PF-14: Google bazı (Workspace) hesaplarda e-postayı büyük harfle döndürebilir.
+  const [row] = await db.insert(customers).values({ ...data, email: normalizeEmailForLookup(data.email) }).returning();
   if (!row) throw new Error("Müşteri oluşturulamadı");
   return row;
 }
@@ -140,13 +159,13 @@ export async function createCustomer(data: {
   marketingConsentAt?: Date;
   analyticsConsentAt?: Date;
 }) {
-  const [row] = await db.insert(customers).values(data).returning();
+  const [row] = await db.insert(customers).values({ ...data, email: normalizeEmailForLookup(data.email) }).returning();
   if (!row) throw new Error("Müşteri oluşturulamadı");
   return row;
 }
 
 export async function createGuestCustomer(data: { email: string; passwordHash: string; fullName: string; phone?: string }) {
-  const [row] = await db.insert(customers).values({ ...data, isGuest: true }).returning();
+  const [row] = await db.insert(customers).values({ ...data, email: normalizeEmailForLookup(data.email), isGuest: true }).returning();
   if (!row) throw new Error("Müşteri oluşturulamadı");
   return row;
 }

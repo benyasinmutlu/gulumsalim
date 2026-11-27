@@ -130,8 +130,19 @@ export async function updateVendorProfile(
   return row;
 }
 
+// bkz. satın alma denetimi PF-14: auth.repository.ts findCustomerByEmail ile
+// aynı kural - önce birebir eşleşme, yoksa harf büyüklüğüne duyarsız eşleşme
+// (eski karışık harfli satırlar; birden fazlaysa en eskisi).
 export async function findVendorByEmail(email: string) {
-  const [row] = await db.select().from(vendors).where(eq(vendors.email, email)).limit(1);
+  const trimmed = email.trim();
+  const [exact] = await db.select().from(vendors).where(eq(vendors.email, trimmed)).limit(1);
+  if (exact) return exact;
+  const [row] = await db
+    .select()
+    .from(vendors)
+    .where(sql`lower(${vendors.email}) = ${trimmed.toLowerCase()}`)
+    .orderBy(vendors.id)
+    .limit(1);
   return row ?? null;
 }
 

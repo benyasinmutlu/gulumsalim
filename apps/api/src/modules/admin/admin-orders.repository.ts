@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, orderItems, orders, products, productVariants, shipments, vendors } from "../../db/schema/index";
-import { lockOrderRowForItem, syncProductsToIndexAfterCommit } from "../orders/order.repository";
+import { lockOrderRowForItem, resolveOrderItemVariantLabel, syncProductsToIndexAfterCommit } from "../orders/order.repository";
 import { finalizeOrderItemCancellationTx, findShipmentProviderStatus, isPttLocked } from "../vendors/vendor-orders.repository";
 
 export class OrderNotFoundError extends Error {}
@@ -137,6 +137,7 @@ export async function findOrderDetail(id: number) {
       shippedAt: orderItems.shippedAt,
       // bkz. satın alma denetimi PF-12 ve satıcı denetimi VB-1: beden/renk ve
       // PTT kayıt durumu (admin iptalinde elle PTT iptali uyarısı için).
+      variantLabelSnapshot: orderItems.variantLabel,
       variantSize: productVariants.size,
       variantColor: productVariants.color,
       shipmentProviderStatus: shipments.providerStatus,
@@ -148,9 +149,9 @@ export async function findOrderDetail(id: number) {
     .leftJoin(shipments, eq(shipments.id, orderItems.shipmentId))
     .where(eq(orderItems.orderId, id));
 
-  const items = rows.map(({ variantSize, variantColor, ...item }) => ({
+  const items = rows.map(({ variantLabelSnapshot, variantSize, variantColor, ...item }) => ({
     ...item,
-    variantLabel: [variantSize, variantColor].filter((part): part is string => Boolean(part && part.trim())).join(" / ") || null,
+    variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
   }));
   return { ...order, items };
 }

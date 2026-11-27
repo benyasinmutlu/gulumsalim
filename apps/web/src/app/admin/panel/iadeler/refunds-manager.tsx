@@ -137,7 +137,7 @@ export default function RefundsManager() {
           </div>
           <div className="admin-card-body" style={{ fontSize: "0.85rem" }}>
             <p style={{ marginTop: 0 }}>
-              Bu siparişler ödeme beklerken zaman aşımıyla iptal edildi, ardından iyzico başarılı ödeme bildirdi: müşteriden
+              Bu siparişler ödeme alınamadı diye iptal edildi (zaman aşımı ya da başarısız deneme), ardından iyzico başarılı ödeme bildirdi: müşteriden
               para çekildi ama sipariş iptal ve stok serbest. Sistem otomatik iade yapmaz ve siparişi yeniden açmaz. iyzico
               panelinden ödemeyi kontrol edip iade edin ya da müşteriyle iletişime geçin, ardından yaptığınızı not ederek işaretleyin.
             </p>
@@ -160,7 +160,11 @@ export default function RefundsManager() {
                         <td>{p.orderNumber ?? p.payload.orderNumber ?? "—"}</td>
                         <td style={{ wordBreak: "break-all" }}>{p.payload.paymentId ?? "—"}</td>
                         <td style={{ fontWeight: 700 }}>{p.payload.paidPrice ? tl(p.payload.paidPrice) : "—"}</td>
-                        <td>{new Date(p.createdAt).toLocaleString("tr-TR")}</td>
+                        <td>
+                          {new Date(p.createdAt).toLocaleString("tr-TR")}
+                          {/* bkz. satın alma denetimi PF-1 takibi: iyzico SUCCESS dedi ama tutar/imza doğrulanmadı. */}
+                          {p.payload.verified === false && <div style={{ color: "var(--admin-error)" }}>Doğrulanmadı: iyzico panelinden tutarı kontrol edin</div>}
+                        </td>
                         <td style={{ textAlign: "right" }}>
                           <button className="admin-btn admin-btn-secondary admin-btn-sm" disabled={ackBusyId === p.id} onClick={() => acknowledge(p.id)}>
                             {ackBusyId === p.id ? "Kaydediliyor..." : "İncelendi"}

@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { campaigns, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
+import { accountingOutbox, campaigns, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
 import { syncProductToIndex } from "../catalog/search-index.service";
 import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
@@ -247,6 +247,8 @@ interface CreateOrderItemInput {
   paymentItemRef: string;
   variantId?: number;
   productNameSnapshot: string;
+  // bkz. satın alma denetimi PF-12: satın alma anındaki beden/renk etiketi.
+  variantLabel?: string;
   unitPrice: string;
   quantity: number;
   total: string;
@@ -266,6 +268,9 @@ interface CreateOrderInput {
   items: CreateOrderItemInput[];
   contractSnapshot?: string;
   contractAcceptedAt?: Date;
+  // bkz. satın alma denetimi PF-8: sözleşme kabulünün delili.
+  contractAcceptedIp?: string;
+  contractAcceptedUserAgent?: string;
   checkoutIdempotencyKey?: string;
   checkoutRequestHash?: string;
 }
@@ -312,6 +317,8 @@ async function createOrderOnce(data: CreateOrderInput) {
         orderNote: data.orderNote,
         contractSnapshot: data.contractSnapshot,
         contractAcceptedAt: data.contractAcceptedAt,
+        contractAcceptedIp: data.contractAcceptedIp,
+        contractAcceptedUserAgent: data.contractAcceptedUserAgent,
         checkoutIdempotencyKey: data.checkoutIdempotencyKey,
         checkoutRequestHash: data.checkoutRequestHash,
       })
@@ -452,6 +459,30 @@ export async function findStalePendingOrders(olderThanMs: number, limit = 100) {
     .where(and(eq(orders.paymentStatus, "pending"), lt(orders.createdAt, cutoff)))
     .orderBy(orders.createdAt)
     .limit(limit);
+}
+
+// bkz. satın alma denetimi PF-1 takibi (payment-postmortem.service.ts):
+// son `windowMs` içinde açılıp "failed" kapanmış, iyzico formu oluşmuş
+// (paymentRef dolu) ve henüz "payment.orphaned" kaydı olmayan siparişler.
+// Kapanma ya callback'teki kesin FAILURE ile ya da PAYMENT_ABANDON_MS
+// kuralıyla olur; ikisi de siparişin açılışından en geç birkaç saat sonradır,
+// bu yüzden pencere created_at üzerinden ölçülür (ayrı failed_at kolonu yok).
+export async function findRecentlyFailedOrdersForPaymentCheck(
+  { minAgeMs, windowMs, limit }: { minAgeMs: number; windowMs: number; limit: number },
+  now = Date.now(),
+) {
+  return db
+    .select()
+    .from(orders)
+    .where(and(
+      eq(orders.paymentStatus, "failed"),
+      isNotNull(orders.paymentRef),
+      lt(orders.createdAt, new Date(now - minAgeMs)),
+      gt(orders.createdAt, new Date(now - windowMs)),
+      sql`NOT EXISTS (SELECT 1 FROM ${accountingOutbox} WHERE ${accountingOutbox.orderId} = ${orders.id} AND ${accountingOutbox.eventType} = 'payment.orphaned')`,
+    ))
+    .orderBy(orders.createdAt)
+    .limit(Math.max(1, Math.min(Math.trunc(limit), 500)));
 }
 
 // bkz. checkout-capacity.ts (güvenlik denetimi H2) - ödemesi henüz
@@ -607,13 +638,18 @@ export async function findOrderItemsWithProductInfo(orderId: number) {
 
 // Sipariş detay ekranı (hesabim/siparisler/[orderNumber]) için kalemleri de
 // döner - admin-orders.repository.ts findOrderDetail ile aynı şekil.
-// bkz. satın alma denetimi PF-12: beden/renk order_items.variant_id
-// üzerinden canlı varyant satırından okunur (migration yok, snapshot
-// DEĞİL - satıcı varyantı sonradan yeniden adlandırırsa eski siparişte de
-// yeni ad görünür; kalıcı snapshot ayrı bir migration kararıdır).
-function variantLabelOf(size: string | null, color: string | null): string | null {
+// bkz. satın alma denetimi PF-12: beden/renk satın alma anında
+// order_items.variant_label'a yazılır (0078). O kolondan önceki kalemlerde
+// null'dır; o zaman order_items.variant_id üzerinden canlı varyant
+// satırına düşülür (COALESCE(snapshot, canlı etiket)).
+export function variantLabelOf(size: string | null, color: string | null): string | null {
   const label = [size, color].filter((part): part is string => typeof part === "string" && part.trim().length > 0).join(" / ");
   return label || null;
+}
+
+export function resolveOrderItemVariantLabel(snapshot: string | null, size: string | null, color: string | null): string | null {
+  if (typeof snapshot === "string" && snapshot.trim().length > 0) return snapshot;
+  return variantLabelOf(size, color);
 }
 
 export async function findOrderItemsForDetail(orderId: number) {
@@ -621,6 +657,7 @@ export async function findOrderItemsForDetail(orderId: number) {
     .select({
       id: orderItems.id,
       variantId: orderItems.variantId,
+      variantLabelSnapshot: orderItems.variantLabel,
       variantSize: productVariants.size,
       variantColor: productVariants.color,
       productNameSnapshot: orderItems.productNameSnapshot,
@@ -648,7 +685,10 @@ export async function findOrderItemsForDetail(orderId: number) {
     .leftJoin(productVariants, eq(productVariants.id, orderItems.variantId))
     .leftJoin(productImages, and(eq(productImages.productId, products.id), eq(productImages.isPrimary, true)))
     .where(eq(orderItems.orderId, orderId));
-  return rows.map(({ variantSize, variantColor, ...row }) => ({ ...row, variantLabel: variantLabelOf(variantSize, variantColor) }));
+  return rows.map(({ variantLabelSnapshot, variantSize, variantColor, ...row }) => ({
+    ...row,
+    variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
+  }));
 }
 
 type OrderRow = typeof orders.$inferSelect;

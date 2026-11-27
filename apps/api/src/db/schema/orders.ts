@@ -94,6 +94,12 @@ export const orders = pgTable("orders", {
   // startCheckout()'ta iyzico çağrısından ÖNCE, aynı transaction'da yazılır.
   contractAcceptedAt: timestamp("contract_accepted_at", { withTimezone: true, precision: 3 }),
   contractSnapshot: text("contract_snapshot"),
+  // bkz. satın alma denetimi PF-8: sözleşme kabulünün delili - kabulü yapan
+  // isteğin IP'si (Fastify request.ip; nginx arkasında trustProxy loopback)
+  // ve User-Agent'ı (en fazla 512 karakter). Müşteriye dönen sipariş
+  // görünümüne (toCustomerOrderView) KONMAZ. 0078 öncesi siparişlerde null.
+  contractAcceptedIp: text("contract_accepted_ip"),
+  contractAcceptedUserAgent: text("contract_accepted_user_agent"),
   // bkz. muhasebe denetim raporu H6: e-Arşiv "ödeme tarihi" ve cayma süresi
   // için ödemenin kesinleştiği an. markOrderPaid pending->paid geçişinde
   // yazılır; bu kolondan önceki siparişlerde null (backfill: createdAt değil,
@@ -209,6 +215,11 @@ export const orderItems = pgTable("order_items", {
   paymentTransactionId: text("payment_transaction_id"),
   variantId: bigint("variant_id", { mode: "number" }).references(() => productVariants.id),
   productNameSnapshot: text("product_name_snapshot").notNull(),
+  // bkz. satın alma denetimi PF-12: satın alma anındaki beden/renk etiketi
+  // ("M / Siyah") - product_name_snapshot ile aynı donmuş kopya mantığı.
+  // Okuyan yerler COALESCE(variant_label, canlı varyant) kullanır: 0078
+  // öncesi kalemlerde null kalır ve canlı varyant satırına düşülür.
+  variantLabel: text("variant_label"),
   unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
   quantity: integer("quantity").notNull(),
   total: numeric("total", { precision: 10, scale: 2 }).notNull(),

@@ -128,6 +128,12 @@ export interface PaymentOrphanedPayload {
   orderPaymentStatus: string;
   detectedAt: string;
   currency: Currency;
+  // bkz. satın alma denetimi PF-1 takibi: callback (geç gelen dönüş) ya da
+  // postmortem (kapanmış siparişi iyzico'ya yeniden soran periyodik iş).
+  // Eski kayıtlarda yok = callback.
+  detectedBy?: "callback" | "postmortem";
+  // false: iyzico SUCCESS dedi ama imza/tutar/kalem doğrulaması geçmedi.
+  verified?: boolean;
 }
 
 export interface AccountingEventPayloadMap {
@@ -388,6 +394,8 @@ export function paymentOrphanedEvent(input: {
   price: string | number | null | undefined;
   orderPaymentStatus: string;
   detectedAt: Date;
+  detectedBy?: PaymentOrphanedPayload["detectedBy"];
+  verified?: boolean;
 }): AccountingEventInput<"payment.orphaned"> {
   const paymentId = input.paymentId ?? null;
   return {
@@ -407,6 +415,8 @@ export function paymentOrphanedEvent(input: {
       orderPaymentStatus: input.orderPaymentStatus,
       detectedAt: iso(input.detectedAt),
       currency: "TRY",
+      ...(input.detectedBy ? { detectedBy: input.detectedBy } : {}),
+      ...(input.verified !== undefined ? { verified: input.verified } : {}),
     },
   };
 }

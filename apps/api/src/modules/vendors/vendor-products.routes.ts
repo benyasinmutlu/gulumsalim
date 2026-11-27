@@ -36,13 +36,14 @@ import {
   findVariantOwnedByVendor,
   findVendorProduct,
   hasDefectPhoto,
-  insertProductImage,
+  insertProductImageWithinCap,
   insertProductVariant,
   insertVendorProduct,
   listProductImages,
   recordProductSlugChange,
   listProductVariants,
   listVendorProducts,
+  MAX_PRODUCT_IMAGES,
   setPrimaryProductImage,
   updateProductVariant,
   updateVendorProduct,
@@ -514,6 +515,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     if (!product) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }
+    const imageCapMessage = `Bir ürüne en fazla ${MAX_PRODUCT_IMAGES} görsel eklenebilir`;
+    // bkz. listeleme denetimi PL-26: sınır dolmuşsa dosya hiç okunmaz/kaydedilmez.
+    // Kesin kontrol aşağıda, kilit altında yapılır (eşzamanlı yüklemeler).
+    if ((await listProductImages(id)).length >= MAX_PRODUCT_IMAGES) {
+      return reply.status(409).send({ error: { message: imageCapMessage } });
+    }
 
     const file = await request.file({ limits: { fileSize: 12 * 1024 * 1024, files: 1 } });
     if (!file) {
@@ -525,13 +532,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     try {
       const url = await saveProductImage(request.session.vendorId!, buffer, file.mimetype);
       storedUrl = url;
-      const existingImages = await listProductImages(id);
-      if (existingImages.length >= 8) {
+      const image = await insertProductImageWithinCap(id, url, isDefectPhoto ?? false);
+      if (!image) {
         await deleteObject(url);
         storedUrl = null;
-        return reply.status(409).send({ error: { message: "Bir ürüne en fazla 8 görsel eklenebilir" } });
+        return reply.status(409).send({ error: { message: imageCapMessage } });
       }
-      const image = await insertProductImage(id, url, existingImages.length === 0, existingImages.length, isDefectPhoto ?? false);
       // bkz. listeleme denetimi PL-7: arama dokümanındaki vitrin görseli tazelensin.
       syncProductToIndexInBackground(id, "görsel yükleme");
       return reply.status(201).send(image);

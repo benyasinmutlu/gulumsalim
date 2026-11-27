@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { bigint, boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 import { vendors } from "./vendors";
 
@@ -67,7 +68,12 @@ export const customers = pgTable("customers", {
   // değerlendirme/soru) hesaplar doğrudan silinir (bkz. auth.service.ts
   // deleteCustomerAccount) - o durumda bu alana hiç gerek kalmaz.
   deletedAt: timestamp("deleted_at", { withTimezone: true, precision: 3 }),
-});
+}, (table) => ({
+  // bkz. satın alma denetimi PF-14: e-posta araması büyük/küçük harf
+  // duyarsızdır (auth.repository.ts findCustomerByEmail). Eski satırlarda
+  // yalnız harf büyüklüğüyle ayrışan kayıtlar olabileceği için UNIQUE değil.
+  emailLowerIdx: index("idx_customers_email_lower").on(sql`lower(${table.email})`),
+}));
 
 // Müşteri hesabı bildirim kutusu (sipariş kargoya verildi/teslim edildi,
 // iade karar bilgisi vb.) - vendor_notifications ile birebir aynı şema,

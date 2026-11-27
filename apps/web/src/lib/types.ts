@@ -454,6 +454,8 @@ export interface VendorOrderItem {
   productId: number;
   productNameSnapshot: string;
   productImageUrl: string | null;
+  // bkz. satın alma denetimi PF-12: satın alma anındaki beden/renk; eski kalemlerde null.
+  variantLabel?: string | null;
   variantSize: string | null;
   variantColor: string | null;
   unitPrice: string;
@@ -1375,6 +1377,8 @@ export interface AdminOrphanedPayment {
     paidPrice?: string | null;
     orderPaymentStatus?: string;
     detectedAt?: string;
+    detectedBy?: "callback" | "postmortem";
+    verified?: boolean;
   };
   reviewedAt: string | null;
   reviewNote: string | null;

@@ -518,9 +518,10 @@ export default function OrdersTable() {
                           )}
                           <div>
                             <div>{item.productNameSnapshot}</div>
-                            {(item.variantSize || item.variantColor) && (
+                            {/* bkz. satın alma denetimi PF-12: satın alma anındaki etiket, yoksa canlı varyant. */}
+                            {(item.variantLabel || item.variantSize || item.variantColor) && (
                               <div style={{ fontSize: "0.78rem", color: "var(--tx2)" }}>
-                                {[item.variantColor, item.variantSize].filter(Boolean).join(" / ")}
+                                {item.variantLabel || [item.variantColor, item.variantSize].filter(Boolean).join(" / ")}
                               </div>
                             )}
                           </div>

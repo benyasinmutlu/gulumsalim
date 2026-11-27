@@ -179,7 +179,11 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
           await assertPendingOrderCapacity(app.redis, customerId, checkoutSubjects);
           await trackPendingOrder(app.redis, orderNumber, checkoutSubjects);
         },
-        { ignoreInvalidCoupon: Boolean(selectedLines?.length) },
+        {
+          ignoreInvalidCoupon: Boolean(selectedLines?.length),
+          // bkz. satın alma denetimi PF-8: sözleşme kabul delili (IP = request.ip).
+          acceptanceUserAgent: typeof request.headers["user-agent"] === "string" ? request.headers["user-agent"] : undefined,
+        },
       );
       // bkz. kullanıcı isteği: "ödeme bekleniyor veya ödeme başarısız olunca
       // siparişlerde listeleme sepette kalmaya devam etsin ürünler" - sepet
