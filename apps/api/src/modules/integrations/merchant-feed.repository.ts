@@ -243,7 +243,11 @@ export async function claimDueFeedSources(limit = 2, leaseMs = 600_000) {
       WITH candidates AS (
         SELECT source.id
         FROM ${vendorFeedSources} AS source
+        /* bkz. satıcı arka uç denetimi VB-16: askıya alınmış/kapanmış
+           mağazanın feed'i zamanlayıcı tarafından çekilmeye devam etmesin. */
+        INNER JOIN ${vendors} AS vendor ON vendor.id = source.vendor_id
         WHERE source.status = 'active'
+          AND vendor.status = 'active'
           AND source.next_sync_at <= now()
           AND (source.lease_expires_at IS NULL OR source.lease_expires_at <= now())
         ORDER BY source.next_sync_at, source.id
