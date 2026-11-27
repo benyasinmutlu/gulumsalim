@@ -226,6 +226,32 @@ export async function insertProductImage(
   return row;
 }
 
+export const MAX_PRODUCT_IMAGES = 8;
+
+// bkz. listeleme denetimi PL-26: görsel sayısı sınırı ürün satırı kilidi
+// altında sayılır ve eklenir. Eskiden sayım dosya kaydedildikten sonra,
+// kilitsiz yapılıyordu; eşzamanlı yüklemeler ikisi de "7 görsel var" görüp
+// sınırı aşabiliyordu. Aynı ürüne gelen yüklemeler bu transaction'da sıraya
+// girer. Sınır doluysa null döner (çağıran kaydettiği dosyayı siler).
+export async function insertProductImageWithinCap(productId: number, url: string, isDefectPhoto = false, cap = MAX_PRODUCT_IMAGES) {
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select({ id: products.id }).from(products).where(eq(products.id, productId)).for("update");
+    if (!locked) return null;
+    const [counted] = await tx
+      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .from(productImages)
+      .where(eq(productImages.productId, productId));
+    const existing = counted?.count ?? 0;
+    if (existing >= cap) return null;
+    const [row] = await tx
+      .insert(productImages)
+      .values({ productId, url, isPrimary: existing === 0, sortOrder: existing, isDefectPhoto })
+      .returning();
+    if (!row) throw new Error("Görsel kaydedilemedi");
+    return row;
+  });
+}
+
 // bkz. denetim raporu madde 2: "kusur ise fotoğraf zorunlu olsun" - ürün
 // yayına/onaya gönderilirken (bkz. vendor-products.routes.ts PATCH) kontrol
 // edilir.
