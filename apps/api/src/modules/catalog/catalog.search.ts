@@ -121,11 +121,57 @@ export async function searchProducts(params: SearchProductsParams) {
     limit: params.limit,
   });
 
-  // Çağıran taraf (catalog.service.ts) için Postgres yolunun ürettiğiyle
-  // BİREBİR AYNI şekle normalize edilir - Meilisearch dokümanındaki
-  // sayısal createdAt/basePrice, API sözleşmesini (ProductListItem)
-  // bozmasın diye burada string'e çevrilir.
-  const items = (result.hits as MeiliProductDoc[]).map((doc) => ({
+  return {
+    items: (result.hits as MeiliProductDoc[]).map(toProductListItem),
+    hasMore: result.estimatedTotalHits !== undefined && (params.page + 1) * params.limit < result.estimatedTotalHits,
+  };
+}
+
+// bkz. mağaza UI denetimi VU-15: /magazalar her mağaza rafı için ayrı bir
+// GET /products?vendor=&sort=popular isteği atıyordu (sayfa başına 12 istek).
+// Aynı filtre/sıralama (visible + vendorId, "popular" = avgRating:desc) tek bir
+// Meilisearch multi-search çağrısında çalışır. multi-search desteklemeyen eski
+// bir Meili sürümünde mağaza başına searchProducts'a düşülür.
+export async function searchPopularProductsByVendors(vendorIds: number[], limit: number) {
+  const shelves = new Map<number, ReturnType<typeof toProductListItem>[]>();
+  if (vendorIds.length === 0) return shelves;
+  try {
+    const response = await meiliClient.multiSearch({
+      queries: vendorIds.map((vendorId) => ({
+        indexUid: PRODUCTS_INDEX,
+        q: "",
+        filter: `visible = true AND vendorId = ${vendorId}`,
+        sort: SORT_MAP.popular,
+        limit,
+      })),
+    });
+    response.results.forEach((result, i) => {
+      const vendorId = vendorIds[i];
+      if (vendorId !== undefined) shelves.set(vendorId, (result.hits as MeiliProductDoc[]).map(toProductListItem));
+    });
+  } catch (err) {
+    console.warn("[search] multi-search başarısız, mağaza başına aramaya düşülüyor", err instanceof Error ? err.message : err);
+    const results = await Promise.all(
+      vendorIds.map((vendorId) =>
+        searchProducts({ vendorId, sort: "popular", page: 0, limit })
+          .then((result) => result.items)
+          .catch(() => []),
+      ),
+    );
+    results.forEach((items, i) => {
+      const vendorId = vendorIds[i];
+      if (vendorId !== undefined) shelves.set(vendorId, items);
+    });
+  }
+  return shelves;
+}
+
+// Çağıran taraf (catalog.service.ts) için Postgres yolunun ürettiğiyle
+// BİREBİR AYNI şekle normalize edilir - Meilisearch dokümanındaki
+// sayısal createdAt/basePrice, API sözleşmesini (ProductListItem)
+// bozmasın diye burada string'e çevrilir.
+function toProductListItem(doc: MeiliProductDoc) {
+  return {
     id: doc.id,
     name: doc.name,
     slug: doc.slug,
@@ -153,11 +199,6 @@ export async function searchProducts(params: SearchProductsParams) {
     // tahmin yerine varyantların gerçek renk alanı (bkz. search-index.
     // service.ts buildProductDocument) doğrudan taşınır.
     colors: doc.colors,
-  }));
-
-  return {
-    items,
-    hasMore: result.estimatedTotalHits !== undefined && (params.page + 1) * params.limit < result.estimatedTotalHits,
   };
 }
 
