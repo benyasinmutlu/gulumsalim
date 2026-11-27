@@ -13,6 +13,7 @@ import {
 } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
 import { deleteProductSafely } from "../catalog/product-deletion.repository";
+import { adminTakedownSql } from "../catalog/product-moderation.repository";
 import { pgErrorInfo, variantIdentityKey } from "./vendor-products.rules";
 
 // bkz. kullanıcı isteği: "satıcı panelinde ... ürünlerine kaç kişi baktı
@@ -61,6 +62,16 @@ export async function listVendorProducts(vendorId: number) {
       ),
       hasVariants: sql<boolean>`EXISTS (SELECT 1 FROM ${productVariants} WHERE ${productVariants.productId} = ${outer(products.id)})`,
       primaryImageUrl: sql<string | null>`(SELECT ${productImages.url} FROM ${productImages} WHERE ${productImages.productId} = ${outer(products.id)} ORDER BY ${productImages.isPrimary} DESC, ${productImages.sortOrder} ASC LIMIT 1)`,
+      // bkz. listeleme denetimi PL-6: admin "Pasife Al"/"Reddet" kararı altındaki
+      // ürünü panel ayırt edebilsin ("Aktif Et" yerine "Onaya Gönder" göstersin).
+      // Alt sorgu yalnız pasif/reddedilmiş satırlarda çalışır (CASE kısa devre).
+      underAdminTakedown: sql<boolean>`(CASE WHEN ${outer(products.status)} IN ('inactive', 'rejected') THEN ${adminTakedownSql(outer(products.id))} ELSE false END)`,
+      // Düzenleme formu bu alanları liste yanıtından okuyor ama liste hiç
+      // döndürmüyordu - kayıtlı kargo ölçüleri formda hep boş görünüyordu.
+      weightGrams: products.weightGrams,
+      widthCm: products.widthCm,
+      heightCm: products.heightCm,
+      lengthCm: products.lengthCm,
     })
     .from(products)
     .where(eq(products.vendorId, vendorId))

@@ -383,6 +383,9 @@ export interface VendorProduct {
   totalStock: number;
   hasVariants: boolean;
   primaryImageUrl: string | null;
+  // bkz. listeleme denetimi PL-6: ürün admin "Pasife Al"/"Reddet" kararı
+  // altında mı (satıcı doğrudan aktif edemez, "Onaya Gönder" kullanır).
+  underAdminTakedown?: boolean;
   videoUrl?: string | null;
   weightGrams?: number | null;
   widthCm?: string | null;

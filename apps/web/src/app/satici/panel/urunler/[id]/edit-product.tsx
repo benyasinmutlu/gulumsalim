@@ -54,6 +54,10 @@ export default function EditProduct({
   const [newAttributeKey, setNewAttributeKey] = useState("");
   const [newAttributeValue, setNewAttributeValue] = useState("");
   const [status, setStatus] = useState<VendorProduct["status"]>("draft");
+  // bkz. listeleme denetimi PL-6: sunucudaki son durum - Kaydet yalnız satıcı
+  // durumu GERÇEKTEN değiştirdiyse status gönderir (reddedilmiş üründe
+  // "rejected" şemada olmadığı için her kayıt "Geçersiz istek" veriyordu).
+  const [savedStatus, setSavedStatus] = useState<VendorProduct["status"]>("draft");
   const [freeShipping, setFreeShipping] = useState(false);
   const [isSecondHand, setIsSecondHand] = useState(false);
   // bkz. denetim raporu madde 1/2: önceden bu alan sadece ürün oluşturma
@@ -111,6 +115,7 @@ export default function EditProduct({
       setDescription(found.description ?? "");
       setAttributes(found.attributes ?? {});
       setStatus(found.status);
+      setSavedStatus(found.status);
       setFreeShipping(found.freeShipping);
       setIsSecondHand(found.isSecondHand ?? false);
       setCondition(found.condition ?? "");
@@ -150,7 +155,7 @@ export default function EditProduct({
     setSaving(true);
     setMessage(null);
     try {
-      await mutateJson(`/vendor/products/${productId}`, "PATCH", {
+      const saved = await mutateJson<VendorProduct>(`/vendor/products/${productId}`, "PATCH", {
         name,
         categoryId: categoryId || undefined,
         basePrice: Number(basePrice),
@@ -165,7 +170,8 @@ export default function EditProduct({
         defectDescription: hasDefect ? defectDescription : undefined,
         // bkz. olay: 2026-08-02 - bireysel satıcı durumu bu formdan
         // değiştiremez (bkz. handleSubmitForApproval), göndermeden atlanır.
-        ...(isIndividual ? {} : { status }),
+        // bkz. listeleme denetimi PL-6: kurumsal satıcıda da yalnız değiştiyse.
+        ...(!isIndividual && status !== savedStatus ? { status } : {}),
         freeShipping,
         isSecondHand: isIndividual ? isSecondHand : false,
         ...(!isIndividual && variants.length === 0 ? { stock: Number(stock) } : {}),
@@ -174,6 +180,8 @@ export default function EditProduct({
         heightCm: heightCm !== "" ? Number(heightCm) : undefined,
         lengthCm: lengthCm !== "" ? Number(lengthCm) : undefined,
       });
+      setStatus(saved.status);
+      setSavedStatus(saved.status);
       setMessage("Kaydedildi.");
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Kaydedilemedi");
@@ -211,6 +219,7 @@ export default function EditProduct({
     try {
       const updated = await mutateJson<VendorProduct>(`/vendor/products/${productId}`, "PATCH", { status: "pending" });
       setStatus(updated.status);
+      setSavedStatus(updated.status);
       setMessage("Onaya gönderildi.");
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Gönderilemedi");
@@ -346,6 +355,10 @@ export default function EditProduct({
 
   if (product === null) return <div className="card"><div className="card-body">Yükleniyor...</div></div>;
 
+  // bkz. listeleme denetimi PL-6: kurumsal üründe admin kararı (red / pasife
+  // alma) varsa doğrudan "Aktif" seçilemez; tek yol "Onaya Gönder".
+  const businessNeedsReview = savedStatus === "rejected" || (savedStatus === "inactive" && product.underAdminTakedown === true);
+
   return (
     <div>
       {setupIncomplete && (
@@ -475,12 +488,37 @@ export default function EditProduct({
           ) : (
             <div className="fg">
               <label>Durum</label>
-              <select className="fi" value={status} onChange={(e) => setStatus(e.target.value as VendorProduct["status"])} disabled={status === "rejected"}>
+              <select
+                className="fi"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as VendorProduct["status"])}
+                disabled={status === "rejected" || status === "pending" || businessNeedsReview}
+              >
                 {status === "rejected" && <option value="rejected">Reddedildi (admin tarafından)</option>}
+                {status === "pending" && <option value="pending">Onay Bekliyor</option>}
                 <option value="draft">Taslak</option>
                 <option value="active">Aktif</option>
                 <option value="inactive">Pasif</option>
               </select>
+              {/* bkz. listeleme denetimi PL-6: admin reddi ya da "Pasife Al"
+                  kararından sonra kurumsal satıcının da geri dönüş yolu var -
+                  düzenleyip yeniden incelemeye gönderir (API "pending"e izin verir). */}
+              {businessNeedsReview && (
+                <div style={{ marginTop: 8 }}>
+                  <p style={{ fontSize: "0.8rem", color: "var(--er)", marginBottom: 6 }}>
+                    {savedStatus === "rejected" ? "Ürününüz yönetici tarafından reddedildi." : "Ürününüz yönetici tarafından yayından kaldırıldı."}{" "}
+                    Bilgileri düzeltip Kaydet&apos;e basın, ardından yeniden incelemeye gönderin.
+                  </p>
+                  <button type="button" className="btn btn-pr btn-sm" onClick={handleSubmitForApproval} disabled={saving}>
+                    <i className="fas fa-paper-plane" /> Onaya Gönder
+                  </button>
+                </div>
+              )}
+              {status === "pending" && (
+                <p style={{ fontSize: "0.8rem", color: "var(--tx3)", marginTop: 6 }}>
+                  Ürününüz yönetici incelemesinde; onaylanınca sitede görünecek.
+                </p>
+              )}
             </div>
           )}
           {!isIndividual && variants.length === 0 && (

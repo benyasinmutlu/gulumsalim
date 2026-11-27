@@ -82,7 +82,14 @@ export default function ProductsTable() {
   // açabilir.
   function getStatusAction(p: VendorProduct): { label: string; icon: string; onClick: () => void } | null {
     if (p.status === "pending") return null;
-    if (p.status === "draft" || p.status === "rejected") {
+    // bkz. listeleme denetimi PL-6: admin reddettiyse ya da "Pasife Al" ile
+    // kaldırdıysa kurumsal satıcı da "Aktif Et" yerine yeniden incelemeye
+    // gönderir (API "Aktif Et"i 403 admin_takedown ile reddeder ve mesajı
+    // bu butona yönlendirir - önceden kurumsal panelde böyle bir buton yoktu).
+    if (p.status === "rejected" || (p.status === "inactive" && p.underAdminTakedown)) {
+      return { label: "Onaya Gönder", icon: "fa-paper-plane", onClick: () => setStatus(p, "pending") };
+    }
+    if (p.status === "draft") {
       return isIndividual
         ? { label: "Onaya Gönder", icon: "fa-paper-plane", onClick: () => setStatus(p, "pending") }
         : { label: "Aktif Et", icon: "fa-eye", onClick: () => setStatus(p, "active") };
