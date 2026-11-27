@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { orderItems, orderRefunds, products, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
+import { orderItems, products, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
 
 // Herkese açık mağaza listesi/profili - sadece güvenli alanlar (passwordHash,
@@ -62,20 +62,18 @@ export async function findActiveVendorBySlugPublic(slug: string) {
       ),
       followerCount: sql<number>`(SELECT COUNT(*) FROM ${vendorFollowers} WHERE ${vendorFollowers.vendorId} = ${outer(vendors.id)})`.mapWith(Number),
       // bkz. kullanıcı isteği (mockup): "Başarılı Satıcı %" - gerçek bir
-      // formülle hesaplanır (uydurma bir sayı DEĞİL): teslim edilmiş
-      // kalemlerin kaçında GERÇEKTEN parasal iade tamamlanmış (order_refunds.
-      // status='refunded'). Yüzde hesabı route katmanında yapılır (bkz.
-      // public-vendors.routes.ts) - burada sadece iki ham sayaç.
+      // formülle hesaplanır (uydurma bir sayı DEĞİL). Yüzde hesabı route
+      // katmanında yapılır (bkz. public-vendors.routes.ts,
+      // vendor-orders.stats.ts computeVendorSuccessRate) - burada sadece iki
+      // ham sayaç. deliveredCount aynı zamanda "satış" sayısıdır.
       deliveredCount: sql<number>`(SELECT COUNT(*) FROM ${orderItems} WHERE ${orderItems.vendorId} = ${outer(vendors.id)} AND ${orderItems.vendorStatus} = 'delivered')`.mapWith(
         Number,
       ),
-      // bkz. sql-helpers.ts (outer()) - bu alt sorgu order_items VE
-      // order_refunds'ı join ediyor, ikisi de kendi "id" ve "vendor_id"
-      // kolonlarına sahip - Drizzle alt sorgu içindeki kolon referanslarını
-      // tablo adı olmadan render ettiği için ("ambiguous column" hatası)
-      // hem orderItems.id (join koşulu) hem orderItems.vendorId (WHERE)
-      // outer() ile tam nitelenmeli; vendors.id ise gerçek dış tablo referansı.
-      refundedDeliveredCount: sql<number>`(SELECT COUNT(*) FROM ${orderItems} INNER JOIN ${orderRefunds} ON ${orderRefunds.orderItemId} = ${outer(orderItems.id)} WHERE ${outer(orderItems.vendorId)} = ${outer(vendors.id)} AND ${orderItems.vendorStatus} = 'delivered' AND ${orderRefunds.status} = 'refunded')`.mapWith(
+      // bkz. mağaza denetimi VB-7: para iadesi tamamlanınca kalem 'delivered'
+      // değil 'refunded' olur (admin-refunds.repository.ts) - eski "teslim
+      // edilmiş VE iadesi tamamlanmış" sayacı bu yüzden hep 0'dı. Artık
+      // iadesi tamamlanmış kalemler doğrudan sayılır.
+      refundedCount: sql<number>`(SELECT COUNT(*) FROM ${orderItems} WHERE ${orderItems.vendorId} = ${outer(vendors.id)} AND ${orderItems.vendorStatus} = 'refunded')`.mapWith(
         Number,
       ),
     })

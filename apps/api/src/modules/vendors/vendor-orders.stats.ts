@@ -52,3 +52,16 @@ export function computeOrderStats(rows: readonly OrderStatsInput[]): VendorOrder
   }
   return acc;
 }
+
+// bkz. mağaza denetimi VB-7: herkese açık "%X Başarılı Satıcı" rozeti. Para
+// iadesi tamamlanan kalem order_items.vendorStatus='refunded' olur (artık
+// 'delivered' DEĞİL), bu yüzden eski "teslim edilmiş VE iade edilmiş" sayacı
+// yapısal olarak hep 0'dı ve rozet hep %100 gösteriyordu. Payda teslim
+// edilen + iade edilen kalemler, başarısızlık iade edilen kalemlerdir.
+// Sonuç 0-100 arası, tek ondalıklı yüzde (route sözleşmesi aynı kalır);
+// hiç sonuçlanmış kalem yoksa null.
+export function computeVendorSuccessRate(deliveredCount: number, refundedCount: number): number | null {
+  const settled = deliveredCount + refundedCount;
+  if (settled <= 0) return null;
+  return Math.round((deliveredCount / settled) * 1000) / 10;
+}

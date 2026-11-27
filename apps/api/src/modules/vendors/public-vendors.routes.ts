@@ -20,6 +20,7 @@ import { insertVendorComplaint } from "./vendor-complaints.repository";
 import { listActiveVendorPromoBanners } from "./vendor-promo-banners.repository";
 import { recordContentEvent } from "../analytics/content-analytics.repository";
 import { CONTACT_INFO_MESSAGE, containsContactInfo } from "../../lib/contact-info-detector";
+import { computeVendorSuccessRate } from "./vendor-orders.stats";
 
 const storefrontQuerySchema = z.object({
   cursor: z.string().optional(),
@@ -45,10 +46,9 @@ async function buildVendorSummary(vendor: PublicVendor, customerId?: number) {
     getVendorReviewSummary(vendor.id),
     getVendorQuestionCount(vendor.id),
   ]);
-  const { deliveredCount, refundedDeliveredCount, ...vendorRest } = vendor;
-  const successRate = deliveredCount > 0
-    ? Math.round(((deliveredCount - refundedDeliveredCount) / deliveredCount) * 1000) / 10
-    : null;
+  const { deliveredCount, refundedCount, ...vendorRest } = vendor;
+  // bkz. mağaza denetimi VB-7: iade edilen kalemler de paydaya girer.
+  const successRate = computeVendorSuccessRate(deliveredCount, refundedCount);
   return {
     ...vendorRest,
     isFollowing,
