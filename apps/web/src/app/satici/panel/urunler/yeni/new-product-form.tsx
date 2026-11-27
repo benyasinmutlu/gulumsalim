@@ -373,6 +373,25 @@ export default function NewProductForm() {
       setError("Lütfen stok adedi girin veya en az bir renk/stok satırı ekleyin.");
       return;
     }
+    // bkz. listeleme denetimi PL-11: önceden rengi boş satırlar sessizce
+    // atlanıyordu (yalnız bedenli seçenekler kayboluyor, ürün stok 0 ile
+    // oluşuyordu). Artık beden VEYA renk yeterli; ikisi de boş satır ve aynı
+    // beden+renk tekrarı ürün oluşturulmadan önce reddedilir.
+    if (!isIndividual && colorRows.length > 0) {
+      if (colorRows.some((row) => !row.color.trim() && !row.size.trim())) {
+        setError("Her seçenek satırına beden veya renkten en az birini yazın (boş satırları silin).");
+        return;
+      }
+      const seenKeys = new Set<string>();
+      for (const row of colorRows) {
+        const key = `${row.size.trim().toLocaleLowerCase("tr-TR")}|${row.color.trim().toLocaleLowerCase("tr-TR")}`;
+        if (seenKeys.has(key)) {
+          setError(`Aynı seçenek iki kez girilmiş: ${[row.size.trim(), row.color.trim()].filter(Boolean).join(" / ")}`);
+          return;
+        }
+        seenKeys.add(key);
+      }
+    }
     setLoading(true);
     setError(null);
     try {
@@ -398,20 +417,20 @@ export default function NewProductForm() {
       });
       const setupFailures: string[] = [];
 
-      // Renk/stok satırları girildiyse, ürün oluştuktan sonra her biri ayrı
+      // Renk/beden satırları girildiyse, ürün oluştuktan sonra her biri ayrı
       // bir varyant olarak kaydedilir (mevcut /vendor/products/{id}/variants
-      // uç noktası, bkz. edit-product.tsx aynı desen). Renk boş bırakılan
-      // satırlar atlanır.
+      // uç noktası, bkz. edit-product.tsx aynı desen). Satırlar yukarıda
+      // doğrulandı: her birinde beden veya renk var (bkz. PL-11).
       for (const row of colorRows) {
-        if (!row.color.trim()) continue;
+        const label = [row.size.trim(), row.color.trim()].filter(Boolean).join(" / ");
         try {
           await mutateJson(`/vendor/products/${product.id}/variants`, "POST", {
-            color: row.color.trim(),
+            color: row.color.trim() || undefined,
             size: row.size.trim() || undefined,
             stock: Number(row.stock) || 0,
           });
         } catch {
-          setupFailures.push(`${row.color.trim()} varyantı`);
+          setupFailures.push(`${label} varyantı`);
         }
       }
 
@@ -643,13 +662,16 @@ export default function NewProductForm() {
             <label>Ürün Adresi</label>
             <input
               className="fi"
-              required
               value={slug}
               onChange={(e) => {
                 setSlugTouched(true);
                 setSlug(slugify(e.target.value));
               }}
             />
+            {/* bkz. listeleme denetimi PL-10: adres sunucuda kesinleşir. */}
+            <small style={{ color: "var(--tx3)" }}>
+              Boş bırakırsanız ürün adından oluşturulur; başka bir üründe kullanılıyorsa sonuna otomatik kısa bir ek eklenir.
+            </small>
           </div>
           <details className="fg" style={{ border: "1px solid var(--br)", borderRadius: 10, padding: 12 }}>
             <summary style={{ cursor: "pointer", fontWeight: 700 }}>AI katalog brifi (önerilir)</summary>
@@ -715,8 +737,13 @@ export default function NewProductForm() {
             </div>
           </div>
           <div className="fg">
-            <label>İndirimli Fiyat (₺)</label>
+            {/* bkz. listeleme denetimi PL-12: indirimden önceki (üstü çizili)
+                fiyat - indirimli satış fiyatı değil. */}
+            <label>Eski Fiyat (üstü çizili) (₺)</label>
             <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+            <small style={{ color: "var(--tx3)" }}>
+              Sadece indirim göstermek istiyorsanız ürünün önceki satış fiyatını yazın (satış fiyatından yüksek, en fazla 5 katı).
+            </small>
           </div>
 
           {shippingBlock}
@@ -724,9 +751,10 @@ export default function NewProductForm() {
           {defectBlock}
 
           <div className="fg">
-            <label>Renkler &amp; Stok</label>
+            <label>Renk / Beden &amp; Stok</label>
             {colorRows.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }}>
+                <small style={{ color: "var(--tx3)" }}>Her satıra beden, renk ya da ikisini birden yazabilirsiniz.</small>
                 {colorRows.map((row) => (
                   <div key={row.key} className="row4" style={{ alignItems: "flex-end" }}>
                     <div className="fg">
@@ -735,7 +763,7 @@ export default function NewProductForm() {
                     </div>
                     <div className="fg">
                       <label>Beden</label>
-                      <input className="fi" value={row.size} onChange={(e) => updateColorRow(row.key, "size", e.target.value)} placeholder="Opsiyonel" />
+                      <input className="fi" value={row.size} onChange={(e) => updateColorRow(row.key, "size", e.target.value)} placeholder="ör. M" />
                     </div>
                     <div className="fg">
                       <label>Stok</label>
@@ -750,7 +778,7 @@ export default function NewProductForm() {
             )}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <button type="button" className="btn btn-sec btn-sm" onClick={addColorRow}>
-                <i className="fas fa-plus" /> Renk Ekle
+                <i className="fas fa-plus" /> Renk / Beden Ekle
               </button>
               {colorRows.length > 0 && <span style={{ fontSize: "0.85rem", color: "var(--tx3)" }}>Toplam Stok: {totalStock}</span>}
             </div>
@@ -910,8 +938,12 @@ export default function NewProductForm() {
                 <input className="fi" type="number" required min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} placeholder="0.00" />
               </div>
               <div className="fg">
-                <label>İndirimli Fiyat (₺)</label>
+                {/* bkz. listeleme denetimi PL-12 */}
+                <label>Eski Fiyat (üstü çizili) (₺)</label>
                 <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+                <small style={{ color: "var(--tx3)" }}>
+                  İndirim göstermek istiyorsanız ürünün önceki fiyatını yazın; satış fiyatından yüksek olmalı.
+                </small>
               </div>
               {shippingBlock}
             </>

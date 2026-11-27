@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/client";
 import { adminAuditLog } from "../../db/schema/index";
 
@@ -17,6 +17,18 @@ const ADMIN_TAKEDOWN_ACTIONS = new Set(["inactive", "rejected"]);
 
 export function isAdminTakedownAction(latestStatusAction: string | null | undefined): boolean {
   return latestStatusAction ? ADMIN_TAKEDOWN_ACTIONS.has(latestStatusAction) : false;
+}
+
+// bkz. listeleme denetimi PL-6: satıcı ürün listesi (GET /vendor/products)
+// her satır için aynı kararı gösterebilsin diye isProductUnderAdminTakedown'un
+// korelasyonlu SQL karşılığı. `productId` dış sorgunun ürün kimliği olmalı
+// (alt sorguda niteliksiz "id" audit tablosuna bağlanır - outer() ile verin).
+// admin_audit_log'ta (entity_type, entity_id) indeksi olmadığından çağıran
+// taraf bunu yalnız inactive/rejected durumdaki ürünler için çalıştırmalı.
+export function adminTakedownSql(productId: SQL): SQL<boolean> {
+  const statusActions = sql.join(PRODUCT_STATUS_ACTIONS.map((action) => sql`${action}`), sql`, `);
+  const takedownActions = sql.join([...ADMIN_TAKEDOWN_ACTIONS].map((action) => sql`${action}`), sql`, `);
+  return sql<boolean>`COALESCE((SELECT ${adminAuditLog.action} IN (${takedownActions}) FROM ${adminAuditLog} WHERE ${adminAuditLog.entityType} = 'product' AND ${adminAuditLog.entityId} = ${productId} AND ${adminAuditLog.action} IN (${statusActions}) ORDER BY ${adminAuditLog.createdAt} DESC, ${adminAuditLog.id} DESC LIMIT 1), false)`;
 }
 
 export async function isProductUnderAdminTakedown(productId: number): Promise<boolean> {

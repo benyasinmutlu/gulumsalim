@@ -4,7 +4,14 @@ import { deleteObject } from "../../lib/storage";
 import { findProductsByIds } from "../catalog/catalog.repository";
 import { removeProductFromIndex, syncProductToIndex } from "../catalog/search-index.service";
 import { recordAdminAction } from "./admin-audit.repository";
-import { countProductsByStatus, deleteProduct, listAllProducts, ProductHasOrdersError, updateProductStatus } from "./admin-products.repository";
+import {
+  countProductsByStatus,
+  deleteProduct,
+  listAllProducts,
+  ProductHasFeedLinkError,
+  ProductHasOrdersError,
+  updateProductStatus,
+} from "./admin-products.repository";
 import { productIdParamsSchema, productListQuerySchema, updateProductStatusSchema } from "./admin-products.schemas";
 import { assertProductReadyForPublication, ProductNotReadyError } from "../catalog/product-readiness.repository";
 
@@ -60,6 +67,12 @@ const adminProductsRoutes: FastifyPluginAsync = async (app) => {
     } catch (err) {
       if (err instanceof ProductHasOrdersError) {
         return reply.status(409).send({ error: { message: "Bu ürünün sipariş geçmişi var, kalıcı olarak silinemez. Bunun yerine pasife alabilirsiniz." } });
+      }
+      // bkz. listeleme denetimi PL-9
+      if (err instanceof ProductHasFeedLinkError) {
+        return reply.status(409).send({
+          error: { message: "Bu ürün satıcının aktif bir XML/feed kaynağından geliyor; önce kaynaktan kaldırılmalı. Bunun yerine pasife alabilirsiniz." },
+        });
       }
       throw err;
     }

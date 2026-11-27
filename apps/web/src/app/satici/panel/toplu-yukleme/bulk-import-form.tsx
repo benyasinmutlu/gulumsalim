@@ -14,7 +14,11 @@ const FIELDS: [string, string, boolean][] = [
   ["categorySlug", "Kategori", true],
   ["description", "Açıklama", false],
   ["brand", "Marka", false],
-  ["compareAtPrice", "İndirimli Fiyat", false],
+  // bkz. listeleme denetimi PL-12: compareAtPrice indirimden önceki (üstü
+  // çizili) fiyattır; tablodaki "İndirimli Fiyat" sütunu ise satış fiyatıdır
+  // ve salePrice alanına eşlenir (API Fiyat'ı üstü çizili fiyat yapar).
+  ["compareAtPrice", "Eski Fiyat (üstü çizili)", false],
+  ["salePrice", "İndirimli Satış Fiyatı (kampanya)", false],
   ["stock", "Stok Adedi (beden varsa her beden için)", false],
   ["sizes", "Bedenler (S,M,L)", false],
 ];
@@ -80,7 +84,16 @@ function ResultsTable({ results, preview }: { results: BulkImportRowResult[]; pr
                   <td>
                     <span className={`st ${m.cls}`}>{m.label}</span>
                   </td>
-                  <td style={{ fontSize: "0.8rem", color: "var(--tx3)" }}>{r.reason ?? "—"}</td>
+                  <td style={{ fontSize: "0.8rem", color: "var(--tx3)" }}>
+                    {r.reason ?? (r.warnings?.length ? null : "—")}
+                    {/* bkz. listeleme denetimi PL-12: satırı atlatmayan fiyat
+                        düzeltmeleri önizlemede de görünür. */}
+                    {r.warnings?.map((w) => (
+                      <div key={w} style={{ color: "var(--wa, #b26a00)" }}>
+                        <i className="fas fa-triangle-exclamation" /> {w}
+                      </div>
+                    ))}
+                  </td>
                 </tr>
               );
             })}
@@ -242,6 +255,12 @@ export default function BulkImportForm() {
             Dosyanı seç → sütunlar otomatik eşlenir (gerekiyorsa elle değiştir) → <strong>Önizle</strong> → <strong>Onayla ve Yükle</strong>.
             Sütun adların ne olursa olsun eşleyebilirsin. <strong>Stok</strong> girersen ürün hemen satılabilir. <strong>Bedenler</strong>{" "}
             (ör. <code>S,M,L</code>) girilmişse stok değeri <strong>her beden için ayrı ayrı</strong> uygulanır; örneğin stok 3 ve üç beden toplam 9 adettir.
+          </p>
+          {/* bkz. listeleme denetimi PL-12: eski fiyat / indirimli fiyat ayrımı. */}
+          <p style={{ fontSize: "0.85rem", color: "var(--tx3)", marginBottom: 12 }}>
+            <strong>Eski Fiyat (üstü çizili)</strong>: indirimden önceki fiyat; satış fiyatından yüksek ve en fazla 5 katı olmalı.
+            Tablonuzda bir <strong>İndirimli Fiyat</strong> sütunu varsa onu <strong>İndirimli Satış Fiyatı</strong> alanına eşleyin: ürün o fiyattan satılır,
+            Fiyat sütunu üstü çizili eski fiyat olarak gösterilir.
           </p>
 
           <div className="tab-nav" style={{ marginBottom: 16 }}>

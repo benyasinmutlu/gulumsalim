@@ -72,6 +72,8 @@ export async function updateProductStatus(id: number, status: "draft" | "pending
 }
 
 export class ProductHasOrdersError extends Error {}
+// bkz. listeleme denetimi PL-9: aktif feed bağlantısı olan ürün silinemez.
+export class ProductHasFeedLinkError extends Error {}
 
 // Bir ürün en az bir kez sipariş edildiyse kalıcı silinemez - order_items
 // referans bütünlüğünü (ve muhasebe/sipariş geçmişini) bozardı. Bu durumda
@@ -82,6 +84,7 @@ export class ProductHasOrdersError extends Error {}
 export async function deleteProduct(id: number) {
   const result = await deleteProductSafely(id);
   if (result.status === "blocked_by_orders") throw new ProductHasOrdersError();
+  if (result.status === "blocked_by_feed") throw new ProductHasFeedLinkError();
   return result;
 }
 

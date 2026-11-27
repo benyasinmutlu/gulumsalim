@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { headers } from "next/headers";
+import { permanentRedirect } from "next/navigation";
 import { apiFetch, apiFetchJson } from "@/lib/api";
 import { SITE_ORIGIN } from "@/lib/env";
 import type { Category, CustomerProfile, ProductDetail, ProductListItem, ProductQuestion, ProductReviewsResponse, PublicVendorProfile } from "@/lib/types";
@@ -96,15 +97,21 @@ async function getDiscoverFeed(): Promise<DiscoverFeed> {
   }
 }
 
+// bkz. denetim raporu: "Canonical URL" hiç yoktu - bu ürüne HEM /urun/{slug}
+// HEM /{kategori}/{slug} üzerinden erişilebiliyor (bkz. app/(site)/urun/
+// [slug]/page.tsx ve app/(site)/[slug]/[product]/page.tsx yorumları), arama
+// motoruna hangisinin "asıl" olduğu söylenmezse içerik ikiye bölünmüş sayılır.
+// bkz. listeleme denetimi PL-4: aynı kural kategori segmenti tutmayan
+// adreslerin 301 hedefidir - tek yerde tanımlı.
+export function productCanonicalPath(product: Pick<ProductDetail, "slug" | "categoryId">, categories: Category[]): string {
+  const category = categories.find((c) => c.id === product.categoryId);
+  return category ? `/${category.slug}/${product.slug}` : `/urun/${product.slug}`;
+}
+
 export async function getProductMeta(slug: string) {
   const [product, categories] = await Promise.all([getProduct(slug), getCategories()]);
   if (!product) return null;
-  // bkz. denetim raporu: "Canonical URL" hiç yoktu - bu ürüne HEM /urun/{slug}
-  // HEM /{kategori}/{slug} üzerinden erişilebiliyor (bkz. app/(site)/urun/
-  // [slug]/page.tsx ve app/(site)/[slug]/[product]/page.tsx yorumları), arama
-  // motoruna hangisinin "asıl" olduğu söylenmezse içerik ikiye bölünmüş sayılır.
-  const category = categories.find((c) => c.id === product.categoryId);
-  const canonicalPath = category ? `/${category.slug}/${product.slug}` : `/urun/${product.slug}`;
+  const canonicalPath = productCanonicalPath(product, categories);
   const canonical = `${SITE_ORIGIN}${canonicalPath}`;
   return {
     title: `${product.name} | Gülüm Şalım`,
@@ -129,7 +136,8 @@ export async function getProductMeta(slug: string) {
 // (kategorisiz ürünler ya da doğrudan erişim) hem de /{kategori}/{ürün}
 // (kategorili ürünlerin asıl SEO URL'i) aynı gövdeyi kullanır.
 // `expectedCategorySlug` verilirse (iki segmentli rotadan çağrıldığında)
-// ürünün gerçek kategorisiyle eşleşmiyorsa null döner (404 için).
+// ürünün gerçek kategorisiyle eşleşmiyorsa ürünün GÜNCEL kanonik adresine
+// kalıcı (308) yönlendirir. null yalnız ürün yok/gizliyse döner (404 için).
 export default async function ProductDetailView({
   slug,
   expectedCategorySlug,
@@ -138,15 +146,27 @@ export default async function ProductDetailView({
   expectedCategorySlug?: string;
 }): Promise<React.ReactElement | null> {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
-  const product = await getProduct(slug);
+  // Kategoriler ürünle paralel çekilir (önceden sonraki Promise.all içindeydi)
+  // - yönlendirme kararı için ek bir API turu gerekmez.
+  const [product, categories] = await Promise.all([getProduct(slug), getCategories()]);
   if (!product) return null;
 
-  const [{ reviews, summary }, questions, customer, categories, relatedProducts, vendorSummary, sameVendorProducts, discoverFeed] =
+  const category = categories.find((c) => c.id === product.categoryId);
+  // bkz. listeleme denetimi PL-4: 0076 kategori birleştirmesi (elbiseler ->
+  // elbise vb.), satıcının kategori değişikliği ya da admin slug değişikliği
+  // sonrası eski /{kategori}/{ürün} adresleri 404 veriyordu (Google'daki ve
+  // paylaşılan bağlantılar dahil). Ürün görünürse güncel kanonik adrese 301/308.
+  // Kategori listesi alınamadıysa (geçici API hatası) kalıcı yönlendirme
+  // yapılmaz; sayfa normal açılır (canonical etiketi yine doğru adresi söyler).
+  if (expectedCategorySlug && categories.length > 0 && category?.slug !== expectedCategorySlug) {
+    permanentRedirect(productCanonicalPath(product, categories));
+  }
+
+  const [{ reviews, summary }, questions, customer, relatedProducts, vendorSummary, sameVendorProducts, discoverFeed] =
     await Promise.all([
       getReviews(slug),
       getQuestions(slug),
       getCurrentCustomer(),
-      getCategories(),
       getRelatedProducts(slug),
       getVendorSummary(product.vendorSlug),
       getSameVendorProducts(slug),
@@ -155,8 +175,6 @@ export default async function ProductDetailView({
   const personalizedProducts =
     discoverFeed.strategy === "personalized" ? discoverFeed.items.filter((p) => p.id !== product.id).slice(0, 8) : [];
 
-  const category = categories.find((c) => c.id === product.categoryId);
-  if (expectedCategorySlug && category?.slug !== expectedCategorySlug) return null;
 
   // Google'ın arama sonuçlarında zengin snippet (yıldız puanı/fiyat/stok
   // rozeti) gösterebilmesi için schema.org Product yapılandırılmış verisi -
@@ -211,7 +229,10 @@ export default async function ProductDetailView({
   };
   const serializedBreadcrumbJsonLd = JSON.stringify(breadcrumbJsonLd).replace(/</g, "\\u003c");
 
-  const discountPercent = product.compareAtPrice
+  // bkz. listeleme denetimi PL-5: eski fiyat yalnız güncel fiyattan gerçekten
+  // yüksekse gösterilir (bkz. product-card.tsx aynı kural).
+  const hasOldPrice = product.compareAtPrice !== null && Number(product.compareAtPrice) > Number(product.basePrice);
+  const discountPercent = hasOldPrice
     ? Math.round((1 - Number(product.basePrice) / Number(product.compareAtPrice)) * 100)
     : null;
 
@@ -322,7 +343,7 @@ export default async function ProductDetailView({
                 <span className="price-current">
                   {Number(product.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
                 </span>
-                {product.compareAtPrice && (
+                {hasOldPrice && (
                   <span className="price-old">
                     {Number(product.compareAtPrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
                   </span>

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isShoutingTitle } from "../product-intelligence/normalize/text";
+import { queryBooleanSchema } from "../catalog/catalog.schemas";
 
 const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -78,7 +79,10 @@ export const createProductSchema = z
   .object({
     categoryId: z.number().int().positive(),
     name: productNameSchema,
-    slug: z.string().min(2).regex(slugPattern, "Ürün adresi sadece küçük harf, rakam ve tire içerebilir"),
+    // bkz. listeleme denetimi PL-10: istemcinin adresi yalnız ÖNERİ - sunucu
+    // slugify eder, boşsa üründen türetir, doluysa son ek ekler (bkz.
+    // vendor-products.rules.ts productSlugBase/pickAvailableProductSlug).
+    slug: z.string().trim().max(200).optional(),
     description: z.string().optional(),
     attributes: attributesSchema,
     brand: z.string().min(1).optional(),
@@ -119,7 +123,10 @@ export const updateProductSchema = z
     brand: z.string().min(1).optional(),
     condition: productConditionSchema.optional(),
     basePrice: z.coerce.number().positive().optional(),
-    compareAtPrice: z.coerce.number().positive().optional(),
+    // bkz. listeleme denetimi PL-5: null = eski (üstü çizili) fiyatı kaldır.
+    // Önceden alan boşaltılınca hiçbir şey gönderilmiyordu ve indirim
+    // sonsuza dek kalıyordu; satıcı sahte bir eski fiyat yazmaya itiliyordu.
+    compareAtPrice: z.coerce.number().positive().nullable().optional(),
     status: z.enum(["draft", "pending", "active", "inactive"]).optional(),
     freeShipping: z.coerce.boolean().optional(),
     isSecondHand: z.coerce.boolean().optional(),
@@ -138,7 +145,8 @@ export const productIdParamsSchema = z.object({
 // ucuna (POST /vendor/products/:id/images) bir sorgu parametresiyle
 // işaretlenir - ayrı bir endpoint gerekmedi (bkz. vendor-products.routes.ts).
 export const productImageUploadQuerySchema = z.object({
-  isDefectPhoto: z.coerce.boolean().optional(),
+  // bkz. listeleme denetimi PL-19: "?isDefectPhoto=false" önceden true sayılıyordu.
+  isDefectPhoto: queryBooleanSchema,
 });
 
 export const productImageParamsSchema = z.object({

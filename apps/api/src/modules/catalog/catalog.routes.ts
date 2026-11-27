@@ -6,6 +6,7 @@ import { getCartCounts } from "../../lib/cart-product-index";
 import { findProductVendorAndCategory, findRedirectForOldProductSlug, getSearchHighlights, incrementProductViewCount, listActiveProducts, listFavoritesByCustomer, toggleFavorite } from "./catalog.repository";
 import { getTopSearchQueries, recordContentEvent, recordSearchQuery } from "../analytics/content-analytics.repository";
 import { getSearchMatches, getSearchSuggestions } from "./search-suggest.service";
+import { isAllowedSearchQuery, normalizeSearchQuery, shouldRecordSearchQuery } from "./search-query-rules";
 import { listProductsQuerySchema, productSlugParamsSchema, toggleFavoriteSchema } from "./catalog.schemas";
 import { getCategories, getProductBySlug, getProductFacets, getProducts } from "./catalog.service";
 import { findCustomerById } from "../auth/auth.repository";
@@ -41,8 +42,11 @@ const catalogRoutes: FastifyPluginAsync = async (app) => {
   app.get("/search-trending", async (_request, reply) => {
     const to = new Date();
     const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1000);
-    const rows = await getTopSearchQueries(from, to, 8);
-    return reply.send(rows.map((r) => r.query));
+    // bkz. listeleme denetimi PL-17: kayıt kuralı öncesinden kalan (ya da
+    // kuralı aşan) URL/alan adı içeren satırlar vitrine çıkmasın - fazladan
+    // çekip süzülür.
+    const rows = await getTopSearchQueries(from, to, 24);
+    return reply.send(rows.map((r) => r.query).filter(isAllowedSearchQuery).slice(0, 8));
   });
 
   // bkz. kullanıcı isteği: "filtrelerde renk ve marka gibi şeyleri
@@ -55,9 +59,6 @@ const catalogRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/products", async (request, reply) => {
     const query = listProductsQuerySchema.parse(request.query);
-    if (query.search) {
-      recordSearchQuery(query.search).catch(() => {});
-    }
     // "Bedenime uygun" açık + giriş yapılmışsa profildeki bedenleri al (tek
     // kaynak profil; giriş yoksa/beden yoksa sessizce normal gözatmaya döner).
     let sizePrefs: SizePrefs | null = null;
@@ -66,6 +67,11 @@ const catalogRoutes: FastifyPluginAsync = async (app) => {
       sizePrefs = customer?.sizePrefs ?? null;
     }
     const result = await getProducts(query, sizePrefs);
+    // bkz. listeleme denetimi PL-17: arama yalnız sonuç döndürdüyse, ilk
+    // sayfadaysa ve URL/alan adı içermiyorsa "popüler aramalar"a sayılır.
+    if (shouldRecordSearchQuery({ query: query.search, cursor: query.cursor, resultCount: result.items.length })) {
+      recordSearchQuery(normalizeSearchQuery(query.search!)).catch(() => {});
+    }
     // Sepet sayısı (bkz. lib/cart-product-index.ts) Redis'teki ürün->oturum
     // ters indeksinden geliyor, SQL/Meilisearch sonuçlarının hiçbirinde yok
     // - route seviyesinde (app.redis burada erişilebilir) sonradan eklenir.

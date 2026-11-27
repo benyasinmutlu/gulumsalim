@@ -14,6 +14,9 @@ import {
 import { slugify } from "../../lib/slugify";
 import type { FeedFormat, FeedProvider, NormalizedFeedItem } from "./merchant-feed.types";
 import { applyFeedStockDelta } from "./merchant-feed.stock";
+import { addFeedWarning, type FeedWarnings } from "./merchant-feed.parser";
+import { feedPriceChangePercent, isSuspiciousFeedPriceChange } from "./merchant-feed.pricing";
+import { syncProductsToIndexInBackground } from "../catalog/search-index.service";
 
 export type FeedSourceCreate = {
   vendorId: number;
@@ -37,7 +40,10 @@ export async function createFeedSource(input: FeedSourceCreate) {
 }
 
 export async function updateFeedSource(vendorId: number, sourceId: number, input: Omit<FeedSourceCreate, "vendorId">) {
-  return db.transaction(async (tx) => {
+  // bkz. listeleme denetimi PL-7: stoğu sıfırlanan ürünlerin arama dokümanı
+  // commit sonrası tazelenir (aşağıdaki tüm feed yazma yollarında aynı desen).
+  const touchedProductIds = new Set<number>();
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx.update(vendorFeedSources).set({
       ...input,
       status: "paused",
@@ -62,6 +68,7 @@ export async function updateFeedSource(vendorId: number, sourceId: number, input
     for (const item of linkedItems) {
       if (item.variantId) await tx.update(productVariants).set({ stock: 0 }).where(eq(productVariants.id, item.variantId));
       else await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, item.productId));
+      touchedProductIds.add(item.productId);
     }
     if (linkedItems.length > 0) {
       await tx.update(vendorFeedItems).set({ active: false, updatedAt: new Date() })
@@ -69,6 +76,8 @@ export async function updateFeedSource(vendorId: number, sourceId: number, input
     }
     return row;
   });
+  syncProductsToIndexInBackground(touchedProductIds, `feed ${sourceId} yenileme`);
+  return result;
 }
 
 export async function listVendorFeedSources(vendorId: number) {
@@ -123,7 +132,8 @@ export async function getFeedSource(sourceId: number) {
 }
 
 export async function setFeedSourceStatus(vendorId: number, sourceId: number, status: "active" | "paused") {
-  return db.transaction(async (tx) => {
+  const touchedProductIds = new Set<number>();
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx.update(vendorFeedSources).set({
       status,
       lastError: status === "active" ? null : undefined,
@@ -147,6 +157,7 @@ export async function setFeedSourceStatus(vendorId: number, sourceId: number, st
     for (const item of linkedItems) {
       if (item.variantId) await tx.update(productVariants).set({ stock: 0 }).where(eq(productVariants.id, item.variantId));
       else await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, item.productId));
+      touchedProductIds.add(item.productId);
     }
     if (linkedItems.length > 0) {
       await tx.update(vendorFeedItems).set({ active: false, updatedAt: new Date() })
@@ -154,6 +165,8 @@ export async function setFeedSourceStatus(vendorId: number, sourceId: number, st
     }
     return row;
   });
+  syncProductsToIndexInBackground(touchedProductIds, `feed ${sourceId} duraklatma`);
+  return result;
 }
 
 export async function listFeedRuns(vendorId: number, sourceId: number, limit = 20) {
@@ -230,7 +243,11 @@ export async function claimDueFeedSources(limit = 2, leaseMs = 600_000) {
       WITH candidates AS (
         SELECT source.id
         FROM ${vendorFeedSources} AS source
+        /* bkz. satıcı arka uç denetimi VB-16: askıya alınmış/kapanmış
+           mağazanın feed'i zamanlayıcı tarafından çekilmeye devam etmesin. */
+        INNER JOIN ${vendors} AS vendor ON vendor.id = source.vendor_id
         WHERE source.status = 'active'
+          AND vendor.status = 'active'
           AND source.next_sync_at <= now()
           AND (source.lease_expires_at IS NULL OR source.lease_expires_at <= now())
         ORDER BY source.next_sync_at, source.id
@@ -328,7 +345,12 @@ function exposedStock(item: NormalizedFeedItem, buffer: number): number {
 }
 
 export async function applyFeedItems(source: typeof vendorFeedSources.$inferSelect, items: NormalizedFeedItem[]) {
-  return db.transaction(async (tx) => {
+  // bkz. listeleme denetimi PL-7: feed fiyat/ad/stok güncellemeleri arama
+  // dokümanını tazelemiyordu (sıralı/filtreli listede eski fiyat görünürken
+  // ödeme yeni fiyattan alınıyordu). Değişmeyen satırlar hariç dokunulan
+  // ürünler commit sonrası partiler halinde senkronlanır.
+  const touchedProductIds = new Set<number>();
+  const result = await db.transaction(async (tx) => {
     if (!source.leaseToken) throw new Error("Feed ürünleri geçerli lease olmadan uygulanamaz");
     // Lease yalnız claim anında değil, katalog transaction'ı içinde de doğrulanır.
     // Kaynak satır kilidi transaction bitene kadar başka worker'ın lease almasını,
@@ -345,16 +367,21 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
     const variantIds = [...new Set(feedRows.flatMap((row) => row.variantId ? [row.variantId] : []))].sort((a, b) => a - b);
     const productIds = [...new Set(feedRows.map((row) => row.productId))].sort((a, b) => a - b);
     const variantRows = variantIds.length > 0
-      ? await tx.select({ id: productVariants.id, stock: productVariants.stock }).from(productVariants)
+      ? await tx.select({ id: productVariants.id, stock: productVariants.stock, priceOverride: productVariants.priceOverride }).from(productVariants)
           .where(inArray(productVariants.id, variantIds)).orderBy(asc(productVariants.id)).for("update")
       : [];
     const productRows = productIds.length > 0
-      ? await tx.select({ id: products.id, stock: products.stock }).from(products)
+      ? await tx.select({ id: products.id, stock: products.stock, basePrice: products.basePrice, status: products.status }).from(products)
           .where(and(inArray(products.id, productIds), eq(products.vendorId, source.vendorId)))
           .orderBy(asc(products.id)).for("update")
       : [];
     const variantStocks = new Map(variantRows.map((row) => [row.id, row.stock]));
     const productStocks = new Map(productRows.map((row) => [row.id, row.stock]));
+    // bkz. listeleme denetimi PL-14: fiyat sıçrama koruması için mevcut fiyatlar.
+    const variantPrices = new Map(variantRows.map((row) => [row.id, row.priceOverride]));
+    const productPricing = new Map(productRows.map((row) => [row.id, { basePrice: row.basePrice, status: row.status }]));
+    const priceHolds: FeedWarnings = { messages: [], total: 0 };
+    let newPriceHolds = 0;
     const existing = feedRows.map((row) => {
       const currentStock = row.variantId ? variantStocks.get(row.variantId) : productStocks.get(row.productId);
       if (currentStock === undefined) throw new Error("Feed ürün bağlantısı bulunamadı veya satıcı sahipliği değişti");
@@ -377,20 +404,46 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
         // Feed sonraki turda hala 10 diyorsa 10'a resetlemek yerine delta=0
         // uygulanir ve 9 korunur. Kaynak 8'e dustuyse delta=-2 -> yerel 7.
         const targetStock = applyFeedStockDelta(current.currentStock, current.sourceStock, stock, current.active);
+        // bkz. listeleme denetimi PL-14: AKTİF üründe %50'den büyük fiyat
+        // değişimi uygulanmaz (eski fiyat + eski "üstü çizili" fiyat korunur).
+        // Varyant satırında kıyas o varyantın kendi fiyatıyla yapılır; aynı
+        // gruptaki farklı beden fiyatları birbirini tetiklemesin.
+        const pricing = productPricing.get(current.productId);
+        const currentPrice = Number(
+          (current.variantId ? variantPrices.get(current.variantId) : null) ?? pricing?.basePrice ?? item.price,
+        );
+        const holdPrice = pricing?.status === "active" && isSuspiciousFeedPriceChange(currentPrice, Number(item.price));
+        if (holdPrice) {
+          addFeedWarning(
+            priceHolds,
+            `${item.externalKey}: fiyat ${currentPrice.toFixed(2)} → ${item.price} (%${feedPriceChangePercent(currentPrice, Number(item.price))}) aktif üründe uygulanmadı`,
+          );
+          // dataHash değiştiyse bu sıçrama ilk kez görülüyor - satıcıya yalnız
+          // o zaman bildirim gider (her saatlik turda tekrar edilmez).
+          if (current.dataHash !== item.dataHash) newPriceHolds++;
+        }
         await tx.update(products).set({
           name: item.name,
           description: item.description,
           brand: item.brand,
-          basePrice: item.price,
-          compareAtPrice: item.compareAtPrice,
+          ...(holdPrice
+            ? {}
+            : {
+                basePrice: item.price,
+                // bkz. listeleme denetimi PL-5: feed eski fiyatı (sale_price) artık
+                // vermiyorsa indirim kalkar - undefined yazılmadığı için bayat eski
+                // fiyat güncel fiyatın altında kalıyordu.
+                compareAtPrice: item.compareAtPrice ?? null,
+              }),
           ...(current.variantId ? {} : { stock: targetStock }),
           updatedAt: new Date(),
         }).where(and(eq(products.id, current.productId), eq(products.vendorId, source.vendorId)));
+        if (!holdPrice && pricing) pricing.basePrice = item.price;
         if (current.variantId) {
           await tx.update(productVariants).set({
             size: item.size,
             color: item.color,
-            priceOverride: item.price,
+            ...(holdPrice ? {} : { priceOverride: item.price }),
             stock: targetStock,
           }).where(eq(productVariants.id, current.variantId));
         }
@@ -413,7 +466,10 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
           updatedAt: new Date(),
         }).where(eq(vendorFeedItems.id, current.id));
         if (current.dataHash === item.dataHash && current.active) unchangedCount++;
-        else updatedCount++;
+        else {
+          updatedCount++;
+          touchedProductIds.add(current.productId);
+        }
         continue;
       }
 
@@ -431,6 +487,10 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
           basePrice: item.price,
           compareAtPrice: item.compareAtPrice,
           stock: item.groupKey || item.sku || item.size || item.color ? 0 : stock,
+          // bkz. listeleme denetimi PL-15: feed yalnız kurumsal satıcılara açık
+          // (yeni ürün); düzenleme formu durum seçilmeden kaydetmediği için
+          // toplu yükleme ile aynı varsayılan verilir.
+          condition: "new_with_tags",
           status: "draft",
           fingerprint: createHash("sha256").update(`feed:${source.id}:${item.groupKey ?? item.externalKey}`).digest("hex"),
         }).returning({ id: products.id });
@@ -464,6 +524,9 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
         sourceStock: stock,
       });
       createdCount++;
+      // Yeni ürün taslaktır (görünmez doküman); mevcut gruba eklenen beden ise
+      // canlı ürünün beden/stok filtrelerini değiştirir.
+      touchedProductIds.add(productId);
     }
 
     for (const row of existing) {
@@ -479,15 +542,19 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
         if (row.variantId) await tx.update(productVariants).set({ stock: 0 }).where(eq(productVariants.id, row.variantId));
         else await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, row.productId));
         deactivatedCount++;
+        touchedProductIds.add(row.productId);
       }
     }
 
-    return { createdCount, updatedCount, unchangedCount, deactivatedCount };
+    return { createdCount, updatedCount, unchangedCount, deactivatedCount, priceHolds, newPriceHolds };
   });
+  syncProductsToIndexInBackground(touchedProductIds, `feed ${source.id} senkron`);
+  return result;
 }
 
 export async function zeroAllSourceStocks(sourceId: number, leaseToken: string): Promise<number> {
-  return db.transaction(async (tx) => {
+  const touchedProductIds = new Set<number>();
+  const zeroed = await db.transaction(async (tx) => {
     const [leasedSource] = await tx.select({ id: vendorFeedSources.id }).from(vendorFeedSources)
       .where(and(eq(vendorFeedSources.id, sourceId), eq(vendorFeedSources.leaseToken, leaseToken)))
       .for("update").limit(1);
@@ -497,6 +564,7 @@ export async function zeroAllSourceStocks(sourceId: number, leaseToken: string):
     for (const row of rows) {
       if (row.variantId) await tx.update(productVariants).set({ stock: 0 }).where(eq(productVariants.id, row.variantId));
       else await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, row.productId));
+      touchedProductIds.add(row.productId);
     }
     if (rows.length > 0) {
       await tx.update(vendorFeedItems).set({ active: false, updatedAt: new Date() })
@@ -504,4 +572,7 @@ export async function zeroAllSourceStocks(sourceId: number, leaseToken: string):
     }
     return rows.length;
   });
+  // bkz. listeleme denetimi PL-7
+  syncProductsToIndexInBackground(touchedProductIds, `feed ${sourceId} stok sıfırlama`);
+  return zeroed;
 }

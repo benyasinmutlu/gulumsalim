@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, lte, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, lte, lt, or, sql, type SQL } from "drizzle-orm";
 import { outer } from "../../lib/sql-helpers";
 import { db } from "../../db/client";
 import { categories, orderItems, orders, productFavorites, productImages, productReviews, productSlugHistory, products, productVariants, vendors } from "../../db/schema/index";
@@ -197,14 +197,17 @@ export async function listActiveProducts(params: ListProductsParams) {
   // filtreleri istendiğinde catalog.service.ts isteği Meilisearch'e yönlendirir
   // (bkz. needsSearchIndex/catalog.search.ts), bu fonksiyona hiç uğramaz.
   if (params.search) conditions.push(ilike(products.name, `%${params.search}%`));
-  if (params.saleOnly) conditions.push(isNotNull(products.compareAtPrice));
+  // bkz. listeleme denetimi PL-5: eski fiyat güncel fiyatın altına düştüyse
+  // (ör. feed kampanyası bitti) ürün "İndirimli Ürünler"de kalmasın - Meili
+  // dokümanındaki onSale (search-index.service.ts) ile aynı kural.
+  if (params.saleOnly) conditions.push(sql`${products.compareAtPrice} > ${products.basePrice}`);
   // bkz. kullanıcı isteği (2026-08-02): "İndirim Oranlarına Göre Keşfet" -
   // gerçek indirim yüzdesi doğrudan basePrice/compareAtPrice'tan hesaplanır
   // (sahte/şişirilmiş bir "indirim yüzdesi" alanı DB'de tutulmuyor - tek
   // doğruluk kaynağı gerçek fiyat farkı).
   if (params.minDiscountPercent !== undefined) {
     conditions.push(
-      sql`${products.compareAtPrice} IS NOT NULL AND (${products.compareAtPrice} - ${products.basePrice}) / ${products.compareAtPrice} >= ${params.minDiscountPercent / 100}`,
+      sql`${products.compareAtPrice} > ${products.basePrice} AND (${products.compareAtPrice} - ${products.basePrice}) / ${products.compareAtPrice} >= ${params.minDiscountPercent / 100}`,
     );
   }
   if (params.secondHand) conditions.push(eq(products.isSecondHand, true));
@@ -381,7 +384,10 @@ export async function findProductBySlug(slug: string) {
     .select({ url: productImages.url, isPrimary: productImages.isPrimary, sortOrder: productImages.sortOrder, isDefectPhoto: productImages.isDefectPhoto })
     .from(productImages)
     .where(eq(productImages.productId, product.id))
-    .orderBy(productImages.sortOrder);
+    // bkz. listeleme denetimi PL-22: "Vitrin Görseli Yap" yalnız kartları
+    // etkiliyordu; detay galerisi, og:image ve JSON-LD images[0] kullanır.
+    // Vitrin görseli başa, kusur fotoğrafları sona alınır.
+    .orderBy(asc(productImages.isDefectPhoto), desc(productImages.isPrimary), asc(productImages.sortOrder));
 
   const variants = await db
     .select({
@@ -404,7 +410,13 @@ export async function findProductBySlug(slug: string) {
 // slug'ına yönlendirilebilsin.
 export async function findRedirectForOldProductSlug(oldSlug: string): Promise<{ slug: string; categorySlug: string | null } | null> {
   const [row] = await db
-    .select({ slug: products.slug, categorySlug: categories.slug, status: products.status, vendorStatus: vendors.status })
+    .select({
+      slug: products.slug,
+      categorySlug: categories.slug,
+      categoryActive: categories.isActive,
+      status: products.status,
+      vendorStatus: vendors.status,
+    })
     .from(productSlugHistory)
     .innerJoin(products, eq(productSlugHistory.productId, products.id))
     .innerJoin(categories, eq(products.categoryId, categories.id))
@@ -413,7 +425,10 @@ export async function findRedirectForOldProductSlug(oldSlug: string): Promise<{ 
     .orderBy(desc(productSlugHistory.createdAt))
     .limit(1);
   if (!row || row.status !== "active" || row.vendorStatus !== "active") return null;
-  return { slug: row.slug, categorySlug: row.categorySlug };
+  // bkz. listeleme denetimi PL-4: web'in kanonik adres kuralıyla aynı - pasif
+  // kategorideki ürünün kanonik adresi /urun/{slug}; aksi halde yönlendirme
+  // önce 404 veren (artık 308 veren) eski kategori adresine gidiyordu.
+  return { slug: row.slug, categorySlug: row.categoryActive ? row.categorySlug : null };
 }
 
 // gulumsalim.com'daki products.views sayacının karşılığı - admin
@@ -427,10 +442,13 @@ export async function incrementProductViewCount(productId: number) {
 // kalsın) - arama kutusundaki yazılıp-silinen efekt (bkz.
 // components/search-box.tsx) için sitedeki gerçek, popüler ürün adları.
 export async function getSearchHighlights() {
+  // bkz. listeleme denetimi PL-21: askıya alınmış/kapanmış mağazaların ürün
+  // adları da arama kutusu efektinde görünüyordu - satıcı durumu da aranır.
   const productRows = await db
     .select({ name: products.name })
     .from(products)
-    .where(eq(products.status, "active"))
+    .innerJoin(vendors, eq(products.vendorId, vendors.id))
+    .where(and(eq(products.status, "active"), eq(vendors.status, "active")))
     .orderBy(desc(products.viewCount))
     .limit(8);
   return { products: productRows.map((r) => r.name) };

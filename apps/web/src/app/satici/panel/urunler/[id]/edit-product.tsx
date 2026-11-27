@@ -54,6 +54,10 @@ export default function EditProduct({
   const [newAttributeKey, setNewAttributeKey] = useState("");
   const [newAttributeValue, setNewAttributeValue] = useState("");
   const [status, setStatus] = useState<VendorProduct["status"]>("draft");
+  // bkz. listeleme denetimi PL-6: sunucudaki son durum - Kaydet yalnız satıcı
+  // durumu GERÇEKTEN değiştirdiyse status gönderir (reddedilmiş üründe
+  // "rejected" şemada olmadığı için her kayıt "Geçersiz istek" veriyordu).
+  const [savedStatus, setSavedStatus] = useState<VendorProduct["status"]>("draft");
   const [freeShipping, setFreeShipping] = useState(false);
   const [isSecondHand, setIsSecondHand] = useState(false);
   // bkz. denetim raporu madde 1/2: önceden bu alan sadece ürün oluşturma
@@ -90,6 +94,8 @@ export default function EditProduct({
   const [variantPriceOverride, setVariantPriceOverride] = useState("");
   const [variantSaving, setVariantSaving] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
+  // Görsel/video kartındaki işlemlerin hata mesajı (bkz. PL-9).
+  const [mediaMessage, setMediaMessage] = useState<string | null>(null);
 
   async function load() {
     const [productList, imageList, variantList, categoryList] = await Promise.all([
@@ -109,6 +115,7 @@ export default function EditProduct({
       setDescription(found.description ?? "");
       setAttributes(found.attributes ?? {});
       setStatus(found.status);
+      setSavedStatus(found.status);
       setFreeShipping(found.freeShipping);
       setIsSecondHand(found.isSecondHand ?? false);
       setCondition(found.condition ?? "");
@@ -148,11 +155,13 @@ export default function EditProduct({
     setSaving(true);
     setMessage(null);
     try {
-      await mutateJson(`/vendor/products/${productId}`, "PATCH", {
+      const saved = await mutateJson<VendorProduct>(`/vendor/products/${productId}`, "PATCH", {
         name,
         categoryId: categoryId || undefined,
         basePrice: Number(basePrice),
-        compareAtPrice: compareAtPrice ? Number(compareAtPrice) : undefined,
+        // bkz. listeleme denetimi PL-5: boş alan = indirimi kaldır (null).
+        // Önceden undefined gönderildiği için eski fiyat hiç silinemiyordu.
+        compareAtPrice: compareAtPrice.trim() ? Number(compareAtPrice) : null,
         brand: brand || undefined,
         description: description || undefined,
         attributes,
@@ -161,7 +170,8 @@ export default function EditProduct({
         defectDescription: hasDefect ? defectDescription : undefined,
         // bkz. olay: 2026-08-02 - bireysel satıcı durumu bu formdan
         // değiştiremez (bkz. handleSubmitForApproval), göndermeden atlanır.
-        ...(isIndividual ? {} : { status }),
+        // bkz. listeleme denetimi PL-6: kurumsal satıcıda da yalnız değiştiyse.
+        ...(!isIndividual && status !== savedStatus ? { status } : {}),
         freeShipping,
         isSecondHand: isIndividual ? isSecondHand : false,
         ...(!isIndividual && variants.length === 0 ? { stock: Number(stock) } : {}),
@@ -170,6 +180,8 @@ export default function EditProduct({
         heightCm: heightCm !== "" ? Number(heightCm) : undefined,
         lengthCm: lengthCm !== "" ? Number(lengthCm) : undefined,
       });
+      setStatus(saved.status);
+      setSavedStatus(saved.status);
       setMessage("Kaydedildi.");
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Kaydedilemedi");
@@ -207,6 +219,7 @@ export default function EditProduct({
     try {
       const updated = await mutateJson<VendorProduct>(`/vendor/products/${productId}`, "PATCH", { status: "pending" });
       setStatus(updated.status);
+      setSavedStatus(updated.status);
       setMessage("Onaya gönderildi.");
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Gönderilemedi");
@@ -231,14 +244,27 @@ export default function EditProduct({
     }
   }
 
+  // bkz. listeleme denetimi PL-9: görsel/varyant/video işlemleri try/catch
+  // olmadan çağrılıyordu; 409/500 yanıtları sessizce kayboluyordu (ör. "son
+  // görsel silinemez", "sipariş edilmiş seçenek silinemez").
   async function handleDeleteImage(imageId: number) {
-    await mutateJson(`/vendor/products/${productId}/images/${imageId}`, "DELETE");
-    await load();
+    setMediaMessage(null);
+    try {
+      await mutateJson(`/vendor/products/${productId}/images/${imageId}`, "DELETE");
+      await load();
+    } catch (err) {
+      setMediaMessage(err instanceof ClientApiError ? err.message : "Görsel silinemedi");
+    }
   }
 
   async function handleSetPrimaryImage(imageId: number) {
-    await mutateJson(`/vendor/products/${productId}/images/${imageId}/primary`, "POST");
-    await load();
+    setMediaMessage(null);
+    try {
+      await mutateJson(`/vendor/products/${productId}/images/${imageId}/primary`, "POST");
+      await load();
+    } catch (err) {
+      setMediaMessage(err instanceof ClientApiError ? err.message : "Vitrin görseli değiştirilemedi");
+    }
   }
 
   async function handleVideoSelected() {
@@ -259,12 +285,33 @@ export default function EditProduct({
 
   async function handleDeleteVideo() {
     if (!confirm("Video silinsin mi?")) return;
-    await mutateJson(`/vendor/products/${productId}/video`, "DELETE");
-    setProduct((p) => (p ? { ...p, videoUrl: null } : p));
+    setMediaMessage(null);
+    try {
+      await mutateJson(`/vendor/products/${productId}/video`, "DELETE");
+      setProduct((p) => (p ? { ...p, videoUrl: null } : p));
+    } catch (err) {
+      setMediaMessage(err instanceof ClientApiError ? err.message : "Video silinemedi");
+    }
   }
 
   async function handleAddVariant(e: FormEvent) {
     e.preventDefault();
+    // bkz. listeleme denetimi PL-11: beden VEYA renk yeterli; ikisi de boşsa
+    // ya da aynı seçenek zaten varsa API'ye gitmeden uyar (API de reddeder).
+    const sizeKey = variantSize.trim().toLocaleLowerCase("tr-TR");
+    const colorKey = variantColor.trim().toLocaleLowerCase("tr-TR");
+    if (!sizeKey && !colorKey) {
+      setVariantError("Seçenek için beden veya renkten en az birini girin.");
+      return;
+    }
+    if (
+      variants.some(
+        (v) => (v.size ?? "").trim().toLocaleLowerCase("tr-TR") === sizeKey && (v.color ?? "").trim().toLocaleLowerCase("tr-TR") === colorKey,
+      )
+    ) {
+      setVariantError("Bu beden/renk seçeneği zaten var; stoğunu tablodan güncelleyin.");
+      return;
+    }
     setVariantSaving(true);
     setVariantError(null);
     try {
@@ -287,16 +334,30 @@ export default function EditProduct({
   }
 
   async function handleDeleteVariant(variantId: number) {
-    await mutateJson(`/vendor/products/${productId}/variants/${variantId}`, "DELETE");
-    await load();
+    setVariantError(null);
+    try {
+      await mutateJson(`/vendor/products/${productId}/variants/${variantId}`, "DELETE");
+      await load();
+    } catch (err) {
+      setVariantError(err instanceof ClientApiError ? err.message : "Seçenek silinemedi");
+    }
   }
 
   async function handleVariantStockChange(variantId: number, stock: number) {
-    await mutateJson(`/vendor/products/${productId}/variants/${variantId}`, "PATCH", { stock });
-    await load();
+    setVariantError(null);
+    try {
+      await mutateJson(`/vendor/products/${productId}/variants/${variantId}`, "PATCH", { stock });
+      await load();
+    } catch (err) {
+      setVariantError(err instanceof ClientApiError ? err.message : "Stok güncellenemedi");
+    }
   }
 
   if (product === null) return <div className="card"><div className="card-body">Yükleniyor...</div></div>;
+
+  // bkz. listeleme denetimi PL-6: kurumsal üründe admin kararı (red / pasife
+  // alma) varsa doğrudan "Aktif" seçilemez; tek yol "Onaya Gönder".
+  const businessNeedsReview = savedStatus === "rejected" || (savedStatus === "inactive" && product.underAdminTakedown === true);
 
   return (
     <div>
@@ -321,6 +382,12 @@ export default function EditProduct({
           <div className="fg">
             <label>Kategori</label>
             <select className="fi" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
+              {/* bkz. listeleme denetimi PL-8: ürün artık pasif bir kategorideyse
+                  (ör. 0076 ile birleştirilen eski kategori) liste ilk seçeneği
+                  seçili gösterip yanıltmasın; satıcı güncel bir kategori seçsin. */}
+              {categoryId !== "" && categories.length > 0 && !categories.some((c) => c.id === categoryId) && (
+                <option value={categoryId}>— Mevcut kategori artık kullanılmıyor, yeni kategori seçin —</option>
+              )}
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -387,8 +454,13 @@ export default function EditProduct({
               <input className="fi" type="number" min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
             </div>
             <div className="fg">
-              <label>İndirimli Fiyat (₺)</label>
+              {/* bkz. listeleme denetimi PL-12: bu alan indirimli SATIŞ fiyatı
+                  değil, indirimden önceki (üstü çizili) fiyattır. */}
+              <label>Eski Fiyat (üstü çizili) (₺)</label>
               <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+              <small style={{ color: "var(--tx3)" }}>
+                İndirim göstermek için ürünün önceki satış fiyatını yazın (satış fiyatından yüksek, en fazla 5 katı). İndirimi kaldırmak için boş bırakın.
+              </small>
             </div>
           </div>
           {isIndividual ? (
@@ -416,12 +488,37 @@ export default function EditProduct({
           ) : (
             <div className="fg">
               <label>Durum</label>
-              <select className="fi" value={status} onChange={(e) => setStatus(e.target.value as VendorProduct["status"])} disabled={status === "rejected"}>
+              <select
+                className="fi"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as VendorProduct["status"])}
+                disabled={status === "rejected" || status === "pending" || businessNeedsReview}
+              >
                 {status === "rejected" && <option value="rejected">Reddedildi (admin tarafından)</option>}
+                {status === "pending" && <option value="pending">Onay Bekliyor</option>}
                 <option value="draft">Taslak</option>
                 <option value="active">Aktif</option>
                 <option value="inactive">Pasif</option>
               </select>
+              {/* bkz. listeleme denetimi PL-6: admin reddi ya da "Pasife Al"
+                  kararından sonra kurumsal satıcının da geri dönüş yolu var -
+                  düzenleyip yeniden incelemeye gönderir (API "pending"e izin verir). */}
+              {businessNeedsReview && (
+                <div style={{ marginTop: 8 }}>
+                  <p style={{ fontSize: "0.8rem", color: "var(--er)", marginBottom: 6 }}>
+                    {savedStatus === "rejected" ? "Ürününüz yönetici tarafından reddedildi." : "Ürününüz yönetici tarafından yayından kaldırıldı."}{" "}
+                    Bilgileri düzeltip Kaydet&apos;e basın, ardından yeniden incelemeye gönderin.
+                  </p>
+                  <button type="button" className="btn btn-pr btn-sm" onClick={handleSubmitForApproval} disabled={saving}>
+                    <i className="fas fa-paper-plane" /> Onaya Gönder
+                  </button>
+                </div>
+              )}
+              {status === "pending" && (
+                <p style={{ fontSize: "0.8rem", color: "var(--tx3)", marginTop: 6 }}>
+                  Ürününüz yönetici incelemesinde; onaylanınca sitede görünecek.
+                </p>
+              )}
             </div>
           )}
           {!isIndividual && variants.length === 0 && (
@@ -562,6 +659,7 @@ export default function EditProduct({
           </div>
           <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={handleFileSelected} disabled={uploading} />
           {uploading && <p style={{ fontSize: "0.85rem", marginTop: "0.4rem" }}>Yükleniyor...</p>}
+          {mediaMessage && <p style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: "0.4rem" }}>{mediaMessage}</p>}
         </div>
       </div>
 
@@ -598,6 +696,7 @@ export default function EditProduct({
           {videoUploading && (
             <p style={{ fontSize: "0.85rem", marginTop: "0.4rem" }}>Video yükleniyor... (büyük dosya biraz sürebilir)</p>
           )}
+          {mediaMessage && <p style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: "0.4rem" }}>{mediaMessage}</p>}
         </div>
       </div>
 
@@ -619,7 +718,8 @@ export default function EditProduct({
                   <th>SKU</th>
                   <th>Beden</th>
                   <th>Renk</th>
-                  <th>Fiyat Farkı (₺)</th>
+                  {/* bkz. listeleme denetimi PL-1: değer fark değil, seçeneğin tam fiyatı. */}
+                  <th>Satış Fiyatı (₺)</th>
                   <th>Stok</th>
                   <th></th>
                 </tr>
@@ -630,7 +730,13 @@ export default function EditProduct({
                     <td>{v.sku}</td>
                     <td>{v.size ?? "—"}</td>
                     <td>{v.color ?? "—"}</td>
-                    <td>{v.priceOverride ?? "—"}</td>
+                    <td>
+                      {v.priceOverride ? (
+                        Number(v.priceOverride).toLocaleString("tr-TR", { minimumFractionDigits: 2 })
+                      ) : (
+                        <span style={{ color: "var(--tx3)" }}>Ürün fiyatı</span>
+                      )}
+                    </td>
                     <td>
                       <input
                         className="fi"
@@ -670,8 +776,22 @@ export default function EditProduct({
             <input className="fi" type="number" min={0} value={variantStock} onChange={(e) => setVariantStock(e.target.value)} />
           </div>
           <div className="fg">
-            <label>Fiyat Farkı (₺)</label>
-            <input className="fi" type="number" step="0.01" value={variantPriceOverride} onChange={(e) => setVariantPriceOverride(e.target.value)} placeholder="Opsiyonel" />
+            {/* bkz. listeleme denetimi PL-1 (KRİTİK): sepet/ödeme bu değeri
+                seçeneğin TAM birim fiyatı olarak kullanır; eski "Fiyat Farkı"
+                etiketiyle +20 yazan satıcı ürünü 20 TL'ye satıyordu. */}
+            <label>Bu seçeneğin satış fiyatı (₺)</label>
+            <input
+              className="fi"
+              type="number"
+              min={0}
+              step="0.01"
+              value={variantPriceOverride}
+              onChange={(e) => setVariantPriceOverride(e.target.value)}
+              placeholder={basePrice || "Opsiyonel"}
+            />
+            <small style={{ color: "var(--tx3)" }}>
+              Boş bırakırsanız ürün fiyatı ({Number(basePrice || 0).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺) geçerli olur.
+            </small>
           </div>
           <button className="btn btn-pr" type="submit" disabled={variantSaving}>
             {variantSaving ? "Ekleniyor..." : "Varyant Ekle"}

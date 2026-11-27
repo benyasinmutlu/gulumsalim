@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "../../db/client";
 import { productMediaPrefixes, selectDeletableMediaUrls } from "../../lib/media-references";
 import {
@@ -12,16 +12,22 @@ import {
   productFavorites,
   productImages,
   productQuestions,
+  productQuestionVotes,
   productReviews,
+  productSlugHistory,
   productVariants,
   products,
   stockSyncOutbox,
+  vendorFeedItems,
 } from "../../db/schema/index";
 
 export type DeleteProductResult =
   | { status: "not_found" }
   | { status: "forbidden" }
   | { status: "blocked_by_orders" }
+  // bkz. listeleme denetimi PL-9: aktif bir XML/feed kaynağına bağlı ürün
+  // silinirse sonraki senkron "bağlantı bulunamadı" ile tüm kaynağı durdurur.
+  | { status: "blocked_by_feed" }
   | { status: "deleted"; mediaUrls: string[] };
 
 /**
@@ -43,6 +49,18 @@ export async function deleteProductSafely(productId: number, expectedVendorId?: 
     const [orderRow] = await tx.select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.productId, productId)).limit(1);
     if (orderRow) return { status: "blocked_by_orders" };
 
+    // bkz. listeleme denetimi PL-9: vendor_feed_items.product_id FK'si (NO
+    // ACTION) her feed ürününün silinmesini 500 ile düşürüyordu. Kaynakta hâlâ
+    // aktif olan bağlantı varsa silme engellenir; kaynaktan kalkmış ya da
+    // duraklatılmış kaynağın (active=false) eski bağlantıları silinir.
+    const [activeFeedRow] = await tx
+      .select({ id: vendorFeedItems.id })
+      .from(vendorFeedItems)
+      .where(and(eq(vendorFeedItems.productId, productId), eq(vendorFeedItems.active, true)))
+      .limit(1);
+    if (activeFeedRow) return { status: "blocked_by_feed" };
+    await tx.delete(vendorFeedItems).where(and(eq(vendorFeedItems.productId, productId), ne(vendorFeedItems.active, true)));
+
     const imageRows = await tx.select({ url: productImages.url }).from(productImages).where(eq(productImages.productId, productId));
     const listingRows = await tx.select({ id: channelListings.id }).from(channelListings).where(eq(channelListings.productId, productId));
     const listingIds = listingRows.map((row) => row.id);
@@ -57,7 +75,14 @@ export async function deleteProductSafely(productId: number, expectedVendorId?: 
     await tx.delete(discoverFeedback).where(eq(discoverFeedback.productId, productId));
     await tx.delete(discoverEvents).where(eq(discoverEvents.productId, productId));
     await tx.delete(productFavorites).where(eq(productFavorites.productId, productId));
+    // bkz. listeleme denetimi PL-9: "faydalı" oyu olan soru ve slug geçmişi
+    // (eski adres yönlendirmesi) FK nedeniyle silmeyi 500'e düşürüyordu.
+    const questionRows = await tx.select({ id: productQuestions.id }).from(productQuestions).where(eq(productQuestions.productId, productId));
+    if (questionRows.length > 0) {
+      await tx.delete(productQuestionVotes).where(inArray(productQuestionVotes.questionId, questionRows.map((row) => row.id)));
+    }
     await tx.delete(productQuestions).where(eq(productQuestions.productId, productId));
+    await tx.delete(productSlugHistory).where(eq(productSlugHistory.productId, productId));
     await tx.delete(productReviews).where(eq(productReviews.productId, productId));
     await tx.delete(productVariants).where(eq(productVariants.productId, productId));
     await tx.delete(productImages).where(eq(productImages.productId, productId));

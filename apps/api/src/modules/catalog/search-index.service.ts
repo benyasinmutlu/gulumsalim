@@ -3,6 +3,7 @@ import { db } from "../../db/client";
 import { categories, productReviews, products, productVariants, vendors } from "../../db/schema/index";
 import { meiliClient, PRODUCTS_INDEX } from "../../lib/meilisearch";
 import { attachPrimaryImages, favoriteCountExpr, purchaseCountExpr } from "./catalog.repository";
+import { discountPercent, hasRealDiscount } from "../product-intelligence/normalize/discount";
 
 // Meilisearch dokümanı - Postgres ana kaynak olarak kalır, bu sadece bir
 // arama/filtre projeksiyonu. `visible`, ürünün VE satıcının aynı anda aktif
@@ -82,7 +83,10 @@ async function buildProductDocument(productId: number) {
     colors: [...new Set(variants.map((v) => v.color).filter((c): c is string => !!c))],
     avgRating: ratingRow[0]?.average ? Number(ratingRow[0].average) : 0,
     reviewCount: ratingRow[0]?.total ?? 0,
-    onSale: row.compareAtPrice !== null,
+    // bkz. listeleme denetimi PL-5: eski fiyat güncel fiyatın altında/eşitse
+    // (ör. feed kampanyası bitti) ürün "indirimli" sayılmaz - SQL saleOnly
+    // (catalog.repository.ts) ile aynı kural.
+    onSale: hasRealDiscount(Number(row.basePrice), row.compareAtPrice !== null ? Number(row.compareAtPrice) : null),
     isSecondHand: row.isSecondHand,
     vendorIsIndividual: row.vendorType === "individual",
     visible: row.productStatus === "active" && row.vendorStatus === "active",
@@ -93,10 +97,7 @@ async function buildProductDocument(productId: number) {
     // bkz. denetim raporu madde 12: "En yüksek indirim" sıralaması - gerçek
     // basePrice/compareAtPrice farkından hesaplanır (sahte bir yüzde alanı
     // tutulmuyor, bkz. catalog.repository.ts listActiveProducts aynı gerekçe).
-    discountPercent:
-      row.compareAtPrice !== null && Number(row.compareAtPrice) > 0
-        ? Math.round((1 - Number(row.basePrice) / Number(row.compareAtPrice)) * 100)
-        : 0,
+    discountPercent: discountPercent(Number(row.basePrice), row.compareAtPrice !== null ? Number(row.compareAtPrice) : null),
   };
 }
 
@@ -111,6 +112,46 @@ export async function syncProductToIndex(productId: number) {
 
 export async function removeProductFromIndex(productId: number) {
   await meiliClient.index(PRODUCTS_INDEX).deleteDocument(productId).catch(() => {});
+}
+
+// bkz. listeleme denetimi PL-7: görsel, feed ve kategori değişiklikleri arama
+// dokümanını hiç tazelemiyordu (satılmış/fiyatı değişmiş ürün aramada eski
+// haliyle kalıyor, silinen görsel kırık küçük resim oluyordu). Bu yardımcılar
+// COMMIT SONRASI çağrılır; istek yanıtını bekletmez, hata sessizce yutulmaz
+// loglanır (dış bir outbox/yeniden deneme yok - gece reindex'i ayrı iş).
+const INDEX_SYNC_BATCH = 20;
+
+function logIndexSyncFailure(context: string, productId: number, err: unknown) {
+  console.warn(`[search-index] ${context}: ürün ${productId} senkronlanamadı`, err instanceof Error ? err.message : err);
+}
+
+export function syncProductToIndexInBackground(productId: number, context: string): void {
+  syncProductToIndex(productId).catch((err) => logIndexSyncFailure(context, productId, err));
+}
+
+export async function syncProductsToIndex(productIds: Iterable<number>, context: string): Promise<void> {
+  const ids = [...new Set(productIds)];
+  // Feed/kategori binlerce ürüne dokunabilir - bağlantı havuzunu boğmamak
+  // için küçük partiler halinde sıralı işlenir (reindexAllProducts'ın aksine).
+  for (let i = 0; i < ids.length; i += INDEX_SYNC_BATCH) {
+    await Promise.all(
+      ids.slice(i, i + INDEX_SYNC_BATCH).map((id) => syncProductToIndex(id).catch((err) => logIndexSyncFailure(context, id, err))),
+    );
+  }
+}
+
+export function syncProductsToIndexInBackground(productIds: Iterable<number>, context: string): void {
+  syncProductsToIndex(productIds, context).catch((err) => console.warn(`[search-index] ${context}: toplu senkron durdu`, err));
+}
+
+// Kategori slug/ad/aktiflik değişince (admin) o kategorinin ürünlerinin
+// dokümanındaki categorySlug/categoryName tazelenir (bkz. PL-4/PL-7).
+export function reindexCategoryProductsInBackground(categoryId: number): void {
+  db.select({ id: products.id })
+    .from(products)
+    .where(eq(products.categoryId, categoryId))
+    .then((rows) => syncProductsToIndex(rows.map((row) => row.id), `kategori ${categoryId}`))
+    .catch((err) => console.warn(`[search-index] kategori ${categoryId} yeniden indekslenemedi`, err));
 }
 
 // Bir satıcının durumu değiştiğinde (onay/askıya alma/yasaklama) tüm

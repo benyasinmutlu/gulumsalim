@@ -1,5 +1,5 @@
 import { FastifyPluginAsync } from "fastify";
-import { removeProductFromIndex, syncProductToIndex } from "../catalog/search-index.service";
+import { removeProductFromIndex, syncProductToIndex, syncProductToIndexInBackground } from "../catalog/search-index.service";
 import { InvalidImageError, saveProductImage } from "./image-upload.service";
 import { InvalidVideoError, saveVideo } from "../../lib/video-upload";
 import { deleteObject } from "../../lib/storage";
@@ -14,8 +14,19 @@ import { enrichProduct } from "../product-intelligence/enrichment/pipeline";
 import { resolveCategoryValue } from "../product-intelligence/category-resolver";
 import { assertProductReadyForPublication, ProductNotReadyError } from "../catalog/product-readiness.repository";
 import { isProductUnderAdminTakedown } from "../catalog/product-moderation.repository";
+import { assertSelectableCategory, CategoryNotSelectableError } from "../catalog/category-guard";
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
+import { compareAtPriceProblem } from "../product-intelligence/normalize/discount";
 import {
+  hasVariantIdentity,
+  isProductSlugUniqueViolation,
+  pickAvailableProductSlug,
+  productSlugBase,
+  variantPriceProblem,
+  withSlugSuffix,
+} from "./vendor-products.rules";
+import {
+  DuplicateVariantError,
   deleteProductImageById,
   deleteProductVariant,
   deleteVendorProduct,
@@ -58,17 +69,31 @@ import {
 // gerçekçi bir tavan koyuyor (~%80 indirime kadar meşru, ötesi güven
 // sorunu) - bu hem yasal uyum hem de platformun "sahte indirim yok" güven
 // vaadinin (bkz. anasayfa "Neden Gülüm Şalım" bölümü) teknik güvencesi.
-const MAX_DISCOUNT_MULTIPLE = 5;
-
-function validateDiscountPricing(basePrice: number, compareAtPrice: number | undefined): string | null {
-  if (compareAtPrice === undefined) return null;
-  if (compareAtPrice <= basePrice) {
-    return "Karşılaştırma (eski) fiyat, güncel fiyattan yüksek olmalı.";
+// bkz. listeleme denetimi PL-15: tavan artık toplu yükleme ve feed ile
+// ortak (product-intelligence/normalize/discount.ts MAX_DISCOUNT_MULTIPLE).
+function validateDiscountPricing(basePrice: number, compareAtPrice: number | null | undefined): string | null {
+  const problem = compareAtPriceProblem(basePrice, compareAtPrice);
+  // bkz. listeleme denetimi PL-12: mesajlar arayüzdeki "Eski Fiyat (üstü
+  // çizili)" etiketiyle aynı dili kullanır ve indirimin nasıl kaldırılacağını söyler.
+  if (problem === "not_higher") {
+    return "Eski (üstü çizili) fiyat, satış fiyatından yüksek olmalı. İndirimi kaldırmak için Eski Fiyat alanını boş bırakın.";
   }
-  if (compareAtPrice > basePrice * MAX_DISCOUNT_MULTIPLE) {
-    return "Karşılaştırma fiyatı gerçekçi olmayan şekilde yüksek görünüyor - lütfen gerçek eski satış fiyatını girin.";
+  if (problem === "too_high") {
+    return "Eski (üstü çizili) fiyat gerçekçi olmayan şekilde yüksek görünüyor - lütfen ürünün gerçek eski satış fiyatını girin.";
   }
   return null;
+}
+
+// bkz. listeleme denetimi PL-8: kategori var ve aktif olmalı (eksik id
+// önceden FK hatasıyla 500 veriyordu). Hata yoksa null.
+async function selectableCategoryError(categoryId: number): Promise<string | null> {
+  try {
+    await assertSelectableCategory(categoryId);
+    return null;
+  } catch (err) {
+    if (err instanceof CategoryNotSelectableError) return err.message;
+    throw err;
+  }
 }
 
 const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
@@ -80,14 +105,15 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/vendor/products", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const input = createProductSchema.parse(request.body);
-    const existingSlug = await findProductBySlugAnyVendor(input.slug);
-    if (existingSlug) {
-      return reply.status(409).send({ error: { message: "Bu ürün adresi zaten kullanılıyor" } });
-    }
 
     const pricingError = validateDiscountPricing(input.basePrice, input.compareAtPrice);
     if (pricingError) {
       return reply.status(400).send({ error: { message: pricingError } });
+    }
+
+    const categoryProblem = await selectableCategoryError(input.categoryId);
+    if (categoryProblem) {
+      return reply.status(400).send({ error: { code: "category_not_selectable", message: categoryProblem } });
     }
 
     // bkz. olay: 2026-08-02 "bireysel satıcıların ürünleri yayınlanması için
@@ -117,10 +143,16 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(409).send({ error: { message: "Bu ürünü zaten eklemişsiniz (aynı ad ve kategori). Farklı bir ad deneyin." } });
     }
 
-    const product = await insertVendorProduct(request.session.vendorId!, {
+    // bkz. listeleme denetimi PL-10: adres doluysa 409 yerine kısa son ek.
+    const slugBase = productSlugBase(input.slug, cleanName);
+    const slug = await pickAvailableProductSlug(slugBase, async (candidate) => Boolean(await findProductBySlugAnyVendor(candidate)));
+    if (!slug) {
+      return reply.status(409).send({ error: { message: "Ürün için benzersiz bir adres üretilemedi, lütfen tekrar deneyin." } });
+    }
+
+    const productData = {
       categoryId: input.categoryId,
       name: cleanName,
-      slug: input.slug,
       description: cleanDesc,
       attributes: input.attributes,
       brand: cleanBrand,
@@ -151,7 +183,16 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       widthCm: input.widthCm?.toFixed(1),
       heightCm: input.heightCm?.toFixed(1),
       lengthCm: input.lengthCm?.toFixed(1),
-    });
+    };
+    let product;
+    try {
+      product = await insertVendorProduct(request.session.vendorId!, { ...productData, slug });
+    } catch (err) {
+      // Kontrol ile INSERT arasında aynı adresi başka bir istek aldıysa (yarış)
+      // 500 yerine bir kez yeni son ekle denenir.
+      if (!isProductSlugUniqueViolation(err)) throw err;
+      product = await insertVendorProduct(request.session.vendorId!, { ...productData, slug: withSlugSuffix(slugBase) });
+    }
     syncProductToIndex(product.id).catch(() => {});
     return reply.status(201).send(product);
   });
@@ -235,22 +276,41 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     const { id } = productIdParamsSchema.parse(request.params);
     const input = updateProductSchema.parse(request.body);
 
-    if (input.slug) {
-      const existingSlug = await findProductBySlugAnyVendor(input.slug);
-      if (existingSlug && existingSlug.id !== id) {
-        return reply.status(409).send({ error: { message: "Bu ürün adresi zaten kullanılıyor" } });
-      }
-    }
-
     // bkz. denetim raporu madde 17: fiyat düşüşü/ilk yayın bildirimlerinin
     // "öncesi" durumla kıyaslanması gerekiyor - aşağıdaki kontrol bloklarının
     // tekrar tekrar aynı ürünü çekmesini önlemek için burada bir kez alınır.
     const current = await findVendorProduct(request.session.vendorId!, id);
-
-    // bkz. denetim raporu: "301 yönlendirmeleri" - eski bağlantı kırılmasın.
-    if (current && input.slug && current.slug !== input.slug) {
-      recordProductSlugChange(id, current.slug).catch(() => {});
+    // bkz. listeleme denetimi PL-23: sahiplik bilinmeden yayın-hazırlık
+    // kontrolü çalışıp BAŞKA satıcının ürününün eksiklerini (görsel/stok)
+    // 400 mesajında sızdırıyordu - ürün bu satıcının değilse hemen 404.
+    if (!current) {
+      return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }
+
+    // bkz. listeleme denetimi PL-10: istenen adres başka üründeyse 409 yerine
+    // kısa son ek eklenir (yanıttaki slug gerçek adrestir).
+    let slugPatch: string | undefined;
+    if (current && input.slug && input.slug !== current.slug) {
+      const picked = await pickAvailableProductSlug(input.slug, async (candidate) => {
+        const existing = await findProductBySlugAnyVendor(candidate);
+        return Boolean(existing && existing.id !== id);
+      });
+      if (!picked) {
+        return reply.status(409).send({ error: { message: "Ürün için benzersiz bir adres üretilemedi, lütfen tekrar deneyin." } });
+      }
+      slugPatch = picked;
+    }
+
+    // bkz. listeleme denetimi PL-8: yalnız kategori DEĞİŞİYORSA kontrol edilir
+    // - pasifleşmiş bir kategoride kalmış ürünün diğer alanları yine
+    // kaydedilebilsin (düzenleme formu kategori seçimini zorunlu tutar).
+    if (current && input.categoryId !== undefined && input.categoryId !== current.categoryId) {
+      const categoryProblem = await selectableCategoryError(input.categoryId);
+      if (categoryProblem) {
+        return reply.status(400).send({ error: { code: "category_not_selectable", message: categoryProblem } });
+      }
+    }
+
 
     // bkz. olay: 2026-08-02 - bireysel satıcı bir ürünü taslak/reddedildi/
     // onay bekliyor durumundan doğrudan "aktif"e çekemez, admin onayından
@@ -302,7 +362,13 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         }
       }
       try {
-        await assertProductReadyForPublication(id, { stock: input.stock, hasDefect: input.hasDefect });
+        // bkz. listeleme denetimi PL-24: bireysel satıcının stock alanı
+        // yoksayıldığı için (aşağıda) hazırlık kontrolünde de kullanılmaz -
+        // aksi halde satılmış (stok 0) tek parça "stock:1" ile yeniden açılıyordu.
+        await assertProductReadyForPublication(id, {
+          stock: vendor?.vendorType === "individual" ? undefined : input.stock,
+          hasDefect: input.hasDefect,
+        });
       } catch (err) {
         if (err instanceof ProductNotReadyError) {
           return reply.status(400).send({ error: { code: "product_incomplete", message: err.message, details: { issues: err.issues } } });
@@ -315,7 +381,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     if (input.basePrice !== undefined || input.compareAtPrice !== undefined) {
       if (current) {
         const effectiveBasePrice = input.basePrice ?? Number(current.basePrice);
-        const effectiveCompareAtPrice = input.compareAtPrice ?? (current.compareAtPrice ? Number(current.compareAtPrice) : undefined);
+        // bkz. listeleme denetimi PL-5: null açıkça "indirimi kaldır" demek -
+        // eski değerle kıyaslanmaz.
+        const effectiveCompareAtPrice =
+          input.compareAtPrice === null
+            ? null
+            : (input.compareAtPrice ?? (current.compareAtPrice ? Number(current.compareAtPrice) : undefined));
         const pricingError = validateDiscountPricing(effectiveBasePrice, effectiveCompareAtPrice);
         if (pricingError) {
           return reply.status(400).send({ error: { message: pricingError } });
@@ -350,22 +421,38 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     const cleanDesc = restInput.description !== undefined ? (cleanDescription(restInput.description).value ?? restInput.description) : undefined;
     const cleanBrand = restInput.brand !== undefined ? (normalizeBrand(restInput.brand).value ?? restInput.brand) : undefined;
 
-    const updated = await updateVendorProduct(request.session.vendorId!, id, {
+    const productPatch = {
       ...restInput,
       ...(cleanName !== undefined ? { name: cleanName } : {}),
       ...(cleanDesc !== undefined ? { description: cleanDesc } : {}),
       ...(cleanBrand !== undefined ? { brand: cleanBrand } : {}),
+      slug: slugPatch,
       basePrice: input.basePrice?.toFixed(2),
-      compareAtPrice: input.compareAtPrice?.toFixed(2),
+      compareAtPrice: input.compareAtPrice === null ? null : input.compareAtPrice?.toFixed(2),
       defectDescription: input.hasDefect === false ? undefined : restInput.defectDescription,
       ...(isSecondHandOverride !== undefined ? { isSecondHand: isSecondHandOverride } : {}),
       ...(stockPatch !== undefined ? { stock: stockPatch } : {}),
       widthCm: input.widthCm?.toFixed(1),
       heightCm: input.heightCm?.toFixed(1),
       lengthCm: input.lengthCm?.toFixed(1),
-    });
+    };
+    let updated;
+    try {
+      updated = await updateVendorProduct(request.session.vendorId!, id, productPatch);
+    } catch (err) {
+      // bkz. PL-10: kontrol ile UPDATE arasındaki yarışta bir kez yeni son ek.
+      if (!slugPatch || !isProductSlugUniqueViolation(err)) throw err;
+      slugPatch = withSlugSuffix(input.slug!);
+      updated = await updateVendorProduct(request.session.vendorId!, id, { ...productPatch, slug: slugPatch });
+    }
     if (!updated) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    }
+    // bkz. denetim raporu: "301 yönlendirmeleri" - eski bağlantı kırılmasın.
+    // (Kayıt artık güncelleme BAŞARILI olduktan sonra yazılır; önceden
+    // reddedilen bir PATCH bile slug geçmişine satır ekleyebiliyordu.)
+    if (current && slugPatch && current.slug !== slugPatch) {
+      recordProductSlugChange(id, current.slug).catch(() => {});
     }
     syncProductToIndex(id).catch(() => {});
 
@@ -393,6 +480,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     if (result.blockedByOrders) {
       return reply.status(409).send({
         error: { message: "Bu ürün daha önce sipariş edildiği için silinemez. Bunun yerine ürünü pasife alabilirsiniz." },
+      });
+    }
+    // bkz. listeleme denetimi PL-9
+    if (result.blockedByFeed) {
+      return reply.status(409).send({
+        error: { code: "feed_linked", message: "Bu ürün bir XML/feed kaynağından geliyor; önce kaynaktan kaldırın." },
       });
     }
     if (!result.deleted) {
@@ -439,6 +532,8 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         return reply.status(409).send({ error: { message: "Bir ürüne en fazla 8 görsel eklenebilir" } });
       }
       const image = await insertProductImage(id, url, existingImages.length === 0, existingImages.length, isDefectPhoto ?? false);
+      // bkz. listeleme denetimi PL-7: arama dokümanındaki vitrin görseli tazelensin.
+      syncProductToIndexInBackground(id, "görsel yükleme");
       return reply.status(201).send(image);
     } catch (err) {
       if (storedUrl) await deleteObject(storedUrl);
@@ -469,6 +564,9 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         }
       }
       await deleteProductImageById(image.id);
+      // bkz. listeleme denetimi PL-7: dosya aşağıda silindiği için arama
+      // dokümanı eski URL'yi tutarsa küçük resim kırılıyordu.
+      syncProductToIndexInBackground(id, "görsel silme");
       // S3/local orphan temizliği (best-effort) - bkz. güvenlik denetimi C1:
       // yalnızca bu satıcının yüklediği ve başka satırın kullanmadığı dosya.
       deleteUnreferencedMedia([image.url], productMediaPrefixes(request.session.vendorId!)).catch(() => {});
@@ -485,7 +583,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       if (!image || image.productId !== id) {
         return reply.status(404).send({ error: { message: "Görsel bulunamadı" } });
       }
+      // bkz. listeleme denetimi PL-22: kusur fotoğrafı vitrin (kart) görseli olamaz.
+      if (image.isDefectPhoto) {
+        return reply.status(400).send({ error: { message: "Kusur fotoğrafı vitrin görseli yapılamaz; ürünün genel bir görselini seçin." } });
+      }
       await setPrimaryProductImage(id, imageId);
+      syncProductToIndexInBackground(id, "vitrin görseli");
       return reply.send({ ok: true });
     },
   );
@@ -499,24 +602,53 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     return reply.send(await listProductVariants(id));
   });
 
+  // bkz. listeleme denetimi PL-16: bireysel satıcı "tek parça, stok 1"
+  // modelindedir (arayüz varyant kartını hiç göstermiyor); varyant API'si bu
+  // kuralı doğrudan istekle aşmanın tek yoluydu (stok 1.000.000'a kadar).
+  const individualVariantMessage = "Bireysel satıcılar beden/renk seçeneği ekleyemez; ürününüz tek parça olarak satılır.";
+
   app.post("/vendor/products/:id/variants", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const { id } = productIdParamsSchema.parse(request.params);
     const product = await findVendorProduct(request.session.vendorId!, id);
     if (!product) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }
+    const vendor = await findVendorById(request.session.vendorId!);
+    if (vendor?.vendorType === "individual") {
+      return reply.status(403).send({ error: { message: individualVariantMessage } });
+    }
     const input = createVariantSchema.parse(request.body);
-    const variant = await insertProductVariant(id, {
-      sku: input.sku,
-      size: input.size,
-      color: input.color,
-      priceOverride: input.priceOverride?.toFixed(2),
-      stock: input.stock,
-      weightGrams: input.weightGrams,
-      widthCm: input.widthCm?.toFixed(1),
-      heightCm: input.heightCm?.toFixed(1),
-      lengthCm: input.lengthCm?.toFixed(1),
-    });
+    // bkz. listeleme denetimi PL-11: ne beden ne renk olan seçenek anlamsız.
+    if (!hasVariantIdentity(input.size, input.color)) {
+      return reply.status(400).send({ error: { message: "Seçenek için beden veya renkten en az birini girin." } });
+    }
+    const priceError = variantPriceProblem(
+      input.priceOverride,
+      Number(product.basePrice),
+      product.compareAtPrice !== null ? Number(product.compareAtPrice) : null,
+    );
+    if (priceError) {
+      return reply.status(400).send({ error: { code: "variant_price", message: priceError } });
+    }
+    let variant;
+    try {
+      variant = await insertProductVariant(id, {
+        sku: input.sku,
+        size: input.size,
+        color: input.color,
+        priceOverride: input.priceOverride?.toFixed(2),
+        stock: input.stock,
+        weightGrams: input.weightGrams,
+        widthCm: input.widthCm?.toFixed(1),
+        heightCm: input.heightCm?.toFixed(1),
+        lengthCm: input.lengthCm?.toFixed(1),
+      });
+    } catch (err) {
+      if (err instanceof DuplicateVariantError) {
+        return reply.status(409).send({ error: { message: "Bu beden/renk seçeneği zaten var; stoğunu tablodan güncelleyin." } });
+      }
+      throw err;
+    }
     syncProductToIndex(id).catch(() => {});
     return reply.status(201).send(variant);
   });
@@ -527,17 +659,42 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const { id, variantId } = productVariantParamsSchema.parse(request.params);
       const owned = await findVariantOwnedByVendor(request.session.vendorId!, variantId);
-      if (!owned) {
+      // bkz. listeleme denetimi PL-26: varyant URL'deki ürüne ait olmalı.
+      if (!owned || owned.productId !== id) {
         return reply.status(404).send({ error: { message: "Varyant bulunamadı" } });
       }
+      const vendor = await findVendorById(request.session.vendorId!);
+      if (vendor?.vendorType === "individual") {
+        return reply.status(403).send({ error: { message: individualVariantMessage } });
+      }
       const input = updateVariantSchema.parse(request.body);
-      const updated = await updateProductVariant(variantId, {
-        ...input,
-        priceOverride: input.priceOverride?.toFixed(2),
-        widthCm: input.widthCm?.toFixed(1),
-        heightCm: input.heightCm?.toFixed(1),
-        lengthCm: input.lengthCm?.toFixed(1),
-      });
+      if (input.priceOverride !== undefined) {
+        const product = await findVendorProduct(request.session.vendorId!, id);
+        if (!product) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+        const priceError = variantPriceProblem(
+          input.priceOverride,
+          Number(product.basePrice),
+          product.compareAtPrice !== null ? Number(product.compareAtPrice) : null,
+        );
+        if (priceError) {
+          return reply.status(400).send({ error: { code: "variant_price", message: priceError } });
+        }
+      }
+      let updated;
+      try {
+        updated = await updateProductVariant(variantId, {
+          ...input,
+          priceOverride: input.priceOverride?.toFixed(2),
+          widthCm: input.widthCm?.toFixed(1),
+          heightCm: input.heightCm?.toFixed(1),
+          lengthCm: input.lengthCm?.toFixed(1),
+        });
+      } catch (err) {
+        if (err instanceof DuplicateVariantError) {
+          return reply.status(409).send({ error: { message: "Bu ürünün aynı beden/renk seçeneği zaten var." } });
+        }
+        throw err;
+      }
       syncProductToIndex(id).catch(() => {});
       return reply.send(updated);
     },
@@ -549,10 +706,21 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const { id, variantId } = productVariantParamsSchema.parse(request.params);
       const owned = await findVariantOwnedByVendor(request.session.vendorId!, variantId);
-      if (!owned) {
+      // bkz. listeleme denetimi PL-26: varyant URL'deki ürüne ait olmalı.
+      if (!owned || owned.productId !== id) {
         return reply.status(404).send({ error: { message: "Varyant bulunamadı" } });
       }
-      await deleteProductVariant(variantId);
+      // bkz. listeleme denetimi PL-9: bağımlı kayıt varsa 500 yerine açık 409.
+      const result = await deleteProductVariant(variantId);
+      if (result.status === "blocked") {
+        const message =
+          result.reason === "orders"
+            ? "Bu seçenek daha önce sipariş edildiği için silinemez. Satıştan kaldırmak için stoğunu 0 yapın."
+            : result.reason === "feed"
+              ? "Bu seçenek bir XML/feed kaynağından geliyor; önce kaynaktan kaldırın ya da stoğunu 0 yapın."
+              : "Bu seçenek bir pazaryeri kanal eşleşmesinde kullanılıyor; önce eşleşmeyi kaldırın ya da stoğunu 0 yapın.";
+        return reply.status(409).send({ error: { code: `variant_in_use_${result.reason}`, message } });
+      }
       syncProductToIndex(id).catch(() => {});
       return reply.send({ ok: true });
     },
