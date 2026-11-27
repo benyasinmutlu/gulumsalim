@@ -815,6 +815,9 @@ export interface PublicVendorProfile {
   youtube: string | null;
   tiktok: string | null;
   website: string | null;
+  // bkz. mağaza UI denetimi VU-13: satıcının panelde girdiği SEO alanları.
+  seoTitle?: string | null;
+  seoDescription?: string | null;
   productCount: number;
   followerCount: number;
   createdAt: string;

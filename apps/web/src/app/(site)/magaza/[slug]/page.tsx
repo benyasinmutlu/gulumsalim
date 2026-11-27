@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+import { permanentRedirect } from "next/navigation";
 
 interface Props {
   params: Promise<{ slug: string }>;
@@ -9,5 +9,6 @@ interface Props {
 // (site)/[slug]/page.tsx), bu eski adres sadece oraya yönlendiriyor.
 export default async function LegacyStorefrontRedirect({ params }: Props) {
   const { slug } = await params;
-  redirect(`/${slug}`);
+  // bkz. mağaza UI denetimi (eksikler): yorumdaki 301 niyetine uygun kalıcı yönlendirme.
+  permanentRedirect(`/${encodeURIComponent(slug)}`);
 }

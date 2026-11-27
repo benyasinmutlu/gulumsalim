@@ -4,6 +4,7 @@ import type {
   CustomerProfile,
   ProductListItem,
   PublicVendorCollection,
+  PublicVendorProfile,
   PublicVendorReview,
   VendorPromoBanner,
   VendorSocialPost,
@@ -21,6 +22,7 @@ import VendorStoreTabs from "@/components/vendor-store-tabs";
 import PromoBannerImage from "@/components/promo-banner-image";
 import PromoBannerLink from "@/components/promo-banner-link";
 import PromoBannerImpression from "@/components/promo-banner-impression";
+import { platformHref, type SocialPlatform } from "@/components/vendor-store-links";
 
 async function getStorefront(slug: string, cursor?: string): Promise<VendorStorefront | null> {
   const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
@@ -100,9 +102,30 @@ async function getVendorPromoBanners(slug: string): Promise<VendorPromoBanner[]>
   }
 }
 
-export async function getVendorMetaTitle(slug: string): Promise<string | null> {
-  const storefront = await getStorefront(slug);
-  return storefront ? storefront.vendor.storeName : null;
+// bkz. mağaza UI denetimi VU-13: metadata satıcının SEO başlığı/açıklamasını
+// ve logosunu kullanır. /summary ucu mağaza ziyaret sayacını artırmaz (bkz.
+// public-vendors.routes.ts), metadata isteği sahte ziyaret yazmaz.
+export interface VendorMeta {
+  storeName: string;
+  storeSlug: string;
+  seoTitle: string | null;
+  seoDescription: string | null;
+  about: string | null;
+  logo: string | null;
+}
+
+export async function getVendorMeta(slug: string): Promise<VendorMeta | null> {
+  const res = await apiFetch(`/vendors/${encodeURIComponent(slug)}/summary`);
+  if (!res.ok) return null;
+  const { vendor } = (await res.json()) as { vendor: PublicVendorProfile };
+  return {
+    storeName: vendor.storeName,
+    storeSlug: vendor.storeSlug,
+    seoTitle: vendor.seoTitle?.trim() || null,
+    seoDescription: vendor.seoDescription?.trim() || null,
+    about: vendor.about,
+    logo: vendor.logo,
+  };
 }
 
 // gulumsalim.com'daki .htaccess'teki "/magaza/{slug} -> /{slug}" kalıcı
@@ -152,14 +175,24 @@ export default async function VendorStorefrontView({ slug, cursor }: { slug: str
     getVendorPromoBanners(slug),
   ]);
 
+  // bkz. mağaza UI denetimi VU-18: sosyal bağlantılar serbest metin olarak
+  // kaydedilebildiği için yalnız ilgili platformun https adresleri gösterilir
+  // (ör. "Instagram" ikonu bir oltalama alan adına gitmesin).
+  const whatsappDigits = vendor.whatsapp?.replace(/\D/g, "") ?? "";
+  const socialCandidates: { key: SocialPlatform; label: string; icon: string; value: string | null }[] = [
+    { key: "instagram", label: "Instagram", icon: "fa-instagram", value: vendor.instagram },
+    { key: "facebook", label: "Facebook", icon: "fa-facebook", value: vendor.facebook },
+    { key: "twitter", label: "Twitter / X", icon: "fa-twitter", value: vendor.twitter },
+    { key: "youtube", label: "YouTube", icon: "fa-youtube", value: vendor.youtube },
+    { key: "tiktok", label: "TikTok", icon: "fa-tiktok", value: vendor.tiktok },
+  ];
   const socialLinks: { key: string; label: string; icon: string; href: string }[] = [
-    vendor.whatsapp && { key: "whatsapp", label: "WhatsApp", icon: "fa-whatsapp", href: `https://wa.me/${vendor.whatsapp.replace(/\D/g, "")}` },
-    vendor.instagram && { key: "instagram", label: "Instagram", icon: "fa-instagram", href: vendor.instagram },
-    vendor.facebook && { key: "facebook", label: "Facebook", icon: "fa-facebook", href: vendor.facebook },
-    vendor.twitter && { key: "twitter", label: "Twitter / X", icon: "fa-twitter", href: vendor.twitter },
-    vendor.youtube && { key: "youtube", label: "YouTube", icon: "fa-youtube", href: vendor.youtube },
-    vendor.tiktok && { key: "tiktok", label: "TikTok", icon: "fa-tiktok", href: vendor.tiktok },
-  ].filter((v): v is { key: string; label: string; icon: string; href: string } => Boolean(v));
+    ...(whatsappDigits ? [{ key: "whatsapp", label: "WhatsApp", icon: "fa-whatsapp", href: `https://wa.me/${whatsappDigits}` }] : []),
+    ...socialCandidates.flatMap((c) => {
+      const href = platformHref(c.value, c.key);
+      return href ? [{ key: c.key, label: c.label, icon: c.icon, href }] : [];
+    }),
+  ];
 
   const showAbout = Boolean(vendor.about || vendor.city || socialLinks.length > 0);
 
@@ -392,7 +425,7 @@ export default async function VendorStorefrontView({ slug, cursor }: { slug: str
         {socialLinks.length > 0 && (
           <div className="vstore-social-icons">
             {socialLinks.map((s) => (
-              <a key={s.key} href={s.href} target="_blank" rel="noreferrer" title={s.label} className={`vstore-social-icon-btn ${s.key}`}>
+              <a key={s.key} href={s.href} target="_blank" rel="noopener noreferrer nofollow" title={s.label} className={`vstore-social-icon-btn ${s.key}`}>
                 <i className={`fab ${s.icon}`} />
               </a>
             ))}

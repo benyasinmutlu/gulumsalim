@@ -16,5 +16,7 @@ export default function FollowerCountStat({ initialCount }: { initialCount: numb
     return () => window.removeEventListener("vendor-follow-changed", onChange);
   }, []);
 
-  return <div className="val">{count}</div>;
+  // bkz. mağaza UI denetimi VU-22: <span> içinde kullanıldığı için <div>
+  // geçersiz iç içe yerleşimdi (hydration uyarısı, sayı/"Takipçi" alt alta).
+  return <span className="val">{count}</span>;
 }
