@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { mutateJson } from "@/lib/client-api";
+import { ClientApiError, mutateJson } from "@/lib/client-api";
 import type { CartResponse, ProductVariant } from "@/lib/types";
 
 interface Props {
@@ -135,8 +135,9 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
       setJustAdded(true);
       window.setTimeout(() => setJustAdded(false), 2500);
       router.refresh();
-    } catch {
-      setMessage("Sepete eklenemedi, tekrar deneyin.");
+    } catch (err) {
+      // Sunucu mesajı (ör. sepet satır sınırı, beden/renk seçimi) gösterilir.
+      setMessage(err instanceof ClientApiError ? err.message : "Sepete eklenemedi, tekrar deneyin.");
     } finally {
       setLoading(false);
     }
@@ -151,15 +152,19 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
     setBuyNowLoading(true);
     setMessage(null);
     try {
+      // bkz. satın alma denetimi PF-17: "Hemen Al" sepetteki aynı satırın
+      // adedine EKLEMEZ, seçilen adede eşitler (sepette 2 adet varken 1 adet
+      // "Hemen Al" 3 adet tahsil ediyordu).
       await mutateJson<CartResponse>("/cart/items", "POST", {
         productId,
         variantId: matchedVariant?.id,
         quantity,
+        mode: "set",
       });
       const key = `${productId}:${matchedVariant?.id ?? 0}`;
       router.push(`/odeme?selected=${encodeURIComponent(key)}`);
-    } catch {
-      setMessage("Sepete eklenemedi, tekrar deneyin.");
+    } catch (err) {
+      setMessage(err instanceof ClientApiError ? err.message : "Sepete eklenemedi, tekrar deneyin.");
       setBuyNowLoading(false);
     }
   }

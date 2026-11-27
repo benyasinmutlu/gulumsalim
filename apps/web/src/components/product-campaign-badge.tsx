@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { fetchJson } from "@/lib/client-api";
-import { bestCampaignForProduct } from "@/lib/campaign-match";
+import { bestCampaignForProduct, CAMPAIGN_STACKING_NOTE } from "@/lib/campaign-match";
 import type { ActiveCampaign } from "@/lib/types";
 
 const CAMPAIGN_CACHE_TTL_MS = 60_000;
@@ -59,8 +59,14 @@ export default function ProductCampaignBadge({
         {campaign.minOrderAmount !== null && (
           <small>Minimum {campaign.minOrderAmount.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺ sepet tutarında geçerlidir.</small>
         )}
+        {/* bkz. satın alma denetimi PF-7: tek kampanya kuralı açıkça yazılır. */}
+        <small>{CAMPAIGN_STACKING_NOTE}</small>
       </div>
     );
   }
-  return <span className="badge badge-campaign">%{campaign.value} KAMPANYA</span>;
+  return (
+    <span className="badge badge-campaign" title={CAMPAIGN_STACKING_NOTE}>
+      %{campaign.value} KAMPANYA
+    </span>
+  );
 }

@@ -79,7 +79,10 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
       <div className="order-card-header order-detail-header-card">
         <div className="order-card-header-left">
           <span className="order-number">Sipariş #{order.orderNumber}</span>
-          <span className="order-date">{new Date(order.createdAt).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" })}</span>
+          <span className="order-date">
+            {/* bkz. satın alma denetimi PF-8: sunucu UTC'de render ediyor. */}
+            {new Date(order.createdAt).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Istanbul" })}
+          </span>
         </div>
         <span className={`status-badge ${badge.className}`}>{badge.label}</span>
       </div>
@@ -119,7 +122,9 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
                 {item.productNameSnapshot}
               </Link>
               <div className="order-item-meta">
-                {item.vendorStoreName} · {item.quantity} adet ·{" "}
+                {/* bkz. satın alma denetimi PF-12: seçilen beden/renk. */}
+                {item.vendorStoreName} · {item.variantLabel ? `${item.variantLabel} · ` : ""}
+                {item.quantity} adet ·{" "}
                 <span className={`status-badge status-badge-sm status-${item.vendorStatus}`}>
                   {ITEM_STATUS_LABEL[item.vendorStatus] ?? item.vendorStatus}
                 </span>
@@ -156,9 +161,18 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
           <span>Ara Toplam</span>
           <span>{Number(order.subtotal).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
         </div>
+        {/* bkz. satın alma denetimi PF-6: indirim satırı olmadan toplam tutmuyordu. */}
+        {Number(order.discountAmount) > 0 && (
+          <div className="order-summary-row">
+            <span>{order.discountLabel ?? "İndirim"}</span>
+            <span>-{Number(order.discountAmount).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
+          </div>
+        )}
         <div className="order-summary-row">
           <span>Kargo</span>
-          <span>{Number(order.shippingFee).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
+          <span>
+            {Number(order.shippingFee) === 0 ? "Ücretsiz" : `${Number(order.shippingFee).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺`}
+          </span>
         </div>
         <div className="order-summary-row total">
           <span>Toplam</span>
