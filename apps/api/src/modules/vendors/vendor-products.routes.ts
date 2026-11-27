@@ -16,7 +16,9 @@ import { assertProductReadyForPublication, ProductNotReadyError } from "../catal
 import { isProductUnderAdminTakedown } from "../catalog/product-moderation.repository";
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
 import { compareAtPriceProblem } from "../product-intelligence/normalize/discount";
+import { hasVariantIdentity, variantPriceProblem } from "./vendor-products.rules";
 import {
+  DuplicateVariantError,
   deleteProductImageById,
   deleteProductVariant,
   deleteVendorProduct,
@@ -507,24 +509,53 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     return reply.send(await listProductVariants(id));
   });
 
+  // bkz. listeleme denetimi PL-16: bireysel satıcı "tek parça, stok 1"
+  // modelindedir (arayüz varyant kartını hiç göstermiyor); varyant API'si bu
+  // kuralı doğrudan istekle aşmanın tek yoluydu (stok 1.000.000'a kadar).
+  const individualVariantMessage = "Bireysel satıcılar beden/renk seçeneği ekleyemez; ürününüz tek parça olarak satılır.";
+
   app.post("/vendor/products/:id/variants", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const { id } = productIdParamsSchema.parse(request.params);
     const product = await findVendorProduct(request.session.vendorId!, id);
     if (!product) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }
+    const vendor = await findVendorById(request.session.vendorId!);
+    if (vendor?.vendorType === "individual") {
+      return reply.status(403).send({ error: { message: individualVariantMessage } });
+    }
     const input = createVariantSchema.parse(request.body);
-    const variant = await insertProductVariant(id, {
-      sku: input.sku,
-      size: input.size,
-      color: input.color,
-      priceOverride: input.priceOverride?.toFixed(2),
-      stock: input.stock,
-      weightGrams: input.weightGrams,
-      widthCm: input.widthCm?.toFixed(1),
-      heightCm: input.heightCm?.toFixed(1),
-      lengthCm: input.lengthCm?.toFixed(1),
-    });
+    // bkz. listeleme denetimi PL-11: ne beden ne renk olan seçenek anlamsız.
+    if (!hasVariantIdentity(input.size, input.color)) {
+      return reply.status(400).send({ error: { message: "Seçenek için beden veya renkten en az birini girin." } });
+    }
+    const priceError = variantPriceProblem(
+      input.priceOverride,
+      Number(product.basePrice),
+      product.compareAtPrice !== null ? Number(product.compareAtPrice) : null,
+    );
+    if (priceError) {
+      return reply.status(400).send({ error: { code: "variant_price", message: priceError } });
+    }
+    let variant;
+    try {
+      variant = await insertProductVariant(id, {
+        sku: input.sku,
+        size: input.size,
+        color: input.color,
+        priceOverride: input.priceOverride?.toFixed(2),
+        stock: input.stock,
+        weightGrams: input.weightGrams,
+        widthCm: input.widthCm?.toFixed(1),
+        heightCm: input.heightCm?.toFixed(1),
+        lengthCm: input.lengthCm?.toFixed(1),
+      });
+    } catch (err) {
+      if (err instanceof DuplicateVariantError) {
+        return reply.status(409).send({ error: { message: "Bu beden/renk seçeneği zaten var; stoğunu tablodan güncelleyin." } });
+      }
+      throw err;
+    }
     syncProductToIndex(id).catch(() => {});
     return reply.status(201).send(variant);
   });
@@ -535,17 +566,42 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const { id, variantId } = productVariantParamsSchema.parse(request.params);
       const owned = await findVariantOwnedByVendor(request.session.vendorId!, variantId);
-      if (!owned) {
+      // bkz. listeleme denetimi PL-26: varyant URL'deki ürüne ait olmalı.
+      if (!owned || owned.productId !== id) {
         return reply.status(404).send({ error: { message: "Varyant bulunamadı" } });
       }
+      const vendor = await findVendorById(request.session.vendorId!);
+      if (vendor?.vendorType === "individual") {
+        return reply.status(403).send({ error: { message: individualVariantMessage } });
+      }
       const input = updateVariantSchema.parse(request.body);
-      const updated = await updateProductVariant(variantId, {
-        ...input,
-        priceOverride: input.priceOverride?.toFixed(2),
-        widthCm: input.widthCm?.toFixed(1),
-        heightCm: input.heightCm?.toFixed(1),
-        lengthCm: input.lengthCm?.toFixed(1),
-      });
+      if (input.priceOverride !== undefined) {
+        const product = await findVendorProduct(request.session.vendorId!, id);
+        if (!product) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+        const priceError = variantPriceProblem(
+          input.priceOverride,
+          Number(product.basePrice),
+          product.compareAtPrice !== null ? Number(product.compareAtPrice) : null,
+        );
+        if (priceError) {
+          return reply.status(400).send({ error: { code: "variant_price", message: priceError } });
+        }
+      }
+      let updated;
+      try {
+        updated = await updateProductVariant(variantId, {
+          ...input,
+          priceOverride: input.priceOverride?.toFixed(2),
+          widthCm: input.widthCm?.toFixed(1),
+          heightCm: input.heightCm?.toFixed(1),
+          lengthCm: input.lengthCm?.toFixed(1),
+        });
+      } catch (err) {
+        if (err instanceof DuplicateVariantError) {
+          return reply.status(409).send({ error: { message: "Bu ürünün aynı beden/renk seçeneği zaten var." } });
+        }
+        throw err;
+      }
       syncProductToIndex(id).catch(() => {});
       return reply.send(updated);
     },
@@ -557,10 +613,21 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const { id, variantId } = productVariantParamsSchema.parse(request.params);
       const owned = await findVariantOwnedByVendor(request.session.vendorId!, variantId);
-      if (!owned) {
+      // bkz. listeleme denetimi PL-26: varyant URL'deki ürüne ait olmalı.
+      if (!owned || owned.productId !== id) {
         return reply.status(404).send({ error: { message: "Varyant bulunamadı" } });
       }
-      await deleteProductVariant(variantId);
+      // bkz. listeleme denetimi PL-9: bağımlı kayıt varsa 500 yerine açık 409.
+      const result = await deleteProductVariant(variantId);
+      if (result.status === "blocked") {
+        const message =
+          result.reason === "orders"
+            ? "Bu seçenek daha önce sipariş edildiği için silinemez. Satıştan kaldırmak için stoğunu 0 yapın."
+            : result.reason === "feed"
+              ? "Bu seçenek bir XML/feed kaynağından geliyor; önce kaynaktan kaldırın ya da stoğunu 0 yapın."
+              : "Bu seçenek bir pazaryeri kanal eşleşmesinde kullanılıyor; önce eşleşmeyi kaldırın ya da stoğunu 0 yapın.";
+        return reply.status(409).send({ error: { code: `variant_in_use_${result.reason}`, message } });
+      }
       syncProductToIndex(id).catch(() => {});
       return reply.send({ ok: true });
     },
