@@ -5,6 +5,7 @@ import FavoriteButton from "./favorite-button";
 import ProductCardImage from "./product-card-image";
 import StarRating from "./star-rating";
 import ProductCampaignBadge from "./product-campaign-badge";
+import { discountBadgeText, formatPriceLabel, formatTry, priceDisplay } from "../lib/price-display";
 
 const NEW_THRESHOLD_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -20,10 +21,10 @@ export default function ProductCard({
 }) {
   // bkz. listeleme denetimi PL-5: eski fiyat yalnız güncel fiyattan gerçekten
   // yüksekse gösterilir (feed kampanyası bitince "200 ₺ ~~150 ₺~~" çıkıyordu).
-  const hasOldPrice = product.compareAtPrice !== null && Number(product.compareAtPrice) > Number(product.basePrice);
-  const discountPercent = hasOldPrice
-    ? Math.round((1 - Number(product.basePrice) / Number(product.compareAtPrice)) * 100)
-    : null;
+  // PL-13: "güncel fiyat" sepetin tahsil ettiği varyant fiyatlarıdır - fiyatı
+  // seçeneğe göre değişen üründe aralık ve "%x'e varan" gösterilir.
+  const price = priceDisplay(product);
+  const discountText = discountBadgeText(price, "indirim")?.toLocaleUpperCase("tr-TR") ?? null;
   // Server component'te istek anına göre hesaplanır; istemcide yeniden
   // hesaplanmadığı için hydration farkı üretmez.
   // eslint-disable-next-line react-hooks/purity
@@ -43,9 +44,7 @@ export default function ProductCard({
         )}
         <div className="product-badges">
           <ProductCampaignBadge productId={product.id} categorySlug={product.categorySlug} vendorSlug={product.vendorSlug} />
-          {discountPercent !== null && discountPercent > 0 && (
-            <span className="badge badge-sale badge-sale-pulse">%{discountPercent} İNDİRİM</span>
-          )}
+          {discountText && <span className="badge badge-sale badge-sale-pulse">{discountText}</span>}
           {isNew && <span className="badge badge-new">YENİ</span>}
           {product.isSecondHand && <span className="badge badge-secondhand">2. EL</span>}
         </div>
@@ -77,14 +76,8 @@ export default function ProductCard({
           </div>
         )}
         <div className="product-price">
-          <span className="price-current">
-            {Number(product.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-          </span>
-          {hasOldPrice && (
-            <span className="price-old">
-              {Number(product.compareAtPrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-            </span>
-          )}
+          <span className="price-current">{formatPriceLabel(price)}</span>
+          {price.oldPrice !== null && <span className="price-old">{formatTry(price.oldPrice)} ₺</span>}
         </div>
         {/* bkz. kullanıcı isteği: "YAYINLANAN HİÇ BİR ÜRÜNDE KAÇ KERE
             SEPETE EKLENDİĞİ KAÇ KERE FAVORİLENDİĞİ KAÇ KERE BAKILDIĞINI

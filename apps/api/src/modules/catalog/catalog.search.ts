@@ -1,4 +1,5 @@
 import { meiliClient, PRODUCTS_INDEX } from "../../lib/meilisearch";
+import { meiliPriceFilter } from "./price-range";
 
 export interface SearchProductsParams {
   search?: string;
@@ -47,8 +48,9 @@ export function needsSearchIndex(params: Omit<SearchProductsParams, "page" | "li
 }
 
 const SORT_MAP: Record<NonNullable<SearchProductsParams["sort"]>, string[]> = {
-  "price-asc": ["basePrice:asc"],
-  "price-desc": ["basePrice:desc"],
+  // bkz. listeleme denetimi PL-13: kartta gösterilen etkin en düşük fiyat.
+  "price-asc": ["minPrice:asc"],
+  "price-desc": ["minPrice:desc"],
   newest: ["createdAt:desc"],
   popular: ["avgRating:desc"],
   best_selling: ["salesCount:desc"],
@@ -71,8 +73,8 @@ export async function getProductFacets(params: Omit<SearchProductsParams, "page"
   if (params.size) filters.push(`sizes = ${JSON.stringify(params.size)}`);
   if (params.sizes?.length) filters.push(`inStockSizes IN [${params.sizes.map((s) => JSON.stringify(s)).join(", ")}]`);
   if (params.minRating !== undefined) filters.push(`avgRating >= ${params.minRating}`);
-  if (params.minPrice !== undefined) filters.push(`basePrice >= ${params.minPrice}`);
-  if (params.maxPrice !== undefined) filters.push(`basePrice <= ${params.maxPrice}`);
+  if (params.minPrice !== undefined) filters.push(meiliPriceFilter(">=", params.minPrice));
+  if (params.maxPrice !== undefined) filters.push(meiliPriceFilter("<=", params.maxPrice));
   if (params.saleOnly) filters.push("onSale = true");
   if (params.secondHand) filters.push("isSecondHand = true");
   if (params.condition) filters.push(`condition = ${JSON.stringify(params.condition)}`);
@@ -104,8 +106,8 @@ export async function searchProducts(params: SearchProductsParams) {
   if (params.color) filters.push(`colors = ${JSON.stringify(params.color)}`);
   if (params.brand) filters.push(`brand = ${JSON.stringify(params.brand)}`);
   if (params.minRating !== undefined) filters.push(`avgRating >= ${params.minRating}`);
-  if (params.minPrice !== undefined) filters.push(`basePrice >= ${params.minPrice}`);
-  if (params.maxPrice !== undefined) filters.push(`basePrice <= ${params.maxPrice}`);
+  if (params.minPrice !== undefined) filters.push(meiliPriceFilter(">=", params.minPrice));
+  if (params.maxPrice !== undefined) filters.push(meiliPriceFilter("<=", params.maxPrice));
   if (params.saleOnly) filters.push("onSale = true");
   if (params.secondHand) filters.push("isSecondHand = true");
   if (params.condition) filters.push(`condition = ${JSON.stringify(params.condition)}`);
@@ -128,6 +130,9 @@ export async function searchProducts(params: SearchProductsParams) {
     name: doc.name,
     slug: doc.slug,
     basePrice: doc.basePrice.toFixed(2),
+    // bkz. listeleme denetimi PL-13: reindex öncesi eski dokümanda alan yok.
+    minPrice: (doc.minPrice ?? doc.basePrice).toFixed(2),
+    maxPrice: (doc.maxPrice ?? doc.basePrice).toFixed(2),
     compareAtPrice: doc.compareAtPrice !== null ? doc.compareAtPrice.toFixed(2) : null,
     createdAt: new Date(doc.createdAt).toISOString(),
     vendorStoreName: doc.vendorName,
@@ -161,6 +166,8 @@ interface MeiliProductDoc {
   name: string;
   slug: string;
   basePrice: number;
+  minPrice?: number;
+  maxPrice?: number;
   compareAtPrice: number | null;
   createdAt: number;
   vendorName: string;

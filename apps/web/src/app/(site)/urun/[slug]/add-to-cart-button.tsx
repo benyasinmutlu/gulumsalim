@@ -8,7 +8,13 @@ import type { CartResponse, ProductVariant } from "@/lib/types";
 interface Props {
   productId: number;
   variants: ProductVariant[];
+  // Ürünün basePrice'ı - varyantın priceOverride'ı yoksa tahsil edilen fiyat.
   price: number;
+  // bkz. listeleme denetimi PL-13: seçenek eşleşmediğinde gösterilecek etkin
+  // fiyat etiketi ("100,00 – 150,00 ₺") ve fiyatın seçeneğe göre değişip
+  // değişmediği.
+  priceLabel: string;
+  priceVaries: boolean;
   // bkz. kullanıcı isteği (2026-08-03): "kurumsal satıcıların stokları
   // zorunlu olarak girilmeli bireysel satıcıların ise stoğu 1 olacak" -
   // varyantsız ürünlerde artık gerçek bir stok var, sadece variants boşken
@@ -89,7 +95,7 @@ function SizeChartModal({
 
 // gulumsalim.com'daki .detail-options / .size-options / .quantity-selector
 // yapısının birebir karşılığı.
-export default function AddToCartButton({ productId, variants, price, stock, sizeChart }: Props) {
+export default function AddToCartButton({ productId, variants, price, priceLabel, priceVaries, stock, sizeChart }: Props) {
   const router = useRouter();
   const sizes = useMemo(() => [...new Set(variants.map((v) => v.size).filter((s): s is string => !!s))], [variants]);
   const colors = useMemo(() => [...new Set(variants.map((v) => v.color).filter((c): c is string => !!c))], [variants]);
@@ -112,6 +118,18 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
       )
     : undefined;
   const outOfStock = hasVariants ? !matchedVariant || matchedVariant.stock <= 0 : stock <= 0;
+  // bkz. listeleme denetimi PL-13: sepetin tahsil ettiği fiyat (cart.service.ts
+  // `priceOverride ?? basePrice`). Mobil yapışkan bar seçili seçeneğin
+  // fiyatını gösterir; seçenek eşleşmiyorsa ürünün fiyat aralığı.
+  const selectedPrice = matchedVariant
+    ? matchedVariant.priceOverride !== null
+      ? Number(matchedVariant.priceOverride)
+      : price
+    : hasVariants
+      ? null
+      : price;
+  const selectedPriceLabel =
+    selectedPrice !== null ? `${selectedPrice.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺` : priceLabel;
   // bkz. kullanıcı isteği: "stok durumu sürekli kontrol ettirilmeli ... 14
   // tane şort etek var 30 tane alabiliyorum bu olmamalı" - varyantlı
   // ürünlerde miktar seçili varyantın gerçek stoğuyla sınırlanır. Varyantsız
@@ -215,9 +233,9 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
         </div>
       )}
 
-      {matchedVariant?.priceOverride && (
+      {matchedVariant && (priceVaries || matchedVariant.priceOverride !== null) && (
         <p style={{ fontSize: "0.85rem", color: "var(--color-text-light)", marginBottom: "0.75rem" }}>
-          Bu seçenek için fiyat: {Number(matchedVariant.priceOverride).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
+          Bu seçenek için fiyat: {selectedPriceLabel}
         </p>
       )}
 
@@ -291,7 +309,7 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
         yukarıdaki butonla state/davranış tutarlı olsun. */}
     <div className="mobile-sticky-buy">
       <div className="mobile-sticky-buy-price">
-        <span className="price-current">{price.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
+        <span className="price-current">{selectedPriceLabel}</span>
       </div>
       <button
         className={`btn btn-lg ${justAdded ? "btn-added" : "btn-primary"}`}

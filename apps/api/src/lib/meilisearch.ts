@@ -48,9 +48,13 @@ export async function ensureProductsIndex() {
     // yalnız sortable iken Meilisearch'te invalid_search_filter ile
     // reddediliyordu; filtrelenebilir listede de olmaları gerekir.
     "basePrice", "avgRating",
+    // bkz. listeleme denetimi PL-13: fiyat filtresi/sıralaması varyant
+    // fiyatlarının en düşüğüne (minPrice) göre; basePrice reindex öncesi
+    // eski dokümanlar için yedek filtre olarak kalır (bkz. price-range.ts).
+    "minPrice",
   ]);
   await index.updateSortableAttributes([
-    "basePrice", "createdAt", "avgRating",
+    "basePrice", "minPrice", "createdAt", "avgRating",
     // bkz. denetim raporu madde 12: "En çok satan / En çok beğenilen / En yüksek indirim".
     "salesCount", "favoriteCount", "discountPercent",
   ]);

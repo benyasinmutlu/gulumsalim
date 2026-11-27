@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { fetchJson } from "../lib/client-api";
 import { productUrl, type Category, type ProductListItem, type ProductListResponse, type SearchSuggestion } from "../lib/types";
+import { formatPriceLabel, priceDisplay } from "../lib/price-display";
 
 // bkz. kullanıcı isteği: "arama yerinde efekt ile yazı yazılıp silinsin
 // ürünler kategoriler vs olsun" → "websitesindeki ürünleri mağazaları
@@ -233,9 +234,10 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
               </div>
               <div className="ss-popular-products">
                 {popularProducts.map((p) => {
-                  const discountPercent = p.compareAtPrice
-                    ? Math.round((1 - Number(p.basePrice) / Number(p.compareAtPrice)) * 100)
-                    : null;
+                  // bkz. listeleme denetimi PL-13: etkin varyant fiyatı; aralıklı
+                  // üründe küçük "%x" rozeti "x'e varan" diyemediği için gösterilmez.
+                  const price = priceDisplay(p);
+                  const discountPercent = price.isRange ? null : price.discountPercent;
                   return (
                     <Link
                       key={p.id}
@@ -255,9 +257,7 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
                         )}
                       </span>
                       <span className="ss-popular-product-name">{p.name}</span>
-                      <span className="ss-popular-product-price">
-                        {Number(p.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-                      </span>
+                      <span className="ss-popular-product-price">{formatPriceLabel(price)}</span>
                     </Link>
                   );
                 })}
@@ -352,7 +352,7 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
                   <div className="ss-prod-info">
                     <span className="ss-prod-name">{s.name}</span>
                     <span className="ss-prod-price">
-                      {Number(s.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
+                      {formatPriceLabel(priceDisplay({ basePrice: s.basePrice, compareAtPrice: null, minPrice: s.minPrice, maxPrice: s.maxPrice }))}
                     </span>
                   </div>
                 </>

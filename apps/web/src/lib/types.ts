@@ -149,6 +149,10 @@ export interface ProductListItem {
   name: string;
   slug: string;
   basePrice: string;
+  // bkz. listeleme denetimi PL-13: varyant fiyatlarının etkin aralığı
+  // (`priceOverride ?? basePrice`). Gösterim için lib/price-display.ts.
+  minPrice?: string;
+  maxPrice?: string;
   compareAtPrice: string | null;
   createdAt: string;
   vendorStoreName: string;
@@ -1072,6 +1076,8 @@ export type SearchSuggestion =
       name: string;
       slug: string;
       basePrice: string;
+      minPrice?: string;
+      maxPrice?: string;
       categorySlug: string;
       primaryImageUrl: string | null;
     }

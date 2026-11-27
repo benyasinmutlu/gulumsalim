@@ -30,6 +30,18 @@ export const purchaseCountExpr = sql<number>`(SELECT COUNT(DISTINCT ${orders.cus
   Number,
 );
 
+// bkz. listeleme denetimi PL-13: sepetin tahsil ettiği etkin fiyat
+// (`priceOverride ?? basePrice`, bkz. cart.service.ts) ürünün tüm
+// varyantları üzerinden; varyantsız üründe basePrice. Meili dokümanındaki
+// minPrice/maxPrice (search-index.service.ts, price-range.ts) ile aynı kural.
+// numeric -> string döner (basePrice gibi "100.00"), çevirim çağıranda değil
+// web'de yapılır - liste sözleşmesindeki diğer fiyat alanlarıyla aynı.
+function variantPriceAggregate(fn: "MIN" | "MAX") {
+  return sql<string>`COALESCE((SELECT ${sql.raw(fn)}(COALESCE(${productVariants.priceOverride}, ${outer(products.basePrice)})) FROM ${productVariants} WHERE ${productVariants.productId} = ${outer(products.id)}), ${outer(products.basePrice)})`;
+}
+export const minPriceExpr = variantPriceAggregate("MIN");
+export const maxPriceExpr = variantPriceAggregate("MAX");
+
 function attachRatings<T extends { avgRating: string | null; reviewCount: number }>(
   rows: T[],
 ): (Omit<T, "avgRating"> & { avgRating: number | null })[] {
@@ -81,6 +93,8 @@ export async function listFavoritesByCustomer(customerId: number, vendorId?: num
       name: products.name,
       slug: products.slug,
       basePrice: products.basePrice,
+      minPrice: minPriceExpr,
+      maxPrice: maxPriceExpr,
       compareAtPrice: products.compareAtPrice,
       createdAt: products.createdAt,
       vendorStoreName: vendors.storeName,
@@ -191,8 +205,9 @@ export async function listActiveProducts(params: ListProductsParams) {
   const conditions: SQL[] = [eq(products.status, "active"), eq(vendors.status, "active")];
   if (params.categoryIds?.length) conditions.push(inArray(products.categoryId, params.categoryIds));
   if (params.vendorId !== undefined) conditions.push(eq(products.vendorId, params.vendorId));
-  if (params.minPrice !== undefined) conditions.push(gte(products.basePrice, String(params.minPrice)));
-  if (params.maxPrice !== undefined) conditions.push(lte(products.basePrice, String(params.maxPrice)));
+  // bkz. listeleme denetimi PL-13: kartta gösterilen etkin en düşük fiyata göre.
+  if (params.minPrice !== undefined) conditions.push(gte(minPriceExpr, String(params.minPrice)));
+  if (params.maxPrice !== undefined) conditions.push(lte(minPriceExpr, String(params.maxPrice)));
   // Bu sade gözatma yolu kasıtlı olarak ILIKE kullanır - tam metin arama/facet
   // filtreleri istendiğinde catalog.service.ts isteği Meilisearch'e yönlendirir
   // (bkz. needsSearchIndex/catalog.search.ts), bu fonksiyona hiç uğramaz.
@@ -200,14 +215,15 @@ export async function listActiveProducts(params: ListProductsParams) {
   // bkz. listeleme denetimi PL-5: eski fiyat güncel fiyatın altına düştüyse
   // (ör. feed kampanyası bitti) ürün "İndirimli Ürünler"de kalmasın - Meili
   // dokümanındaki onSale (search-index.service.ts) ile aynı kural.
-  if (params.saleOnly) conditions.push(sql`${products.compareAtPrice} > ${products.basePrice}`);
+  // PL-13: indirim, varyantların en düşük etkin fiyatına göre ("%x'e varan").
+  if (params.saleOnly) conditions.push(sql`${products.compareAtPrice} > ${minPriceExpr}`);
   // bkz. kullanıcı isteği (2026-08-02): "İndirim Oranlarına Göre Keşfet" -
   // gerçek indirim yüzdesi doğrudan basePrice/compareAtPrice'tan hesaplanır
   // (sahte/şişirilmiş bir "indirim yüzdesi" alanı DB'de tutulmuyor - tek
   // doğruluk kaynağı gerçek fiyat farkı).
   if (params.minDiscountPercent !== undefined) {
     conditions.push(
-      sql`${products.compareAtPrice} > ${products.basePrice} AND (${products.compareAtPrice} - ${products.basePrice}) / ${products.compareAtPrice} >= ${params.minDiscountPercent / 100}`,
+      sql`${products.compareAtPrice} > ${minPriceExpr} AND (${products.compareAtPrice} - ${minPriceExpr}) / ${products.compareAtPrice} >= ${params.minDiscountPercent / 100}`,
     );
   }
   if (params.secondHand) conditions.push(eq(products.isSecondHand, true));
@@ -229,6 +245,8 @@ export async function listActiveProducts(params: ListProductsParams) {
       name: products.name,
       slug: products.slug,
       basePrice: products.basePrice,
+      minPrice: minPriceExpr,
+      maxPrice: maxPriceExpr,
       compareAtPrice: products.compareAtPrice,
       createdAt: products.createdAt,
       vendorStoreName: vendors.storeName,
@@ -307,6 +325,8 @@ export async function findProductsByIds(ids: number[]) {
       name: products.name,
       slug: products.slug,
       basePrice: products.basePrice,
+      minPrice: minPriceExpr,
+      maxPrice: maxPriceExpr,
       compareAtPrice: products.compareAtPrice,
       createdAt: products.createdAt,
       vendorStoreName: vendors.storeName,

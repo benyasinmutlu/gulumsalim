@@ -18,6 +18,7 @@ import FollowButton from "@/components/follow-button";
 import FollowerCountStat from "@/components/follower-count-stat";
 import QuestionHelpfulButton from "@/components/question-helpful-button";
 import { CONDITION_LABELS } from "@/lib/product-condition";
+import { discountBadgeText, formatPriceLabel, formatTry, priceDisplay, variantPriceRange } from "@/lib/price-display";
 
 export async function getProduct(slug: string): Promise<ProductDetail | null> {
   const res = await apiFetch(`/products/${slug}`);
@@ -181,6 +182,17 @@ export default async function ProductDetailView({
   // önceki halinde sadece isim/açıklama/fiyat vardı, puan/stok/marka/görsel
   // eksikti (bkz. kullanıcı geri bildirimi: "seo mantığı olmalı").
   const totalStock = product.variants.length > 0 ? product.variants.reduce((sum, v) => sum + v.stock, 0) : product.stock;
+  // bkz. listeleme denetimi PL-13: sepet her seçeneği `priceOverride ??
+  // basePrice` ile tahsil eder - fiyat ve indirim buna göre gösterilir,
+  // seçeneğe göre değişiyorsa Google'a AggregateOffer (low/high) verilir.
+  const priceRange = variantPriceRange(product.basePrice, product.variants);
+  const price = priceDisplay({ basePrice: product.basePrice, compareAtPrice: product.compareAtPrice, ...priceRange });
+  // PL-5: eski fiyat yalnız gerçekten yüksekse; aralıkta üstü çizili fiyat
+  // yerine "%x'e varan" rozeti (bkz. price-display.ts, product-card.tsx).
+  const discountText = discountBadgeText(price);
+  const offerUrl = `${SITE_ORIGIN}/${category?.slug ?? "urun"}/${product.slug}`;
+  const offerAvailability = totalStock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock";
+  const offerSeller = { "@type": "Organization", name: product.vendorStoreName };
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -189,14 +201,25 @@ export default async function ProductDetailView({
     sku: product.variants[0]?.sku,
     brand: product.brand ? { "@type": "Brand", name: product.brand } : undefined,
     image: product.images.map((img) => img.url),
-    offers: {
-      "@type": "Offer",
-      url: `${SITE_ORIGIN}/${category?.slug ?? "urun"}/${product.slug}`,
-      price: product.basePrice,
-      priceCurrency: "TRY",
-      availability: totalStock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
-      seller: { "@type": "Organization", name: product.vendorStoreName },
-    },
+    offers: price.isRange
+      ? {
+          "@type": "AggregateOffer",
+          url: offerUrl,
+          lowPrice: priceRange.minPrice,
+          highPrice: priceRange.maxPrice,
+          offerCount: product.variants.length,
+          priceCurrency: "TRY",
+          availability: offerAvailability,
+          seller: offerSeller,
+        }
+      : {
+          "@type": "Offer",
+          url: offerUrl,
+          price: priceRange.minPrice,
+          priceCurrency: "TRY",
+          availability: offerAvailability,
+          seller: offerSeller,
+        },
     ...(summary.total > 0 && {
       aggregateRating: {
         "@type": "AggregateRating",
@@ -228,13 +251,6 @@ export default async function ProductDetailView({
     })),
   };
   const serializedBreadcrumbJsonLd = JSON.stringify(breadcrumbJsonLd).replace(/</g, "\\u003c");
-
-  // bkz. listeleme denetimi PL-5: eski fiyat yalnız güncel fiyattan gerçekten
-  // yüksekse gösterilir (bkz. product-card.tsx aynı kural).
-  const hasOldPrice = product.compareAtPrice !== null && Number(product.compareAtPrice) > Number(product.basePrice);
-  const discountPercent = hasOldPrice
-    ? Math.round((1 - Number(product.basePrice) / Number(product.compareAtPrice)) * 100)
-    : null;
 
   return (
     <main className="main-content">
@@ -340,17 +356,9 @@ export default async function ProductDetailView({
               )}
 
               <div className="detail-price">
-                <span className="price-current">
-                  {Number(product.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-                </span>
-                {hasOldPrice && (
-                  <span className="price-old">
-                    {Number(product.compareAtPrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-                  </span>
-                )}
-                {discountPercent !== null && discountPercent > 0 && (
-                  <span className="badge badge-sale">%{discountPercent} İndirim</span>
-                )}
+                <span className="price-current">{formatPriceLabel(price)}</span>
+                {price.oldPrice !== null && <span className="price-old">{formatTry(price.oldPrice)} ₺</span>}
+                {discountText && <span className="badge badge-sale">{discountText}</span>}
               </div>
 
               <ProductCampaignBadge
@@ -390,6 +398,8 @@ export default async function ProductDetailView({
                 productId={product.id}
                 variants={product.variants}
                 price={Number(product.basePrice)}
+                priceLabel={formatPriceLabel(price)}
+                priceVaries={price.isRange}
                 stock={product.stock}
                 sizeChart={product.sizeChart}
               />

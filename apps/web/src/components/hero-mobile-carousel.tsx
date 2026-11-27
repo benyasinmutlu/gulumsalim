@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import Link from "next/link";
 import type { ProductListItem } from "../lib/types";
 import { productUrl } from "../lib/types";
+import { formatPriceLabel, priceDisplay } from "../lib/price-display";
 
 // bkz. kullanıcı isteği: "sola kaydırma otomatik olsun 2 saniyede bir ...
 // o kutunun dışına çıksın ürünler kayarken" - HeroMobileGrid'in eski renkli/
@@ -50,9 +51,7 @@ export default function HeroMobileCarousel({ products }: { products: ProductList
           </div>
           <div className="hero-mobile-carousel-tile-body">
             <div className="hero-mobile-carousel-tile-name">{p.name}</div>
-            <div className="hero-mobile-carousel-tile-price">
-              {Number(p.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-            </div>
+            <div className="hero-mobile-carousel-tile-price">{formatPriceLabel(priceDisplay(p))}</div>
           </div>
         </Link>
       ))}
