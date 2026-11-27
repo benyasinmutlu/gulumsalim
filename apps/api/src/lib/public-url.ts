@@ -36,3 +36,22 @@ export const externalHttpUrlSchema = z
   .string()
   .max(2048)
   .refine((value) => normalizeExternalHttpUrl(value) !== null, "Yalnız HTTP(S) bağlantısı kullanılabilir");
+
+// bkz. mağaza denetimi VB-14: vitrin "Instagram/TikTok/YouTube" kartı olarak
+// gösterilen sosyal gönderi bağlantısı, seçilen platformun alan adına (ve
+// alt alan adlarına: www., m., vm. ...) bağlı olmalı - aksi halde kart
+// herhangi bir dış siteye (oltalama/platform dışı satış) yönlendirebiliyordu.
+export const SOCIAL_PLATFORM_HOSTS = {
+  instagram: ["instagram.com"],
+  tiktok: ["tiktok.com"],
+  youtube: ["youtube.com", "youtu.be"],
+} as const satisfies Record<string, readonly string[]>;
+
+export type SocialPlatform = keyof typeof SOCIAL_PLATFORM_HOSTS;
+
+export function isSocialPlatformUrl(platform: SocialPlatform, value: string): boolean {
+  const normalized = normalizeExternalHttpUrl(value);
+  if (!normalized) return false;
+  const hostname = new URL(normalized).hostname.toLowerCase().replace(/\.$/, "");
+  return SOCIAL_PLATFORM_HOSTS[platform].some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
+}

@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { orderListQuerySchema } from "./vendor-orders.schemas";
+import { orderListQuerySchema, vendorRefundDecisionSchema } from "./vendor-orders.schemas";
+
+// bkz. magaza denetimi VB-14.
+describe("vendorRefundDecisionSchema", () => {
+  it("rejects contact details in the vendor note", () => {
+    for (const vendorNote of ["Bana 0555 123 45 67 numarasindan ulasin", "iade icin satici@example.com yazin", "TR33 0006 1005 1978 6457 8413 26"]) {
+      expect(vendorRefundDecisionSchema.safeParse({ action: "reject", vendorNote }).success).toBe(false);
+    }
+  });
+
+  it("accepts an ordinary note or no note", () => {
+    expect(vendorRefundDecisionSchema.safeParse({ action: "reject", vendorNote: "Urun kullanilmis olarak geldi" }).success).toBe(true);
+    expect(vendorRefundDecisionSchema.safeParse({ action: "approve" }).success).toBe(true);
+  });
+});
 
 describe("orderListQuerySchema", () => {
   it("defaults sort to newest and leaves filters undefined", () => {
