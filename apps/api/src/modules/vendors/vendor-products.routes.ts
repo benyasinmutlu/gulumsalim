@@ -280,6 +280,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     // "öncesi" durumla kıyaslanması gerekiyor - aşağıdaki kontrol bloklarının
     // tekrar tekrar aynı ürünü çekmesini önlemek için burada bir kez alınır.
     const current = await findVendorProduct(request.session.vendorId!, id);
+    // bkz. listeleme denetimi PL-23: sahiplik bilinmeden yayın-hazırlık
+    // kontrolü çalışıp BAŞKA satıcının ürününün eksiklerini (görsel/stok)
+    // 400 mesajında sızdırıyordu - ürün bu satıcının değilse hemen 404.
+    if (!current) {
+      return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    }
 
     // bkz. listeleme denetimi PL-10: istenen adres başka üründeyse 409 yerine
     // kısa son ek eklenir (yanıttaki slug gerçek adrestir).
@@ -356,7 +362,13 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         }
       }
       try {
-        await assertProductReadyForPublication(id, { stock: input.stock, hasDefect: input.hasDefect });
+        // bkz. listeleme denetimi PL-24: bireysel satıcının stock alanı
+        // yoksayıldığı için (aşağıda) hazırlık kontrolünde de kullanılmaz -
+        // aksi halde satılmış (stok 0) tek parça "stock:1" ile yeniden açılıyordu.
+        await assertProductReadyForPublication(id, {
+          stock: vendor?.vendorType === "individual" ? undefined : input.stock,
+          hasDefect: input.hasDefect,
+        });
       } catch (err) {
         if (err instanceof ProductNotReadyError) {
           return reply.status(400).send({ error: { code: "product_incomplete", message: err.message, details: { issues: err.issues } } });

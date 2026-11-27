@@ -72,7 +72,10 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
   // sade kategori/fiyat gözatma mevcut Postgres keyset sorgusunda kalır
   // (1M+ üründe OFFSET'ten daha ölçeklenebilir).
   if (needsSearchIndex(filterParams)) {
-    const page = query.cursor ? Number(query.cursor) : 0;
+    // bkz. listeleme denetimi PL-20: Meili yolunda cursor bir sayfa numarasıdır;
+    // bozuk/başka yoldan kalma değer (NaN) offset'i bozuyordu -> ilk sayfa.
+    const requestedPage = query.cursor ? Number(query.cursor) : 0;
+    const page = Number.isSafeInteger(requestedPage) && requestedPage >= 0 ? requestedPage : 0;
     const { items, hasMore } = await searchProducts({ ...filterParams, page, limit: query.limit });
     // Meilisearch dokümanı favori/satış/görüntülenme sayaçlarını taşımaz
     // (bkz. catalog.repository.ts fetchSocialProofByIds yorumu) - burada
@@ -88,7 +91,11 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
     return { items: enriched, nextCursor: hasMore ? String(page + 1) : null };
   }
 
-  const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+  // bkz. listeleme denetimi PL-20: elle üretilmiş {"id":1,"createdAt":"x"}
+  // Invalid Date ile Postgres hatasına (500) düşüyordu - geçersizse ilk sayfa.
+  const decodedCursor = query.cursor ? decodeCursor(query.cursor) : null;
+  const cursor =
+    decodedCursor && Number.isSafeInteger(decodedCursor.id) && !Number.isNaN(Date.parse(decodedCursor.createdAt)) ? decodedCursor : null;
 
   const rows = await listActiveProducts({
     categoryIds,

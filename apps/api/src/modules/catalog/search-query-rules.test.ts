@@ -30,3 +30,18 @@ describe("popular search recording", () => {
     expect(isAllowedSearchQuery("ipek şal")).toBe(true);
   });
 });
+
+// bkz. listeleme denetimi PL-19
+describe("queryBooleanSchema", () => {
+  it("treats only true/1/on as true and 'false' as false", async () => {
+    const { queryBooleanSchema, listProductsQuerySchema } = await import("./catalog.schemas");
+    expect(queryBooleanSchema.parse("true")).toBe(true);
+    expect(queryBooleanSchema.parse("1")).toBe(true);
+    expect(queryBooleanSchema.parse("false")).toBe(false);
+    expect(queryBooleanSchema.parse("0")).toBe(false);
+    expect(queryBooleanSchema.parse("")).toBeUndefined();
+    expect(queryBooleanSchema.parse(undefined)).toBeUndefined();
+    expect(listProductsQuerySchema.parse({ saleOnly: "false" }).saleOnly).toBe(false);
+    expect(listProductsQuerySchema.parse({ saleOnly: "true" }).saleOnly).toBe(true);
+  });
+});

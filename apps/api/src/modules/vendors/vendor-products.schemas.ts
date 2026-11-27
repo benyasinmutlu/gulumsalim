@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isShoutingTitle } from "../product-intelligence/normalize/text";
+import { queryBooleanSchema } from "../catalog/catalog.schemas";
 
 const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -144,7 +145,8 @@ export const productIdParamsSchema = z.object({
 // ucuna (POST /vendor/products/:id/images) bir sorgu parametresiyle
 // işaretlenir - ayrı bir endpoint gerekmedi (bkz. vendor-products.routes.ts).
 export const productImageUploadQuerySchema = z.object({
-  isDefectPhoto: z.coerce.boolean().optional(),
+  // bkz. listeleme denetimi PL-19: "?isDefectPhoto=false" önceden true sayılıyordu.
+  isDefectPhoto: queryBooleanSchema,
 });
 
 export const productImageParamsSchema = z.object({

@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+// bkz. listeleme denetimi PL-19: z.coerce.boolean() boş olmayan HER metni true
+// yapıyordu ("?saleOnly=false" indirimli filtresini AÇIYORDU). Sorgu dizesi
+// bayrakları yalnız "true"/"1"/"on" ise açık sayılır; boş/eksik = belirtilmemiş.
+export const queryBooleanSchema = z.preprocess((value) => {
+  if (value === undefined || value === null || value === "") return undefined;
+  return value === true || value === "true" || value === "1" || value === "on";
+}, z.boolean().optional());
+
 export const listProductsQuerySchema = z.object({
   category: z.string().optional(),
   cursor: z.string().optional(),
@@ -7,19 +15,19 @@ export const listProductsQuerySchema = z.object({
   minPrice: z.coerce.number().nonnegative().optional(),
   maxPrice: z.coerce.number().nonnegative().optional(),
   search: z.string().trim().min(1).max(120).optional(),
-  saleOnly: z.coerce.boolean().optional(),
+  saleOnly: queryBooleanSchema,
   // bkz. kullanıcı isteği (2026-08-02): "İndirim Oranlarına Göre Keşfet"
   // (Trendyol'dan ilham) - "%X ve üzeri indirim" kartları için, saleOnly'nin
   // dar bir uzantısı (Meilisearch'e yönlendirmiyor, bkz. catalog.search.ts
   // needsSearchIndex - direkt Postgres'te hesaplanan gerçek indirim yüzdesi).
   minDiscountPercent: z.coerce.number().min(0).max(100).optional(),
-  secondHand: z.coerce.boolean().optional(),
+  secondHand: queryBooleanSchema,
   // bkz. denetim raporu madde 11: "Ürün Durumu, Satıcı tipi, Ücretsiz/
   // avantajlı kargo" filtreleri - backend'de alan zaten vardı (products.condition,
   // products.freeShipping, vendors.vendorType), sadece sorgu/index katmanına
   // hiç bağlanmamıştı.
   condition: z.enum(["new_with_tags", "new_without_tags", "very_good", "good", "used"]).optional(),
-  freeShipping: z.coerce.boolean().optional(),
+  freeShipping: queryBooleanSchema,
   vendorType: z.enum(["individual", "business"]).optional(),
   // Meilisearch tabanlı facet filtreleri/sıralama (bkz. catalog.search.ts) -
   // bunlardan biri verilirse sorgu Postgres keyset yerine Meilisearch'e gider.
@@ -27,7 +35,7 @@ export const listProductsQuerySchema = z.object({
   // "Bedenime uygun göster" anahtarı - açıkken sunucu, giriş yapmış müşterinin
   // profildeki bedenlerini (+ ±1 komşu, stok-farkında) filtre olarak uygular.
   // Beden bilgisi istemciden GELMEZ, tek kaynak profildir.
-  fitToMe: z.coerce.boolean().optional(),
+  fitToMe: queryBooleanSchema,
   color: z.string().optional(),
   brand: z.string().optional(),
   vendor: z.string().optional(),

@@ -384,7 +384,10 @@ export async function findProductBySlug(slug: string) {
     .select({ url: productImages.url, isPrimary: productImages.isPrimary, sortOrder: productImages.sortOrder, isDefectPhoto: productImages.isDefectPhoto })
     .from(productImages)
     .where(eq(productImages.productId, product.id))
-    .orderBy(productImages.sortOrder);
+    // bkz. listeleme denetimi PL-22: "Vitrin Görseli Yap" yalnız kartları
+    // etkiliyordu; detay galerisi, og:image ve JSON-LD images[0] kullanır.
+    // Vitrin görseli başa, kusur fotoğrafları sona alınır.
+    .orderBy(asc(productImages.isDefectPhoto), desc(productImages.isPrimary), asc(productImages.sortOrder));
 
   const variants = await db
     .select({
@@ -439,10 +442,13 @@ export async function incrementProductViewCount(productId: number) {
 // kalsın) - arama kutusundaki yazılıp-silinen efekt (bkz.
 // components/search-box.tsx) için sitedeki gerçek, popüler ürün adları.
 export async function getSearchHighlights() {
+  // bkz. listeleme denetimi PL-21: askıya alınmış/kapanmış mağazaların ürün
+  // adları da arama kutusu efektinde görünüyordu - satıcı durumu da aranır.
   const productRows = await db
     .select({ name: products.name })
     .from(products)
-    .where(eq(products.status, "active"))
+    .innerJoin(vendors, eq(products.vendorId, vendors.id))
+    .where(and(eq(products.status, "active"), eq(vendors.status, "active")))
     .orderBy(desc(products.viewCount))
     .limit(8);
   return { products: productRows.map((r) => r.name) };
