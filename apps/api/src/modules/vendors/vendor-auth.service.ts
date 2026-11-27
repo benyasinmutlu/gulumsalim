@@ -8,6 +8,7 @@ import { findCustomerById } from "../auth/auth.repository";
 import { deleteVendorIfNoBusinessHistory } from "../admin/admin-vendors.repository";
 import { isSeoSlugTaken } from "../homepage-sections/homepage-sections.repository";
 import { isRootSlugReserved } from "../../lib/root-slugs";
+import { isUniqueViolation } from "../../lib/pg-errors";
 import { notifyVendorActivated } from "../notifications/vendor-activation-notification.service";
 import { createNotification } from "../notifications/notifications.repository";
 import {
@@ -122,17 +123,26 @@ export async function registerVendor(input: VendorRegisterInput) {
   // Yeni satıcılar "pending" durumunda oluşturulur - admin onayı
   // (bkz. Faz 3) olmadan ürünleri hiçbir zaman public listede görünmez
   // (katalog sorguları vendors.status='active' şartı arıyor).
-  const vendor = await createVendor({
-    storeName: input.storeName,
-    storeSlug: input.storeSlug,
-    email: input.email,
-    passwordHash,
-    fullName: input.fullName,
-    phone: input.phone,
-    taxId: input.taxId,
-    legalAddress: input.legalAddress,
-    vendorConsentAt: new Date(),
-  });
+  let vendor: Awaited<ReturnType<typeof createVendor>>;
+  try {
+    vendor = await createVendor({
+      storeName: input.storeName,
+      storeSlug: input.storeSlug,
+      email: input.email,
+      passwordHash,
+      fullName: input.fullName,
+      phone: input.phone,
+      taxId: input.taxId,
+      legalAddress: input.legalAddress,
+      vendorConsentAt: new Date(),
+    });
+  } catch (err) {
+    // bkz. mağaza denetimi VB-12: yukarıdaki kontrol ile INSERT arasında
+    // eşzamanlı ikinci bir kayıt aynı e-posta/adresi aldıysa 500 yerine 409.
+    if (isUniqueViolation(err, "vendors_email_unique")) throw new EmailInUseError();
+    if (isUniqueViolation(err, "vendors_store_slug_unique")) throw new SlugInUseError();
+    throw err;
+  }
   try {
     await sendVendorVerificationEmail(vendor);
   } catch (err) {

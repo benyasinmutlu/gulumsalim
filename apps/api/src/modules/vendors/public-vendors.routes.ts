@@ -21,6 +21,7 @@ import { listActiveVendorPromoBanners } from "./vendor-promo-banners.repository"
 import { recordContentEvent } from "../analytics/content-analytics.repository";
 import { CONTACT_INFO_MESSAGE, containsContactInfo } from "../../lib/contact-info-detector";
 import { computeVendorSuccessRate } from "./vendor-orders.stats";
+import { isUniqueViolation } from "../../lib/pg-errors";
 
 const storefrontQuerySchema = z.object({
   cursor: z.string().optional(),
@@ -145,8 +146,17 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
           .send({ error: { message: "Bu mağazayı değerlendirmek için önce bir siparişinizi teslim almış olmalısınız" } });
       }
       const input = vendorReviewSchema.parse(request.body);
-      const review = await insertVendorReview({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
-      return reply.status(201).send(review);
+      try {
+        const review = await insertVendorReview({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
+        return reply.status(201).send(review);
+      } catch (err) {
+        // bkz. mağaza denetimi VB-12: çift gönderimde uygunluk kontrolü ile
+        // INSERT atomik değil - ikinci istek benzersizlik kısıtına takılır.
+        if (isUniqueViolation(err, "uniq_vendor_reviews_vendor_customer")) {
+          return reply.status(409).send({ error: { message: "Bu mağazayı zaten değerlendirdiniz" } });
+        }
+        throw err;
+      }
     },
   );
 

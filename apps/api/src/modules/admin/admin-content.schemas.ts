@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { publicLinkUrlSchema } from "../../lib/public-url";
 
+// bkz. mağaza denetimi VB-12: integer (int4) kolonlara giden sayılar
+// sınırlanır - 2^31 üstü değer Postgres'te 22003 (out of range) ile 500'e
+// dönüyordu. Döngü süresi için makul bir üst sınır (1 saat) yeterli.
+const int4Schema = z.coerce.number().int().min(-2147483648).max(2147483647);
+const rotateSecondsSchema = z.coerce.number().int().positive().max(3600);
+
 // Oluşturma isteklerinde görsel multipart gövdede, diğer alanlar query
 // string'de taşınır - tek bir multipart isteğinde hem dosya hem metin
 // alanlarını güvenilir şekilde ayrıştırmak yerine bu daha basit yol
@@ -21,7 +27,7 @@ export const updateSliderSchema = z.object({
   buttonText: z.string().optional(),
   textColor: z.string().optional(),
   textPosition: z.enum(["left", "center", "right"]).optional(),
-  sortOrder: z.coerce.number().int().optional(),
+  sortOrder: int4Schema.optional(),
   isActive: z.coerce.boolean().optional(),
 });
 
@@ -35,7 +41,7 @@ export const createPromoBannerQuerySchema = z.object({
   subtitle: z.string().optional(),
   buttonText: z.string().optional(),
   textColor: z.string().optional(),
-  rotateSeconds: z.coerce.number().int().positive().optional(),
+  rotateSeconds: rotateSecondsSchema.optional(),
 });
 
 export const updatePromoBannerSchema = z.object({
@@ -46,8 +52,8 @@ export const updatePromoBannerSchema = z.object({
   subtitle: z.string().nullable().optional(),
   buttonText: z.string().nullable().optional(),
   textColor: z.string().nullable().optional(),
-  rotateSeconds: z.coerce.number().int().positive().optional(),
-  sortOrder: z.coerce.number().int().optional(),
+  rotateSeconds: rotateSecondsSchema.optional(),
+  sortOrder: int4Schema.optional(),
   isActive: z.coerce.boolean().optional(),
 });
 

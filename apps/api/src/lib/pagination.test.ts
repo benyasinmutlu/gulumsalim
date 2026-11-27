@@ -24,4 +24,13 @@ describe("encodeCursor / decodeCursor", () => {
     const malformed = Buffer.from(JSON.stringify({ id: 1 })).toString("base64url");
     expect(decodeCursor(malformed)).toBeNull();
   });
+
+  // bkz. mağaza denetimi VB-12.
+  it("geçersiz tarihli veya tam sayı olmayan id'li cursor'da null döner", () => {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    expect(decodeCursor(encode({ createdAt: "x", id: 1 }))).toBeNull();
+    expect(decodeCursor(encode({ createdAt: "2026-07-19T01:07:59.618Z", id: 1.5 }))).toBeNull();
+    expect(decodeCursor(encode({ createdAt: "2026-07-19T01:07:59.618Z", id: Number.MAX_VALUE }))).toBeNull();
+    expect(decodeCursor(encode(null))).toBeNull();
+  });
 });

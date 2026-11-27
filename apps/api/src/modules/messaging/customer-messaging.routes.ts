@@ -9,6 +9,7 @@ import {
   sendMessage,
 } from "./customer-messaging.repository";
 import { sendMessageSchema } from "./messaging.schemas";
+import { isForeignKeyViolation } from "../../lib/pg-errors";
 
 const vendorIdParamsSchema = z.object({ vendorId: z.coerce.number().int().positive() });
 const customerIdParamsSchema = z.object({ customerId: z.coerce.number().int().positive() });
@@ -33,8 +34,14 @@ const customerMessagingRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const { customerId } = customerIdParamsSchema.parse(request.params);
       const { message } = sendMessageSchema.parse(request.body);
-      const row = await sendMessage(request.session.vendorId!, customerId, "vendor", message);
-      return reply.status(201).send(row);
+      try {
+        const row = await sendMessage(request.session.vendorId!, customerId, "vendor", message);
+        return reply.status(201).send(row);
+      } catch (err) {
+        // bkz. mağaza denetimi VB-12: var olmayan müşteri id'si FK (23503) -> 404.
+        if (isForeignKeyViolation(err)) return reply.status(404).send({ error: { message: "Müşteri bulunamadı" } });
+        throw err;
+      }
     },
   );
 
@@ -67,8 +74,14 @@ const customerMessagingRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const { vendorId } = vendorIdParamsSchema.parse(request.params);
       const { message } = sendMessageSchema.parse(request.body);
-      const row = await sendMessage(vendorId, request.session.customerId!, "customer", message);
-      return reply.status(201).send(row);
+      try {
+        const row = await sendMessage(vendorId, request.session.customerId!, "customer", message);
+        return reply.status(201).send(row);
+      } catch (err) {
+        // bkz. mağaza denetimi VB-12: var olmayan satıcı id'si FK (23503) -> 404.
+        if (isForeignKeyViolation(err)) return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
+        throw err;
+      }
     },
   );
 
