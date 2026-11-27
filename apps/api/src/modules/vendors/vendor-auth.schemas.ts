@@ -65,9 +65,10 @@ export const vendorResetPasswordSchema = z.object({
 // profili ve hesap ayarları tek PATCH /vendor/auth/me altında, frontend'de
 // iki ayrı sayfaya (Mağaza Profili / Ayarlar) bölünüyor.
 export const updateVendorProfileSchema = z.object({
-  storeName: z.string().min(2).optional(),
+  // bkz. mağaza denetimi VB-13: kayıt şemasıyla aynı üst sınırlar (yalnız yazmada).
+  storeName: z.string().min(2).max(120).optional(),
   fullName: z.string().trim().min(2).max(120).transform(toTitleCaseTr).optional(),
-  phone: z.string().optional(),
+  phone: z.string().max(30).optional(),
   about: z.string().max(2000).optional(),
   // logo/coverImage bilerek YOK (bkz. güvenlik denetimi C1): yalnızca
   // /vendor/profile/logo ve /vendor/profile/cover yükleme uçları yazar.

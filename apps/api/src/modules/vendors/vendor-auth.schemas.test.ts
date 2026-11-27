@@ -62,3 +62,12 @@ describe("updateVendorProfileSchema - media fields", () => {
     expect(parsed).toEqual({ storeName: "Test Mağaza" });
   });
 });
+
+// bkz. mağaza denetimi VB-13.
+describe("updateVendorProfileSchema - length limits", () => {
+  it("rejects an over-long storeName or phone", () => {
+    expect(updateVendorProfileSchema.safeParse({ storeName: "a".repeat(121) }).success).toBe(false);
+    expect(updateVendorProfileSchema.safeParse({ phone: "5".repeat(31) }).success).toBe(false);
+    expect(updateVendorProfileSchema.safeParse({ storeName: "a".repeat(120), phone: "0555 555 55 55" }).success).toBe(true);
+  });
+});

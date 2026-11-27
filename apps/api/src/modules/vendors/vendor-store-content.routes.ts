@@ -13,10 +13,11 @@ import { externalHttpUrlSchema, publicLinkUrlSchema } from "../../lib/public-url
 import { isOwnedStoredObject } from "../../lib/storage";
 import { socialPostImagePrefixes } from "../../lib/media-references";
 
+// bkz. mağaza denetimi VB-13: metin alanlarına cömert üst sınırlar.
 const slideQuerySchema = z.object({
-  title: z.string().optional(),
-  subtitle: z.string().optional(),
-  buttonText: z.string().optional(),
+  title: z.string().max(200).optional(),
+  subtitle: z.string().max(500).optional(),
+  buttonText: z.string().max(80).optional(),
   linkUrl: publicLinkUrlSchema.optional(),
 });
 
