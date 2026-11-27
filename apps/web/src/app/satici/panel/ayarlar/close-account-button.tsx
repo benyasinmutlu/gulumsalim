@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { ClientApiError, mutateJson } from "@/lib/client-api";
+import { mutateJson } from "@/lib/client-api";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 import { hardNavigateInternal } from "@/lib/navigation";
 
 const CONFIRM_PHRASE = "HESABIMI KAPAT";
@@ -21,7 +22,7 @@ export default function CloseAccountButton() {
       await mutateJson("/vendor/auth/me", "DELETE");
       hardNavigateInternal("/");
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Hesap kapatılamadı, tekrar deneyin.");
+      setError(handleVendorApiError(err, "Hesap kapatılamadı, tekrar deneyin."));
       setLoading(false);
     }
   }

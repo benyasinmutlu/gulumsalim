@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
+import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { VendorSocialPost } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 
 const PLATFORM_LABEL: Record<VendorSocialPost["platform"], string> = {
   instagram: "Instagram",
@@ -30,8 +31,14 @@ export default function SocialPostsManager({ onSaved }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // bkz. mağaza UI denetimi VU-5: yükleme/silme hataları gösterilir; 401'de
+  // giriş sayfasına yönlendirilir.
   async function load() {
-    setPosts(await fetchJson<VendorSocialPost[]>("/vendor/social-posts"));
+    try {
+      setPosts(await fetchJson<VendorSocialPost[]>("/vendor/social-posts"));
+    } catch (err) {
+      setError(handleVendorApiError(err, "Gönderiler yüklenemedi"));
+    }
   }
 
   useEffect(() => {
@@ -45,7 +52,7 @@ export default function SocialPostsManager({ onSaved }: Props) {
       const result = await uploadFile<{ url: string }>("/vendor/social-posts/upload-image", file);
       setImageUrl(result.url);
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Görsel yüklenemedi");
+      setError(handleVendorApiError(err, "Görsel yüklenemedi"));
     } finally {
       setUploading(false);
     }
@@ -66,16 +73,21 @@ export default function SocialPostsManager({ onSaved }: Props) {
       await load();
       onSaved?.();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Gönderi eklenemedi");
+      setError(handleVendorApiError(err, "Gönderi eklenemedi"));
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDelete(id: number) {
-    await mutateJson(`/vendor/social-posts/${id}`, "DELETE");
-    await load();
-    onSaved?.();
+    setError(null);
+    try {
+      await mutateJson(`/vendor/social-posts/${id}`, "DELETE");
+      await load();
+      onSaved?.();
+    } catch (err) {
+      setError(handleVendorApiError(err, "Gönderi silinemedi"));
+    }
   }
 
   return (
@@ -89,7 +101,7 @@ export default function SocialPostsManager({ onSaved }: Props) {
         </p>
 
         {posts === null ? (
-          <p>Yükleniyor...</p>
+          error ? null : <p>Yükleniyor...</p>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
             {posts.map((p) => (
