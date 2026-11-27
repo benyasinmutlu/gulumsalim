@@ -11,6 +11,11 @@ import { countPendingOrdersByNumber, countPendingOrdersForCustomer } from "./ord
 // bağlı), IP ve oturum başına sınırlanır. Stok rezervasyonu ve reconcile
 // zamanlaması DEĞİŞMEDİ.
 export const MAX_OPEN_PENDING_ORDERS = 3;
+// IP sınırı daha gevşek: mobil operatörlerin CGNAT'ı ve ofis/okul ağları
+// çok sayıda gerçek müşteriyi tek IP arkasında toplar. Botu asıl
+// oturum ve müşteri (misafir e-postası) sınırları durdurur; IP sınırı yalnız
+// her istekte yeni oturum + yeni e-posta kullanan betiğe karşı tavan koyar.
+export const MAX_OPEN_PENDING_ORDERS_PER_IP = 10;
 
 // IP/oturum için siparişlerde kolon olmadığından (migration yok) son
 // açılan sipariş numaraları Redis'te tutulur; durumları her kontrolde
@@ -32,11 +37,15 @@ function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+function trackingTargets(subjects: CheckoutSubjects): { key: string; max: number }[] {
+  const targets: { key: string; max: number }[] = [];
+  if (subjects.ip) targets.push({ key: `checkout-open:ip:${hash(subjects.ip)}`, max: MAX_OPEN_PENDING_ORDERS_PER_IP });
+  if (subjects.sessionId) targets.push({ key: `checkout-open:session:${hash(subjects.sessionId)}`, max: MAX_OPEN_PENDING_ORDERS });
+  return targets;
+}
+
 export function pendingOrderTrackingKeys(subjects: CheckoutSubjects): string[] {
-  const keys: string[] = [];
-  if (subjects.ip) keys.push(`checkout-open:ip:${hash(subjects.ip)}`);
-  if (subjects.sessionId) keys.push(`checkout-open:session:${hash(subjects.sessionId)}`);
-  return keys;
+  return trackingTargets(subjects).map((target) => target.key);
 }
 
 export async function assertPendingOrderCapacity(
@@ -48,11 +57,11 @@ export async function assertPendingOrderCapacity(
     throw new TooManyPendingOrdersError();
   }
   const cutoff = Date.now() - TRACK_WINDOW_SECONDS * 1000;
-  for (const key of pendingOrderTrackingKeys(subjects)) {
+  for (const { key, max } of trackingTargets(subjects)) {
     await redis.zremrangebyscore(key, 0, cutoff);
     const orderNumbers = await redis.zrange(key, -TRACK_MAX_ENTRIES, -1);
-    if (orderNumbers.length < MAX_OPEN_PENDING_ORDERS) continue;
-    if ((await countPendingOrdersByNumber(orderNumbers)) >= MAX_OPEN_PENDING_ORDERS) {
+    if (orderNumbers.length < max) continue;
+    if ((await countPendingOrdersByNumber(orderNumbers)) >= max) {
       throw new TooManyPendingOrdersError();
     }
   }

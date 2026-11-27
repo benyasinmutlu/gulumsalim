@@ -13,6 +13,7 @@ vi.mock("./order.repository", () => ({
 import {
   assertPendingOrderCapacity,
   MAX_OPEN_PENDING_ORDERS,
+  MAX_OPEN_PENDING_ORDERS_PER_IP,
   pendingOrderTrackingKeys,
   TooManyPendingOrdersError,
   trackPendingOrder,
@@ -80,7 +81,7 @@ describe("pending order capacity", () => {
   });
 
   it("caps open pending orders per IP even when every order uses a new guest email", async () => {
-    for (let index = 0; index < MAX_OPEN_PENDING_ORDERS; index += 1) {
+    for (let index = 0; index < MAX_OPEN_PENDING_ORDERS_PER_IP; index += 1) {
       await openOrder(`GS${index}`, { ip: subjects.ip, sessionId: `fresh-session-${index}` });
     }
     await expect(
@@ -88,6 +89,15 @@ describe("pending order capacity", () => {
     ).rejects.toBeInstanceOf(TooManyPendingOrdersError);
     // başka bir IP/oturum etkilenmez
     await expect(assertPendingOrderCapacity(asRedis(redis), 1, { ip: "198.51.100.1", sessionId: "other" })).resolves.toBeUndefined();
+  });
+
+  it("lets several shoppers behind one shared (CGNAT) IP keep checking out", async () => {
+    for (let index = 0; index < MAX_OPEN_PENDING_ORDERS; index += 1) {
+      await openOrder(`GS${index}`, { ip: subjects.ip, sessionId: `shopper-${index}` });
+    }
+    await expect(
+      assertPendingOrderCapacity(asRedis(redis), 1, { ip: subjects.ip, sessionId: "next-shopper" }),
+    ).resolves.toBeUndefined();
   });
 
   it("caps open pending orders per session across IP changes", async () => {

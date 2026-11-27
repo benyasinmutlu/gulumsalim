@@ -17,7 +17,7 @@ export const PUBLIC_ANALYTICS_RATE_LIMIT_MAX = 120;
 // stok rezerve edip iyzico'ya istek atıyor. IP başına sınır, ortak IP'li
 // (CGNAT/ofis) gerçek alıcılara pay bırakır; oturum/müşteri/misafir
 // e-postası başına sınır daha sıkıdır.
-export const CHECKOUT_RATE_LIMIT_MAX = 10;
+export const CHECKOUT_RATE_LIMIT_MAX = 30;
 export const CHECKOUT_BUYER_RATE_LIMIT_MAX = 5;
 const LOGIN_RATE_LIMIT_WINDOW_SECONDS = 15 * 60;
 
