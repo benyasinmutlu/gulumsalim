@@ -297,6 +297,7 @@ async function recordPaidItemCancellation(
     paidAmount: item.paidAmount,
     cancelledAt,
     refundId: refund?.id ?? null,
+    cancelledBy: refundInfo.source === "admin" ? "admin" : "vendor",
   }));
 }
 

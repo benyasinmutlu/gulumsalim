@@ -228,9 +228,10 @@ export default function RefundsManager() {
                       )}
                     </td>
                     <td style={{ fontSize: "0.85rem", maxWidth: 220 }}>
-                      {r.source === "vendor_cancel" && (
+                      {/* bkz. satıcı denetimi VB-1: admin iptali de kargolanmamış kalemin iadesidir. */}
+                      {(r.source === "vendor_cancel" || r.source === "admin") && (
                         <div style={{ marginBottom: 4 }}>
-                          <span className="admin-badge admin-badge-pending">Satıcı İptali</span>
+                          <span className="admin-badge admin-badge-pending">{r.source === "admin" ? "Admin İptali" : "Satıcı İptali"}</span>
                         </div>
                       )}
                       {r.reason}
@@ -247,14 +248,14 @@ export default function RefundsManager() {
                       )}
                     </td>
                     <td style={{ fontSize: "0.8rem" }}>
-                      {r.source === "vendor_cancel"
+                      {r.source === "vendor_cancel" || r.source === "admin"
                         ? "Kargolanmadı (iade kargosu yok)"
                         : r.returnTrackingNumber ? `${r.returnTrackingCarrier} — ${r.returnTrackingNumber}` : "—"}
                       {r.receivedByVendorAt && <div style={{ color: "var(--admin-success)" }}>Satıcı teslim aldı</div>}
                     </td>
                     <td>
                       <span className={`admin-badge admin-badge-${STATUS_BADGE[r.status]}`}>
-                        {r.source === "vendor_cancel" && r.status === "item_received" ? "Para İadesi Bekliyor (İptal)" : STATUS_LABEL[r.status]}
+                        {(r.source === "vendor_cancel" || r.source === "admin") && r.status === "item_received" ? "Para İadesi Bekliyor (İptal)" : STATUS_LABEL[r.status]}
                       </span>
                     </td>
                     <td style={{ textAlign: "right" }}>
