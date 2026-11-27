@@ -4,7 +4,7 @@ import { completeConsentSchema, forgotPasswordSchema, googleLoginSchema, loginSc
 import { GoogleAuthNotConfiguredError, GoogleEmailNotVerifiedError, InvalidGoogleTokenError } from "../../lib/google-auth";
 import { InvalidImageError, saveImage } from "../../lib/image-upload";
 import { deleteObject } from "../../lib/storage";
-import { findVendorByCustomerId } from "../vendors/vendor.repository";
+import { findVendorByCustomerId, findVendorById } from "../vendors/vendor.repository";
 import type { SizePrefs } from "../../db/schema/customers";
 import {
   completeGoogleConsent,
@@ -200,8 +200,23 @@ const authRoutes: FastifyPluginAsync = async (app) => {
   // siliniyor" - session.destroy() tüm oturumu (sepet dahil) siliyordu.
   // Girişteki regenerate(["cart", ...]) deseniyle simetrik: sadece
   // customerId düşer, sepet (ve varsa vendorId/adminId) yeni oturuma taşınır.
+  // bkz. mağaza UI denetimi VU-11: tek çerezli oturumda müşteri çıkışı ayrı
+  // giriş yapılmış kurumsal satıcı/admin oturumunu korur; ama BİREYSEL
+  // satıcının paneli bu müşteri hesabına bağlıdır - müşteri çıkış yapınca
+  // panel de kapanmalı, yoksa ortak cihazda "çıkış yaptım" diyen kişinin
+  // satıcı paneli (IBAN, müşteri adresleri) açık kalır.
+  async function sessionKeysToKeepOnCustomerLogout(session: { vendorId?: number; customerId?: number }) {
+    const keep = ["cart", "adminId", "adminMfaVerified"];
+    if (session.vendorId) {
+      const vendor = await findVendorById(session.vendorId);
+      const linkedIndividual = vendor?.vendorType === "individual" && vendor.customerId === session.customerId;
+      if (vendor && !linkedIndividual) keep.push("vendorId");
+    }
+    return keep;
+  }
+
   app.post("/auth/logout", { preHandler: app.csrfProtection }, async (request, reply) => {
-    await request.session.regenerate(["cart", "vendorId", "adminId", "adminMfaVerified"]);
+    await request.session.regenerate(await sessionKeysToKeepOnCustomerLogout(request.session));
     return reply.send({ ok: true });
   });
 
@@ -212,7 +227,7 @@ const authRoutes: FastifyPluginAsync = async (app) => {
   // görünebiliyordu (bkz. logout-button.tsx yorumu) - bu yüzden buton bu
   // uca yönlendiren bir linke çevrildi.
   app.get("/auth/logout", async (request, reply) => {
-    await request.session.regenerate(["cart", "vendorId", "adminId", "adminMfaVerified"]);
+    await request.session.regenerate(await sessionKeysToKeepOnCustomerLogout(request.session));
     return reply.redirect("/");
   });
 
