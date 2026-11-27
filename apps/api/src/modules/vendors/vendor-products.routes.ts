@@ -14,6 +14,7 @@ import { enrichProduct } from "../product-intelligence/enrichment/pipeline";
 import { resolveCategoryValue } from "../product-intelligence/category-resolver";
 import { assertProductReadyForPublication, ProductNotReadyError } from "../catalog/product-readiness.repository";
 import { isProductUnderAdminTakedown } from "../catalog/product-moderation.repository";
+import { assertSelectableCategory, CategoryNotSelectableError } from "../catalog/category-guard";
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
 import { compareAtPriceProblem } from "../product-intelligence/normalize/discount";
 import { hasVariantIdentity, variantPriceProblem } from "./vendor-products.rules";
@@ -76,6 +77,18 @@ function validateDiscountPricing(basePrice: number, compareAtPrice: number | nul
   return null;
 }
 
+// bkz. listeleme denetimi PL-8: kategori var ve aktif olmalı (eksik id
+// önceden FK hatasıyla 500 veriyordu). Hata yoksa null.
+async function selectableCategoryError(categoryId: number): Promise<string | null> {
+  try {
+    await assertSelectableCategory(categoryId);
+    return null;
+  } catch (err) {
+    if (err instanceof CategoryNotSelectableError) return err.message;
+    throw err;
+  }
+}
+
 const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
   app.get("/vendor/products", { preHandler: app.requireVendor }, async (request, reply) => {
     const rows = await listVendorProducts(request.session.vendorId!);
@@ -93,6 +106,11 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     const pricingError = validateDiscountPricing(input.basePrice, input.compareAtPrice);
     if (pricingError) {
       return reply.status(400).send({ error: { message: pricingError } });
+    }
+
+    const categoryProblem = await selectableCategoryError(input.categoryId);
+    if (categoryProblem) {
+      return reply.status(400).send({ error: { code: "category_not_selectable", message: categoryProblem } });
     }
 
     // bkz. olay: 2026-08-02 "bireysel satıcıların ürünleri yayınlanması için
@@ -251,6 +269,16 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     // "öncesi" durumla kıyaslanması gerekiyor - aşağıdaki kontrol bloklarının
     // tekrar tekrar aynı ürünü çekmesini önlemek için burada bir kez alınır.
     const current = await findVendorProduct(request.session.vendorId!, id);
+
+    // bkz. listeleme denetimi PL-8: yalnız kategori DEĞİŞİYORSA kontrol edilir
+    // - pasifleşmiş bir kategoride kalmış ürünün diğer alanları yine
+    // kaydedilebilsin (düzenleme formu kategori seçimini zorunlu tutar).
+    if (current && input.categoryId !== undefined && input.categoryId !== current.categoryId) {
+      const categoryProblem = await selectableCategoryError(input.categoryId);
+      if (categoryProblem) {
+        return reply.status(400).send({ error: { code: "category_not_selectable", message: categoryProblem } });
+      }
+    }
 
     // bkz. denetim raporu: "301 yönlendirmeleri" - eski bağlantı kırılmasın.
     if (current && input.slug && current.slug !== input.slug) {

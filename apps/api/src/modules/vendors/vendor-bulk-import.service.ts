@@ -1,6 +1,4 @@
-import { eq, sql } from "drizzle-orm";
-import { db } from "../../db/client";
-import { categories } from "../../db/schema/index";
+import { findSelectableCategoryIdByValue } from "../catalog/category-guard";
 import { findProductBySlugAnyVendor, findVendorProductFingerprints, insertVendorProductWithVariants } from "./vendor-products.repository";
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
 import { slugify } from "../../lib/slugify";
@@ -385,19 +383,11 @@ export async function detectImportColumns(
   return { columns: headers, autoMap: autoMapHeaders(headers), sample: rows.slice(0, 3), rowCount: rows.length };
 }
 
+// bkz. listeleme denetimi PL-8: yalnız aktif kategoriler + 0076 eski
+// adlarının hedefleri ("Elbiseler" -> elbise). Önceden isActive bakılmadığı
+// için eski tablolar ürünleri pasif kategorilere (vitrinde 404) düşürüyordu.
 async function resolveCategoryId(value: string): Promise<number | null> {
-  const v = value.trim();
-  if (!v) return null;
-  const bySlug = await db.select({ id: categories.id }).from(categories).where(eq(categories.slug, v)).limit(1);
-  if (bySlug[0]) return bySlug[0].id;
-  const bySlugified = await db.select({ id: categories.id }).from(categories).where(eq(categories.slug, slugify(v))).limit(1);
-  if (bySlugified[0]) return bySlugified[0].id;
-  const byName = await db
-    .select({ id: categories.id })
-    .from(categories)
-    .where(sql`lower(${categories.name}) = ${v.toLowerCase()}`)
-    .limit(1);
-  return byName[0]?.id ?? null;
+  return findSelectableCategoryIdByValue(value);
 }
 
 // Kanonik satırları içe aktarır (dryRun=true -> yalnızca doğrulama).

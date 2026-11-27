@@ -1,9 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { db } from "../../db/client";
-import { categories } from "../../db/schema/index";
-import { eq } from "drizzle-orm";
 import { encryptSecret } from "../../lib/crypto-secret";
+import { assertSelectableCategory, CategoryNotSelectableError } from "../catalog/category-guard";
 import { findVendorById } from "../vendors/vendor.repository";
 import { validateFeedUrl } from "./safe-feed-http";
 import { feedPreviewInputSchema, feedSourceInputSchema, feedStatusSchema } from "./merchant-feed.types";
@@ -20,6 +18,18 @@ import {
 } from "./merchant-feed.repository";
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
+
+// bkz. listeleme denetimi PL-8: feed'in yeni ürünleri bu kategoriye düşer -
+// yalnız varlık değil aktiflik de aranır (pasif kategori = vitrinde 404).
+async function defaultCategoryError(categoryId: number): Promise<string | null> {
+  try {
+    await assertSelectableCategory(categoryId);
+    return null;
+  } catch (err) {
+    if (err instanceof CategoryNotSelectableError) return `Geçerli bir varsayılan kategori seçin. ${err.message}`;
+    throw err;
+  }
+}
 
 const merchantFeedRoutes: FastifyPluginAsync = async (app) => {
   const requireBusinessVendor = async (request: FastifyRequest, reply: FastifyReply) => {
@@ -55,8 +65,8 @@ const merchantFeedRoutes: FastifyPluginAsync = async (app) => {
     try {
       const input = feedSourceInputSchema.parse(request.body);
       const url = validateFeedUrl(input.url);
-      const [category] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, input.defaultCategoryId)).limit(1);
-      if (!category) return reply.status(400).send({ error: { message: "Geçerli bir varsayılan kategori seçin" } });
+      const categoryProblem = await defaultCategoryError(input.defaultCategoryId);
+      if (categoryProblem) return reply.status(400).send({ error: { message: categoryProblem } });
       const inspected = await inspectMerchantFeed({ url: url.toString(), format: input.format, mapping: input.mapping });
       const source = await createFeedSource({
         vendorId: request.session.vendorId!,
@@ -84,8 +94,8 @@ const merchantFeedRoutes: FastifyPluginAsync = async (app) => {
       const { id } = idParams.parse(request.params);
       const input = feedSourceInputSchema.parse(request.body);
       const url = validateFeedUrl(input.url);
-      const [category] = await db.select({ id: categories.id }).from(categories).where(eq(categories.id, input.defaultCategoryId)).limit(1);
-      if (!category) return reply.status(400).send({ error: { message: "Geçerli bir varsayılan kategori seçin" } });
+      const categoryProblem = await defaultCategoryError(input.defaultCategoryId);
+      if (categoryProblem) return reply.status(400).send({ error: { message: categoryProblem } });
       const inspected = await inspectMerchantFeed({ url: url.toString(), format: input.format, mapping: input.mapping });
       const source = await updateFeedSource(request.session.vendorId!, id, {
         name: input.name,

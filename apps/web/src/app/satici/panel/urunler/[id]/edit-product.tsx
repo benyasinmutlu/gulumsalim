@@ -369,6 +369,12 @@ export default function EditProduct({
           <div className="fg">
             <label>Kategori</label>
             <select className="fi" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
+              {/* bkz. listeleme denetimi PL-8: ürün artık pasif bir kategorideyse
+                  (ör. 0076 ile birleştirilen eski kategori) liste ilk seçeneği
+                  seçili gösterip yanıltmasın; satıcı güncel bir kategori seçsin. */}
+              {categoryId !== "" && categories.length > 0 && !categories.some((c) => c.id === categoryId) && (
+                <option value={categoryId}>— Mevcut kategori artık kullanılmıyor, yeni kategori seçin —</option>
+              )}
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
