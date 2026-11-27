@@ -119,7 +119,10 @@ export const updateProductSchema = z
     brand: z.string().min(1).optional(),
     condition: productConditionSchema.optional(),
     basePrice: z.coerce.number().positive().optional(),
-    compareAtPrice: z.coerce.number().positive().optional(),
+    // bkz. listeleme denetimi PL-5: null = eski (üstü çizili) fiyatı kaldır.
+    // Önceden alan boşaltılınca hiçbir şey gönderilmiyordu ve indirim
+    // sonsuza dek kalıyordu; satıcı sahte bir eski fiyat yazmaya itiliyordu.
+    compareAtPrice: z.coerce.number().positive().nullable().optional(),
     status: z.enum(["draft", "pending", "active", "inactive"]).optional(),
     freeShipping: z.coerce.boolean().optional(),
     isSecondHand: z.coerce.boolean().optional(),

@@ -18,7 +18,10 @@ export default function ProductCard({
   product: ProductListItem;
   initialFavorited?: boolean;
 }) {
-  const discountPercent = product.compareAtPrice
+  // bkz. listeleme denetimi PL-5: eski fiyat yalnız güncel fiyattan gerçekten
+  // yüksekse gösterilir (feed kampanyası bitince "200 ₺ ~~150 ₺~~" çıkıyordu).
+  const hasOldPrice = product.compareAtPrice !== null && Number(product.compareAtPrice) > Number(product.basePrice);
+  const discountPercent = hasOldPrice
     ? Math.round((1 - Number(product.basePrice) / Number(product.compareAtPrice)) * 100)
     : null;
   // Server component'te istek anına göre hesaplanır; istemcide yeniden
@@ -77,7 +80,7 @@ export default function ProductCard({
           <span className="price-current">
             {Number(product.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
           </span>
-          {product.compareAtPrice && (
+          {hasOldPrice && (
             <span className="price-old">
               {Number(product.compareAtPrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
             </span>

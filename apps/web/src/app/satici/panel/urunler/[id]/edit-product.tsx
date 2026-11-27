@@ -152,7 +152,9 @@ export default function EditProduct({
         name,
         categoryId: categoryId || undefined,
         basePrice: Number(basePrice),
-        compareAtPrice: compareAtPrice ? Number(compareAtPrice) : undefined,
+        // bkz. listeleme denetimi PL-5: boş alan = indirimi kaldır (null).
+        // Önceden undefined gönderildiği için eski fiyat hiç silinemiyordu.
+        compareAtPrice: compareAtPrice.trim() ? Number(compareAtPrice) : null,
         brand: brand || undefined,
         description: description || undefined,
         attributes,

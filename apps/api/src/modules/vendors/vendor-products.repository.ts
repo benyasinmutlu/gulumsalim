@@ -97,7 +97,8 @@ interface ProductWriteInput {
   attributes?: Record<string, string>;
   brand?: string;
   basePrice?: string;
-  compareAtPrice?: string;
+  // null = eski (üstü çizili) fiyatı kaldır (bkz. listeleme denetimi PL-5).
+  compareAtPrice?: string | null;
   status?: "draft" | "pending" | "active" | "inactive";
   freeShipping?: boolean;
   isSecondHand?: boolean;

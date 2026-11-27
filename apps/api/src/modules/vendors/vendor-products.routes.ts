@@ -15,6 +15,7 @@ import { resolveCategoryValue } from "../product-intelligence/category-resolver"
 import { assertProductReadyForPublication, ProductNotReadyError } from "../catalog/product-readiness.repository";
 import { isProductUnderAdminTakedown } from "../catalog/product-moderation.repository";
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
+import { compareAtPriceProblem } from "../product-intelligence/normalize/discount";
 import {
   deleteProductImageById,
   deleteProductVariant,
@@ -58,15 +59,17 @@ import {
 // gerçekçi bir tavan koyuyor (~%80 indirime kadar meşru, ötesi güven
 // sorunu) - bu hem yasal uyum hem de platformun "sahte indirim yok" güven
 // vaadinin (bkz. anasayfa "Neden Gülüm Şalım" bölümü) teknik güvencesi.
-const MAX_DISCOUNT_MULTIPLE = 5;
-
-function validateDiscountPricing(basePrice: number, compareAtPrice: number | undefined): string | null {
-  if (compareAtPrice === undefined) return null;
-  if (compareAtPrice <= basePrice) {
-    return "Karşılaştırma (eski) fiyat, güncel fiyattan yüksek olmalı.";
+// bkz. listeleme denetimi PL-15: tavan artık toplu yükleme ve feed ile
+// ortak (product-intelligence/normalize/discount.ts MAX_DISCOUNT_MULTIPLE).
+function validateDiscountPricing(basePrice: number, compareAtPrice: number | null | undefined): string | null {
+  const problem = compareAtPriceProblem(basePrice, compareAtPrice);
+  // bkz. listeleme denetimi PL-12: mesajlar arayüzdeki "Eski Fiyat (üstü
+  // çizili)" etiketiyle aynı dili kullanır ve indirimin nasıl kaldırılacağını söyler.
+  if (problem === "not_higher") {
+    return "Eski (üstü çizili) fiyat, satış fiyatından yüksek olmalı. İndirimi kaldırmak için Eski Fiyat alanını boş bırakın.";
   }
-  if (compareAtPrice > basePrice * MAX_DISCOUNT_MULTIPLE) {
-    return "Karşılaştırma fiyatı gerçekçi olmayan şekilde yüksek görünüyor - lütfen gerçek eski satış fiyatını girin.";
+  if (problem === "too_high") {
+    return "Eski (üstü çizili) fiyat gerçekçi olmayan şekilde yüksek görünüyor - lütfen ürünün gerçek eski satış fiyatını girin.";
   }
   return null;
 }
@@ -315,7 +318,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     if (input.basePrice !== undefined || input.compareAtPrice !== undefined) {
       if (current) {
         const effectiveBasePrice = input.basePrice ?? Number(current.basePrice);
-        const effectiveCompareAtPrice = input.compareAtPrice ?? (current.compareAtPrice ? Number(current.compareAtPrice) : undefined);
+        // bkz. listeleme denetimi PL-5: null açıkça "indirimi kaldır" demek -
+        // eski değerle kıyaslanmaz.
+        const effectiveCompareAtPrice =
+          input.compareAtPrice === null
+            ? null
+            : (input.compareAtPrice ?? (current.compareAtPrice ? Number(current.compareAtPrice) : undefined));
         const pricingError = validateDiscountPricing(effectiveBasePrice, effectiveCompareAtPrice);
         if (pricingError) {
           return reply.status(400).send({ error: { message: pricingError } });
@@ -356,7 +364,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       ...(cleanDesc !== undefined ? { description: cleanDesc } : {}),
       ...(cleanBrand !== undefined ? { brand: cleanBrand } : {}),
       basePrice: input.basePrice?.toFixed(2),
-      compareAtPrice: input.compareAtPrice?.toFixed(2),
+      compareAtPrice: input.compareAtPrice === null ? null : input.compareAtPrice?.toFixed(2),
       defectDescription: input.hasDefect === false ? undefined : restInput.defectDescription,
       ...(isSecondHandOverride !== undefined ? { isSecondHand: isSecondHandOverride } : {}),
       ...(stockPatch !== undefined ? { stock: stockPatch } : {}),

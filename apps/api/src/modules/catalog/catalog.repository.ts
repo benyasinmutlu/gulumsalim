@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, lte, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, lte, lt, or, sql, type SQL } from "drizzle-orm";
 import { outer } from "../../lib/sql-helpers";
 import { db } from "../../db/client";
 import { categories, orderItems, orders, productFavorites, productImages, productReviews, productSlugHistory, products, productVariants, vendors } from "../../db/schema/index";
@@ -197,14 +197,17 @@ export async function listActiveProducts(params: ListProductsParams) {
   // filtreleri istendiğinde catalog.service.ts isteği Meilisearch'e yönlendirir
   // (bkz. needsSearchIndex/catalog.search.ts), bu fonksiyona hiç uğramaz.
   if (params.search) conditions.push(ilike(products.name, `%${params.search}%`));
-  if (params.saleOnly) conditions.push(isNotNull(products.compareAtPrice));
+  // bkz. listeleme denetimi PL-5: eski fiyat güncel fiyatın altına düştüyse
+  // (ör. feed kampanyası bitti) ürün "İndirimli Ürünler"de kalmasın - Meili
+  // dokümanındaki onSale (search-index.service.ts) ile aynı kural.
+  if (params.saleOnly) conditions.push(sql`${products.compareAtPrice} > ${products.basePrice}`);
   // bkz. kullanıcı isteği (2026-08-02): "İndirim Oranlarına Göre Keşfet" -
   // gerçek indirim yüzdesi doğrudan basePrice/compareAtPrice'tan hesaplanır
   // (sahte/şişirilmiş bir "indirim yüzdesi" alanı DB'de tutulmuyor - tek
   // doğruluk kaynağı gerçek fiyat farkı).
   if (params.minDiscountPercent !== undefined) {
     conditions.push(
-      sql`${products.compareAtPrice} IS NOT NULL AND (${products.compareAtPrice} - ${products.basePrice}) / ${products.compareAtPrice} >= ${params.minDiscountPercent / 100}`,
+      sql`${products.compareAtPrice} > ${products.basePrice} AND (${products.compareAtPrice} - ${products.basePrice}) / ${products.compareAtPrice} >= ${params.minDiscountPercent / 100}`,
     );
   }
   if (params.secondHand) conditions.push(eq(products.isSecondHand, true));

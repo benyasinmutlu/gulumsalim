@@ -211,7 +211,10 @@ export default async function ProductDetailView({
   };
   const serializedBreadcrumbJsonLd = JSON.stringify(breadcrumbJsonLd).replace(/</g, "\\u003c");
 
-  const discountPercent = product.compareAtPrice
+  // bkz. listeleme denetimi PL-5: eski fiyat yalnız güncel fiyattan gerçekten
+  // yüksekse gösterilir (bkz. product-card.tsx aynı kural).
+  const hasOldPrice = product.compareAtPrice !== null && Number(product.compareAtPrice) > Number(product.basePrice);
+  const discountPercent = hasOldPrice
     ? Math.round((1 - Number(product.basePrice) / Number(product.compareAtPrice)) * 100)
     : null;
 
@@ -322,7 +325,7 @@ export default async function ProductDetailView({
                 <span className="price-current">
                   {Number(product.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
                 </span>
-                {product.compareAtPrice && (
+                {hasOldPrice && (
                   <span className="price-old">
                     {Number(product.compareAtPrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
                   </span>

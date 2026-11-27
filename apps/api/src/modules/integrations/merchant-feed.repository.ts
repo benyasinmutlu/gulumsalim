@@ -382,7 +382,10 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
           description: item.description,
           brand: item.brand,
           basePrice: item.price,
-          compareAtPrice: item.compareAtPrice,
+          // bkz. listeleme denetimi PL-5: feed eski fiyatı (sale_price) artık
+          // vermiyorsa indirim kalkar - undefined yazılmadığı için bayat eski
+          // fiyat güncel fiyatın altında kalıyordu.
+          compareAtPrice: item.compareAtPrice ?? null,
           ...(current.variantId ? {} : { stock: targetStock }),
           updatedAt: new Date(),
         }).where(and(eq(products.id, current.productId), eq(products.vendorId, source.vendorId)));

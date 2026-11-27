@@ -3,6 +3,7 @@ import { db } from "../../db/client";
 import { categories, productReviews, products, productVariants, vendors } from "../../db/schema/index";
 import { meiliClient, PRODUCTS_INDEX } from "../../lib/meilisearch";
 import { attachPrimaryImages, favoriteCountExpr, purchaseCountExpr } from "./catalog.repository";
+import { discountPercent, hasRealDiscount } from "../product-intelligence/normalize/discount";
 
 // Meilisearch dokümanı - Postgres ana kaynak olarak kalır, bu sadece bir
 // arama/filtre projeksiyonu. `visible`, ürünün VE satıcının aynı anda aktif
@@ -82,7 +83,10 @@ async function buildProductDocument(productId: number) {
     colors: [...new Set(variants.map((v) => v.color).filter((c): c is string => !!c))],
     avgRating: ratingRow[0]?.average ? Number(ratingRow[0].average) : 0,
     reviewCount: ratingRow[0]?.total ?? 0,
-    onSale: row.compareAtPrice !== null,
+    // bkz. listeleme denetimi PL-5: eski fiyat güncel fiyatın altında/eşitse
+    // (ör. feed kampanyası bitti) ürün "indirimli" sayılmaz - SQL saleOnly
+    // (catalog.repository.ts) ile aynı kural.
+    onSale: hasRealDiscount(Number(row.basePrice), row.compareAtPrice !== null ? Number(row.compareAtPrice) : null),
     isSecondHand: row.isSecondHand,
     vendorIsIndividual: row.vendorType === "individual",
     visible: row.productStatus === "active" && row.vendorStatus === "active",
@@ -93,10 +97,7 @@ async function buildProductDocument(productId: number) {
     // bkz. denetim raporu madde 12: "En yüksek indirim" sıralaması - gerçek
     // basePrice/compareAtPrice farkından hesaplanır (sahte bir yüzde alanı
     // tutulmuyor, bkz. catalog.repository.ts listActiveProducts aynı gerekçe).
-    discountPercent:
-      row.compareAtPrice !== null && Number(row.compareAtPrice) > 0
-        ? Math.round((1 - Number(row.basePrice) / Number(row.compareAtPrice)) * 100)
-        : 0,
+    discountPercent: discountPercent(Number(row.basePrice), row.compareAtPrice !== null ? Number(row.compareAtPrice) : null),
   };
 }
 
