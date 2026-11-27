@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorProfile } from "@/lib/types";
-import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
+import { handleVendorApiError, LEGAL_IDENTITY_LOCKED_NOTE } from "@/app/satici/vendor-form-helpers";
 import CloseAccountButton from "./close-account-button";
 
 // bkz. mağaza UI denetimi VU-14: API'nin İngilizce Zod mesajları yerine alan
@@ -184,6 +184,7 @@ export default function SettingsForm() {
   // şifre Gülüm Şalım müşteri hesabının şifresidir (API bunu kabul ediyor) ve
   // satıcı "Şifre Değiştir" kartı bireysel satıcıda gösterilmez.
   const isIndividual = vendor.vendorType === "individual";
+  const lockedLegal = new Set(vendor.lockedLegalFields ?? []);
 
   const bankDetailsChanged =
     bankName.trim() !== (vendor.bankName ?? "").trim()
@@ -212,11 +213,13 @@ export default function SettingsForm() {
             </div>
             <div className="fg">
               <label>Vergi Numarası / TC Kimlik No</label>
-              <input className="fi" value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılır" />
+              <input className="fi" value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılır" readOnly={lockedLegal.has("taxId")} aria-readonly={lockedLegal.has("taxId")} />
+              {lockedLegal.has("taxId") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
             </div>
             <div className="fg">
               <label>Adres</label>
-              <textarea className="fi" rows={2} value={legalAddress} onChange={(e) => setLegalAddress(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılan yasal adresiniz" />
+              <textarea className="fi" rows={2} value={legalAddress} onChange={(e) => setLegalAddress(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılan yasal adresiniz" readOnly={lockedLegal.has("legalAddress")} aria-readonly={lockedLegal.has("legalAddress")} />
+              {lockedLegal.has("legalAddress") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
             </div>
             <div className="fg">
               <label>Banka Adı</label>

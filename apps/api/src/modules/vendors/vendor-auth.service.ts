@@ -30,6 +30,8 @@ import {
   updateVendorProfile,
 } from "./vendor.repository";
 import { toKurus } from "../accounting/accounting-money";
+import { toTitleCaseTr } from "../../lib/name-case";
+import { isAcceptableVendorTaxId } from "../../lib/tckn";
 import type { BecomeIndividualSellerInput, UpdateVendorProfileInput, VendorLoginInput, VendorRegisterInput } from "./vendor-auth.schemas";
 import { DUMMY_PASSWORD_HASH } from "../../lib/password-security";
 
@@ -54,6 +56,76 @@ export class VendorNotFoundError extends Error {}
 export class VendorHasOpenOrdersError extends Error {}
 export class VendorHasOpenRefundsError extends Error {}
 export class VendorHasWithdrawableBalanceError extends Error {}
+export class InvalidTcknError extends Error {}
+export class VendorLegalIdentityLockedError extends Error {
+  constructor(readonly fields: LegalIdentityField[]) {
+    super("Onaylanmış satıcının yasal kimlik bilgileri değiştirilemez");
+  }
+}
+
+// bkz. mağaza denetimi VB-6: mesafeli satış sözleşmesinin satıcı bloğuna
+// giren yasal kimlik alanları. Bireysel satıcıda yasal ad fullName'dir
+// (storeName yalnız görünen kullanıcı adı); kurumsal satıcıda sözleşmedeki
+// yasal ad storeName'dir (bkz. checkout.service.ts legalName).
+export type LegalIdentityField = "storeName" | "fullName" | "taxId" | "legalAddress";
+const LEGAL_IDENTITY_FIELDS: Record<"individual" | "business", readonly LegalIdentityField[]> = {
+  individual: ["fullName", "taxId", "legalAddress"],
+  business: ["storeName", "taxId", "legalAddress"],
+};
+
+type LegalIdentityVendor = {
+  status: string;
+  vendorType: string;
+  storeName: string;
+  fullName: string;
+  taxId: string | null;
+  legalAddress: string | null;
+};
+
+function normalizeLegalIdentityValue(field: LegalIdentityField, value: string | null | undefined): string {
+  const collapsed = (value ?? "").trim().replace(/\s+/g, " ");
+  if (field === "fullName") return toTitleCaseTr(collapsed);
+  if (field === "taxId") return collapsed.replace(/\s/g, "");
+  return collapsed;
+}
+
+function legalIdentityFieldsFor(vendor: Pick<LegalIdentityVendor, "vendorType">): readonly LegalIdentityField[] {
+  return LEGAL_IDENTITY_FIELDS[vendor.vendorType === "individual" ? "individual" : "business"];
+}
+
+// Admin onayından sonra (bireysel satıcı açılışta anında aktiftir) dolu bir
+// yasal kimlik alanını satıcı kendisi değiştiremez; admin
+// PATCH /admin/vendors/:id/legal-identity ile (denetim kaydıyla) değiştirir.
+// Boş bir alanı ilk kez doldurmak serbesttir (eski kayıtlar profili
+// tamamlayabilsin). Formlar her kayıtta tüm alanları yeniden gönderdiğinden
+// aynı değer (boşluk/büyük-küçük harf farkı dahil) değişiklik sayılmaz.
+export function lockedLegalIdentityFields(vendor: LegalIdentityVendor): LegalIdentityField[] {
+  if (vendor.status === "pending") return [];
+  return legalIdentityFieldsFor(vendor).filter((field) => normalizeLegalIdentityValue(field, vendor[field]) !== "");
+}
+
+export function classifyLegalIdentityChanges(
+  vendor: LegalIdentityVendor,
+  input: Partial<Record<LegalIdentityField, string | undefined>>,
+): { unchanged: LegalIdentityField[]; locked: LegalIdentityField[] } {
+  const unchanged: LegalIdentityField[] = [];
+  const locked: LegalIdentityField[] = [];
+  const lockedFields = new Set(lockedLegalIdentityFields(vendor));
+  for (const field of legalIdentityFieldsFor(vendor)) {
+    if (input[field] === undefined) continue;
+    if (normalizeLegalIdentityValue(field, input[field]) === normalizeLegalIdentityValue(field, vendor[field])) {
+      unchanged.push(field);
+    } else if (lockedFields.has(field)) {
+      locked.push(field);
+    }
+  }
+  return { unchanged, locked };
+}
+
+// Değişen bir vergi/kimlik numarasının içerik kontrolü (bkz. lib/tckn.ts).
+export function assertValidChangedTaxId(vendorType: string, taxId: string) {
+  if (!isAcceptableVendorTaxId(vendorType, taxId)) throw new InvalidTcknError();
+}
 
 // vendor-finance.schemas.ts'teki minimum ödeme talebiyle aynı (50 TL).
 const MIN_WITHDRAWABLE_KURUS = 5000n;
@@ -276,6 +348,15 @@ export async function updateVendorAccount(vendorId: number, input: UpdateVendorP
 
   const vendor = await findVendorById(vendorId);
   if (!vendor) throw new Error("Satıcı bulunamadı");
+
+  // bkz. mağaza denetimi VB-6: bireysel satıcı önce fullName'i başka birinin
+  // adıyla değiştirip ardından o kişinin IBAN'ını "kendi adına" girebiliyordu;
+  // kurumsal satıcı da onaydan sonra sözleşmedeki yasal adı/vergi no'yu
+  // incelemesiz değiştirebiliyordu. Banka kontrollerinden ÖNCE çalışır.
+  const identity = classifyLegalIdentityChanges(vendor, rest);
+  if (identity.locked.length > 0) throw new VendorLegalIdentityLockedError(identity.locked);
+  for (const field of identity.unchanged) delete data[field];
+  if (typeof data.taxId === "string" && data.taxId !== "") assertValidChangedTaxId(vendor.vendorType, data.taxId);
 
   const bankFieldsSupplied = rest.bankIban !== undefined || rest.bankAccountHolder !== undefined || rest.bankName !== undefined;
   const bankChanged = bankFieldsSupplied && (

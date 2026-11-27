@@ -35,7 +35,13 @@ vi.mock("../../lib/mailer", () => ({
 
 import { findCustomerById } from "../auth/auth.repository";
 import { findVendorById, updateVendorProfile } from "./vendor.repository";
-import { updateVendorAccount, WrongCurrentPasswordError } from "./vendor-auth.service";
+import {
+  InvalidTcknError,
+  lockedLegalIdentityFields,
+  updateVendorAccount,
+  VendorLegalIdentityLockedError,
+  WrongCurrentPasswordError,
+} from "./vendor-auth.service";
 
 let customerHash = "";
 let vendorHash = "";
@@ -95,5 +101,83 @@ describe("updateVendorAccount bank change re-auth", () => {
     vi.mocked(findVendorById).mockResolvedValue(vendor({ vendorType: "business", customerId: 9 }) as never);
     await expect(updateVendorAccount(5, { ...bankChange, currentPassword: "musteri-sifre" })).rejects.toBeInstanceOf(WrongCurrentPasswordError);
     expect(findCustomerById).not.toHaveBeenCalled();
+  });
+});
+
+// bkz. mağaza denetimi VB-6.
+describe("updateVendorAccount legal identity lock", () => {
+  const activeIndividual = {
+    status: "active",
+    storeName: "ayse-dolap",
+    taxId: "10000000146",
+    legalAddress: "Örnek Mah. Örnek Sok. No:1 Kadıköy İstanbul",
+  };
+  const activeBusiness = {
+    vendorType: "business",
+    customerId: null,
+    status: "active",
+    storeName: "Örnek Butik Ltd. Şti.",
+    fullName: "Yetkili Kişi",
+    taxId: "1234567890",
+    legalAddress: "Ticaret Mah. Ana Cad. No:5 Şişli İstanbul",
+  };
+
+  it("blocks the rename-then-IBAN bypass for an approved individual seller", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor(activeIndividual) as never);
+    const attempt = updateVendorAccount(5, {
+      fullName: "Mehmet Kaya",
+      bankIban: bankChange.bankIban,
+      bankAccountHolder: "Mehmet Kaya",
+      bankOwnershipConfirmed: true,
+      currentPassword: "musteri-sifre",
+    });
+    await expect(attempt).rejects.toBeInstanceOf(VendorLegalIdentityLockedError);
+    await expect(attempt).rejects.toMatchObject({ fields: ["fullName"] });
+    expect(updateVendorProfile).not.toHaveBeenCalled();
+  });
+
+  it("treats a resent identical value (case/whitespace) as unchanged and does not write it", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor(activeIndividual) as never);
+    await updateVendorAccount(5, {
+      fullName: "Ayşe Yılmaz",
+      taxId: "10000000146",
+      legalAddress: "  Örnek Mah.  Örnek Sok. No:1 Kadıköy İstanbul ",
+      phone: "05551112233",
+    });
+    expect(updateVendorProfile).toHaveBeenCalledWith(5, { phone: "05551112233" });
+  });
+
+  it("locks the contract legal name (storeName) only for business sellers", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor(activeBusiness) as never);
+    await expect(updateVendorAccount(5, { storeName: "Başka Unvan A.Ş." })).rejects.toBeInstanceOf(VendorLegalIdentityLockedError);
+    await expect(updateVendorAccount(5, { fullName: "Yeni Yetkili" })).resolves.toBeTruthy();
+
+    vi.mocked(findVendorById).mockResolvedValue(vendor(activeIndividual) as never);
+    await expect(updateVendorAccount(5, { storeName: "yeni-kullanici-adi" })).resolves.toBeTruthy();
+  });
+
+  it("lets a pending application edit identity fields and an approved seller fill an empty one", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor({ ...activeBusiness, status: "pending" }) as never);
+    await expect(updateVendorAccount(5, { taxId: "9876543210", storeName: "Yeni Unvan" })).resolves.toBeTruthy();
+
+    vi.mocked(findVendorById).mockResolvedValue(vendor({ ...activeBusiness, legalAddress: null }) as never);
+    await expect(updateVendorAccount(5, { legalAddress: "Yeni Mah. Yeni Sok. No:2 Beşiktaş İstanbul" })).resolves.toBeTruthy();
+  });
+
+  it("validates a changed tax id: individual must be a checksum-valid TCKN", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor({ ...activeIndividual, taxId: null }) as never);
+    await expect(updateVendorAccount(5, { taxId: "1234567890" })).rejects.toBeInstanceOf(InvalidTcknError);
+    await expect(updateVendorAccount(5, { taxId: "12345678901" })).rejects.toBeInstanceOf(InvalidTcknError);
+    await expect(updateVendorAccount(5, { taxId: "12345678950" })).resolves.toBeTruthy();
+
+    vi.mocked(findVendorById).mockResolvedValue(vendor({ ...activeBusiness, status: "pending" }) as never);
+    await expect(updateVendorAccount(5, { taxId: "12345678901" })).rejects.toBeInstanceOf(InvalidTcknError);
+    await expect(updateVendorAccount(5, { taxId: "1234567890123456" })).resolves.toBeTruthy();
+  });
+
+  it("reports which filled fields are locked for the panel", () => {
+    expect(lockedLegalIdentityFields(vendor(activeIndividual) as never)).toEqual(["fullName", "taxId", "legalAddress"]);
+    expect(lockedLegalIdentityFields(vendor({ ...activeBusiness, legalAddress: "" }) as never)).toEqual(["storeName", "taxId"]);
+    expect(lockedLegalIdentityFields(vendor({ ...activeBusiness, status: "pending" }) as never)).toEqual([]);
   });
 });

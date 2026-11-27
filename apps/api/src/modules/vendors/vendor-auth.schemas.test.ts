@@ -7,13 +7,26 @@ const base = {
 };
 
 describe("vendor auth schemas", () => {
-  it.each(["1234567890", "12345678901", "1234567890123456"])("accepts a supported corporate tax identity: %s", (taxId) => {
+  it.each(["1234567890", "12345678950", "1234567890123456"])("accepts a supported corporate tax identity: %s", (taxId) => {
     expect(vendorRegisterSchema.parse({ ...base, taxId }).email).toBe("magaza@example.com");
   });
 
   it("rejects free-form corporate tax identity and non-11-digit individual TCKN", () => {
     expect(vendorRegisterSchema.safeParse({ ...base, taxId: "abcde" }).success).toBe(false);
     expect(becomeIndividualSellerSchema.safeParse({ taxId: "1234567890", legalAddress: base.legalAddress, consentAccepted: true }).success).toBe(false);
+  });
+
+  // bkz. mağaza denetimi VB-6.
+  it("rejects an 11-digit number that fails the TCKN checksum on registration", () => {
+    expect(vendorRegisterSchema.safeParse({ ...base, taxId: "12345678901" }).success).toBe(false);
+    const individual = { storeName: "Ayşe Dolap", legalAddress: base.legalAddress, consentAccepted: true };
+    expect(becomeIndividualSellerSchema.safeParse({ ...individual, taxId: "12345678901" }).success).toBe(false);
+    expect(becomeIndividualSellerSchema.safeParse({ ...individual, taxId: "10000000146" }).success).toBe(true);
+  });
+
+  it("keeps profile updates format-only so a legacy stored value can be resent", () => {
+    expect(updateVendorProfileSchema.safeParse({ taxId: "12345678901" }).success).toBe(true);
+    expect(updateVendorProfileSchema.safeParse({ taxId: "abc" }).success).toBe(false);
   });
 });
 

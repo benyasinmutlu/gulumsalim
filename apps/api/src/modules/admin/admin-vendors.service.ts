@@ -1,6 +1,8 @@
 import { reindexVendorProducts } from "../catalog/search-index.service";
 import { notifyVendorActivated } from "../notifications/vendor-activation-notification.service";
-import { findVendorById } from "../vendors/vendor.repository";
+import { findVendorById, updateVendorProfile } from "../vendors/vendor.repository";
+import { isAcceptableVendorTaxId } from "../../lib/tckn";
+import { createNotification } from "../notifications/notifications.repository";
 import { deleteVendorIfNoBusinessHistory, updateVendorStatus } from "./admin-vendors.repository";
 
 const ACTION_STATUS = {
@@ -66,6 +68,40 @@ export async function applyVendorAction(vendorId: number, action: keyof typeof A
   if (action === "approve") await notifyVendorActivated(updated);
   reindexVendorProducts(vendorId).catch(() => {});
   return updated;
+}
+
+export class InvalidVendorTaxIdError extends Error {}
+
+type LegalIdentityInput = Partial<Record<"storeName" | "fullName" | "taxId" | "legalAddress", string>>;
+
+// bkz. mağaza denetimi VB-6: satıcının panelden değiştiremediği yasal kimlik
+// alanlarının admin düzeltmesi. Yalnız gerçekten değişen alanlar yazılır ve
+// döndürülür (denetim kaydı bunları listeler); satıcıya güvenlik bildirimi
+// gider; mağaza adı arama indeksinde de durduğu için ürünler yeniden indekslenir.
+export async function updateVendorLegalIdentity(vendorId: number, input: LegalIdentityInput) {
+  const before = await findVendorById(vendorId);
+  if (!before) throw new VendorNotFoundError();
+  const changes: LegalIdentityInput = {};
+  for (const field of ["storeName", "fullName", "taxId", "legalAddress"] as const) {
+    const value = input[field];
+    if (value !== undefined && value !== (before[field] ?? "")) changes[field] = value;
+  }
+  if (changes.taxId !== undefined && !isAcceptableVendorTaxId(before.vendorType, changes.taxId)) {
+    throw new InvalidVendorTaxIdError();
+  }
+  const changedFields = Object.keys(changes) as (keyof LegalIdentityInput)[];
+  if (changedFields.length === 0) return { before, updated: before, changedFields };
+
+  const updated = await updateVendorProfile(vendorId, changes);
+  createNotification(
+    vendorId,
+    "security",
+    "Yasal kimlik bilgileriniz güncellendi",
+    "Mağazanızın sözleşmelerde kullanılan kimlik bilgileri yönetici tarafından güncellendi. Bu işlem size ait değilse destek ekibimizle iletişime geçin.",
+    "/satici/panel/ayarlar",
+  ).catch(() => {});
+  if (changes.storeName !== undefined) reindexVendorProducts(vendorId).catch(() => {});
+  return { before, updated, changedFields };
 }
 
 export async function removeVendor(vendorId: number) {
