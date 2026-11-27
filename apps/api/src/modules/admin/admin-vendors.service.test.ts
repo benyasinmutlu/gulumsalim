@@ -11,7 +11,7 @@ vi.mock("./admin-vendors.repository", () => ({
 import { notifyVendorActivated } from "../notifications/vendor-activation-notification.service";
 import { findVendorById } from "../vendors/vendor.repository";
 import { updateVendorStatus } from "./admin-vendors.repository";
-import { applyVendorAction, VendorStatusChangedError } from "./admin-vendors.service";
+import { applyVendorAction, VendorActionNotAllowedError, VendorStatusChangedError } from "./admin-vendors.service";
 
 const pendingVendor = {
   id: 7,
@@ -51,7 +51,31 @@ describe("applyVendorAction approval", () => {
 
     await applyVendorAction(7, "activate");
 
-    expect(updateVendorStatus).toHaveBeenCalledWith(7, "active", undefined);
+    expect(updateVendorStatus).toHaveBeenCalledWith(7, "active", ["suspended", "banned"]);
     expect(notifyVendorActivated).not.toHaveBeenCalled();
+  });
+});
+
+// bkz. mağaza denetimi VB-15.
+describe("applyVendorAction status guards", () => {
+  it("refuses to reactivate a self-closed or pending vendor", async () => {
+    for (const status of ["closed", "pending", "active"]) {
+      vi.mocked(findVendorById).mockResolvedValue({ ...pendingVendor, status } as never);
+      await expect(applyVendorAction(7, "activate")).rejects.toBeInstanceOf(VendorActionNotAllowedError);
+    }
+    expect(updateVendorStatus).not.toHaveBeenCalled();
+  });
+
+  it("refuses to suspend or ban a self-closed vendor (closed -> suspended -> active bypass)", async () => {
+    vi.mocked(findVendorById).mockResolvedValue({ ...pendingVendor, status: "closed" } as never);
+    await expect(applyVendorAction(7, "suspend")).rejects.toBeInstanceOf(VendorActionNotAllowedError);
+    await expect(applyVendorAction(7, "ban")).rejects.toBeInstanceOf(VendorActionNotAllowedError);
+    expect(updateVendorStatus).not.toHaveBeenCalled();
+  });
+
+  it("reports a concurrent status change instead of a missing vendor", async () => {
+    vi.mocked(findVendorById).mockResolvedValue({ ...pendingVendor, status: "active" } as never);
+    vi.mocked(updateVendorStatus).mockResolvedValue(null);
+    await expect(applyVendorAction(7, "suspend")).rejects.toBeInstanceOf(VendorStatusChangedError);
   });
 });

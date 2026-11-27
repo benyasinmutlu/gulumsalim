@@ -3,7 +3,8 @@ import { z } from "zod";
 // bkz. kullanıcı isteği (2026-08-02): "bireysel satıcıları admin panelinden
 // ayrı yönetelim" - mevcut durum filtresinin yanına tür filtresi eklendi.
 export const vendorStatusFilterSchema = z.object({
-  status: z.enum(["pending", "active", "suspended", "banned"]).optional(),
+  // bkz. mağaza denetimi VB-15: kendi isteğiyle kapatılmış mağazalar da filtrelenebilsin.
+  status: z.enum(["pending", "active", "suspended", "banned", "closed"]).optional(),
   vendorType: z.enum(["business", "individual"]).optional(),
 });
 

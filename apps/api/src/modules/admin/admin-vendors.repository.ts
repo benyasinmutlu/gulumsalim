@@ -74,15 +74,22 @@ export async function countVendorsByType() {
   return Object.fromEntries(rows.map((r) => [r.vendorType, Number(r.count)]));
 }
 
+// bkz. mağaza denetimi VB-15: expectedStatus bir liste de olabilir (ör.
+// "activate" yalnız suspended/banned satırlarda koşullu UPDATE ile çalışır).
 export async function updateVendorStatus(
   vendorId: number,
   status: Exclude<VendorStatus, "pending">,
-  expectedStatus?: VendorStatus,
+  expectedStatus?: VendorStatus | readonly VendorStatus[],
 ) {
+  const statusCondition = expectedStatus === undefined
+    ? undefined
+    : typeof expectedStatus === "string"
+      ? eq(vendors.status, expectedStatus)
+      : inArray(vendors.status, [...expectedStatus]);
   const [row] = await db
     .update(vendors)
     .set({ status })
-    .where(expectedStatus ? and(eq(vendors.id, vendorId), eq(vendors.status, expectedStatus)) : eq(vendors.id, vendorId))
+    .where(statusCondition ? and(eq(vendors.id, vendorId), statusCondition) : eq(vendors.id, vendorId))
     .returning({
       id: vendors.id,
       storeName: vendors.storeName,

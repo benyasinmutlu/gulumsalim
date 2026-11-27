@@ -14,6 +14,13 @@ export class VendorNotFoundError extends Error {}
 export class VendorHasBusinessHistoryError extends Error {}
 export class VendorProfileIncompleteError extends Error {}
 export class VendorStatusChangedError extends Error {}
+// bkz. mağaza denetimi VB-15: "activate" kendi isteğiyle kapatılmış (closed)
+// ya da henüz onaylanmamış (pending) bir hesabı canlandırabiliyordu; kapalı
+// bir hesap önce askıya alınıp sonra aktifleştirilerek de aynı sonuca
+// ulaşılabiliyordu.
+export class VendorActionNotAllowedError extends Error {}
+
+const ACTIVATABLE_STATUSES = ["suspended", "banned"] as const;
 
 // bkz. kullanıcı isteği: "vergi/tckn no'su email'i telefon no'su adresi
 // olmayan satıcılar satış yapamaz" - satıcı "active" duruma SADECE bu dört
@@ -36,11 +43,25 @@ async function assertVendorReadyToSell(vendorId: number) {
 export async function applyVendorAction(vendorId: number, action: keyof typeof ACTION_STATUS) {
   const before = await findVendorById(vendorId);
   if (!before) throw new VendorNotFoundError();
+  if (action === "activate" && !(ACTIVATABLE_STATUSES as readonly string[]).includes(before.status)) {
+    throw new VendorActionNotAllowedError("Yalnızca askıya alınmış veya yasaklanmış satıcılar yeniden aktif edilebilir");
+  }
+  if ((action === "suspend" || action === "ban") && before.status === "closed") {
+    throw new VendorActionNotAllowedError("Kendi isteğiyle kapatılmış bir satıcı hesabının durumu değiştirilemez");
+  }
   if (ACTION_STATUS[action] === "active") await assertVendorReadyToSell(vendorId);
-  const updated = await updateVendorStatus(vendorId, ACTION_STATUS[action], action === "approve" ? "pending" : undefined);
+  const expectedStatus = action === "approve"
+    ? "pending"
+    : action === "activate"
+      ? ACTIVATABLE_STATUSES
+      : (["pending", "active", "suspended", "banned"] as const);
+  const updated = await updateVendorStatus(vendorId, ACTION_STATUS[action], expectedStatus);
   if (!updated) {
     if (action === "approve") throw new VendorStatusChangedError();
-    throw new VendorNotFoundError();
+    // Ön kontrol ile koşullu UPDATE arasında durum değişti (ya da satır yok).
+    const current = await findVendorById(vendorId);
+    if (!current) throw new VendorNotFoundError();
+    throw new VendorStatusChangedError();
   }
   if (action === "approve") await notifyVendorActivated(updated);
   reindexVendorProducts(vendorId).catch(() => {});
