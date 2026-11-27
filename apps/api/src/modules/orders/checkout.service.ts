@@ -264,6 +264,7 @@ export async function startCheckout(
   contractAcceptanceToken?: string,
   sessionBinding?: string,
   checkoutIdempotencyKey?: string,
+  reservePendingOrderSlot?: (customerId: number, orderNumber: string) => Promise<void>,
 ) {
   if (cart.length === 0) throw new EmptyCartError();
   const customerContext = await resolveCheckoutCustomerContext(sessionCustomerId, email);
@@ -339,6 +340,11 @@ export async function startCheckout(
     requestHash,
   );
   if (existingCheckout) return existingCheckout;
+  // bkz. checkout-capacity.ts (güvenlik denetimi H2): yeni bir bekleyen
+  // sipariş (= stok rezervasyonu) açılmadan hemen önce sınır kontrol edilip
+  // sipariş numarası takibe alınır; aynı idempotency anahtarıyla gelen
+  // tekrar yukarıda döndüğü için sınıra takılmaz.
+  if (reservePendingOrderSlot) await reservePendingOrderSlot(customerId, orderNumber);
 
   const contractSnapshot = renderDistanceSalesContract({
     buyer: {

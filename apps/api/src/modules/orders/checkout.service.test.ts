@@ -40,6 +40,7 @@ import {
   createOrder,
   fetchProductsForCheckout,
   fetchVendorsForCheckout,
+  findOrderByCheckoutIdempotencyKey,
   findOrderByPaymentRef,
   findOrderItemsForDetail,
   findOrderItemsForPayment,
@@ -51,7 +52,7 @@ import { emitBehavioralEvent } from "../analytics/events.client";
 import { createGuestCustomer, findCustomerByEmail, findCustomerById } from "../auth/auth.repository";
 import { hydrateCart } from "../cart/cart.service";
 import { resolveCheckoutTotals } from "./checkout-totals";
-import { createContractAcceptanceToken } from "./checkout-security";
+import { checkoutPayloadDigest, createContractAcceptanceToken } from "./checkout-security";
 
 const fakeApp = { log: { warn: vi.fn() } } as unknown as Parameters<typeof handlePaymentCallback>[0];
 
@@ -274,5 +275,83 @@ describe("startCheckout contract gate", () => {
 
     expect(createGuestCustomer).not.toHaveBeenCalled();
     expect(createOrder).not.toHaveBeenCalled();
+  });
+
+  // bkz. güvenlik denetimi H2: açık bekleyen sipariş sınırı, stok
+  // rezervasyonu (createOrder) yapılmadan önce uygulanır; aynı idempotency
+  // anahtarıyla gelen tekrar sınıra takılmaz.
+  describe("pending order slot", () => {
+    const acceptanceState = {
+      version: 1,
+      sessionBinding: "session-binding",
+      identityNumber: "12345678901",
+      cartLines: [{ productId: 11, variantId: null, quantity: 1 }],
+      buyer: { ...address, email: "guest@example.com" },
+      vendorBlocks: [{
+        vendorId: 3,
+        storeName: "Test Mağaza",
+        legalName: "Test Satıcı",
+        taxId: null,
+        legalAddress: null,
+        items: [{ productNameSnapshot: "Test Ürün", unitPrice: "100.00", quantity: 1, total: "100.00" }],
+        lineTotal: "100.00",
+      }],
+      subtotal: "100.00",
+      shippingFee: "0.00",
+      couponCode: null,
+      discountAmount: "0.00",
+      total: "100.00",
+    };
+
+    function runCheckout(reserve: (customerId: number, orderNumber: string) => Promise<void>) {
+      return startCheckout(
+        undefined,
+        [{ productId: 11, quantity: 1 }],
+        address,
+        "guest@example.com",
+        undefined,
+        true,
+        undefined,
+        "12345678901",
+        "127.0.0.1",
+        createContractAcceptanceToken(acceptanceState),
+        "session-binding",
+        "checkout-key-123456789",
+        reserve,
+      );
+    }
+
+    it("refuses to reserve stock when the pending order cap is reached", async () => {
+      prepareCheckoutMocks();
+      vi.mocked(createGuestCustomer).mockResolvedValue({ id: 77 } as never);
+      vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
+      const capReached = new Error("cap");
+      const reserve = vi.fn(async () => {
+        throw capReached;
+      });
+
+      await expect(runCheckout(reserve)).rejects.toBe(capReached);
+      expect(reserve).toHaveBeenCalledWith(77, expect.stringMatching(/^GS\d+$/));
+      expect(createOrder).not.toHaveBeenCalled();
+    });
+
+    it("does not consume a slot for an idempotent replay", async () => {
+      prepareCheckoutMocks();
+      vi.mocked(createGuestCustomer).mockResolvedValue({ id: 77 } as never);
+      vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
+      vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue({
+        id: 5,
+        customerId: 77,
+        orderNumber: "GS1",
+        paymentStatus: "pending",
+        checkoutRequestHash: checkoutPayloadDigest({ acceptanceState, orderNote: null }),
+        checkoutFormContent: "<form></form>",
+      } as never);
+      const reserve = vi.fn(async () => undefined);
+
+      await expect(runCheckout(reserve)).resolves.toEqual({ orderNumber: "GS1", checkoutFormContent: "<form></form>" });
+      expect(reserve).not.toHaveBeenCalled();
+      expect(createOrder).not.toHaveBeenCalled();
+    });
   });
 });

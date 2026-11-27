@@ -29,6 +29,7 @@ import {
 import { CouponExpiredError, CouponMinOrderError, CouponNotFoundError, CouponUsageLimitError } from "./coupon.service";
 import { findOrderByNumber, findOrderByNumberAndEmail, findOrderByNumberForSignedAccess, findOrdersByCustomer } from "./order.repository";
 import { createOrderAccessToken, verifyOrderAccessToken } from "./order-access-token";
+import { assertPendingOrderCapacity, TooManyPendingOrdersError, trackPendingOrder } from "./checkout-capacity";
 
 function couponErrorReply(reply: FastifyReply, err: unknown): boolean {
   if (err instanceof CouponNotFoundError) {
@@ -97,10 +98,14 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
     },
   );
 
-  app.post("/checkout", { preHandler: app.csrfProtection }, async (request, reply) => {
+  // bkz. güvenlik denetimi H2: misafire açık, stok rezerve eden uç - IP/
+  // oturum/alıcı başına istek sınırı (checkoutRateLimit) ve aynı anda açık
+  // bekleyen sipariş sınırı (checkout-capacity.ts).
+  app.post("/checkout", { preHandler: [app.checkoutRateLimit, app.csrfProtection] }, async (request, reply) => {
     const { shippingAddress, identityNumber, email, orderNote, contractAccepted, contractAcceptanceToken, selectedLines } = checkoutSchema.parse(request.body);
     const rawIdempotencyKey = request.headers["idempotency-key"];
     const idempotencyKey = checkoutIdempotencyKeySchema.parse(Array.isArray(rawIdempotencyKey) ? rawIdempotencyKey[0] : rawIdempotencyKey);
+    const checkoutSubjects = { ip: request.ip, sessionId: request.session.sessionId };
     try {
       const cart = filterCartBySelection(request.session.cart ?? [], selectedLines);
       const result = await startCheckout(
@@ -116,6 +121,10 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
         contractAcceptanceToken,
         request.session.sessionId,
         idempotencyKey,
+        async (customerId, orderNumber) => {
+          await assertPendingOrderCapacity(app.redis, customerId, checkoutSubjects);
+          await trackPendingOrder(app.redis, orderNumber, checkoutSubjects);
+        },
       );
       // bkz. kullanıcı isteği: "ödeme bekleniyor veya ödeme başarısız olunca
       // siparişlerde listeleme sepette kalmaya devam etsin ürünler" - sepet
@@ -155,6 +164,9 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof CheckoutInProgressError) {
         return reply.status(409).send({ error: { code: "checkout_in_progress", message: "Ödeme isteğiniz işleniyor. Birkaç saniye sonra tekrar deneyin; yeniden sipariş oluşturulmayacak." } });
+      }
+      if (err instanceof TooManyPendingOrdersError) {
+        return reply.status(429).send({ error: { code: "too_many_pending_orders", message: "Ödemesi tamamlanmamış çok sayıda siparişiniz var. Bekleyen ödemenizi tamamlayın veya birkaç dakika sonra tekrar deneyin." } });
       }
       if (err instanceof PaymentInitError) {
         return reply.status(502).send({ error: { message: err.message } });

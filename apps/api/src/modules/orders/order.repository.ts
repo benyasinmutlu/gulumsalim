@@ -322,6 +322,25 @@ export async function findStalePendingOrders(olderThanMs: number, limit = 100) {
     .limit(limit);
 }
 
+// bkz. checkout-capacity.ts (güvenlik denetimi H2) - ödemesi henüz
+// sonuçlanmamış (stoğu rezerve tutan) sipariş sayıları.
+export async function countPendingOrdersForCustomer(customerId: number): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(orders)
+    .where(and(eq(orders.customerId, customerId), eq(orders.paymentStatus, "pending")));
+  return Number(row?.count ?? 0);
+}
+
+export async function countPendingOrdersByNumber(orderNumbers: string[]): Promise<number> {
+  if (orderNumbers.length === 0) return 0;
+  const [row] = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(orders)
+    .where(and(inArray(orders.orderNumber, orderNumbers), eq(orders.paymentStatus, "pending")));
+  return Number(row?.count ?? 0);
+}
+
 // Koşullu geçiş: yalnız 'pending' -> 'paid'. RETURNING ile kaç satırın
 // gerçekten geçtiğini döndürür. Bu, eşzamanlı/tekrarlı callback'lerde
 // (TOCTOU) satın alma event'lerinin ve satıcı bildirimlerinin YALNIZCA BİR

@@ -5,6 +5,12 @@ import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest 
 export const LOGIN_RATE_LIMIT_MAX = 10;
 export const ACCOUNT_LOGIN_RATE_LIMIT_MAX = 30;
 export const PUBLIC_ANALYTICS_RATE_LIMIT_MAX = 120;
+// bkz. güvenlik denetimi H2: POST /checkout misafire açık ve her çağrı
+// stok rezerve edip iyzico'ya istek atıyor. IP başına sınır, ortak IP'li
+// (CGNAT/ofis) gerçek alıcılara pay bırakır; oturum/müşteri/misafir
+// e-postası başına sınır daha sıkıdır.
+export const CHECKOUT_RATE_LIMIT_MAX = 10;
+export const CHECKOUT_BUYER_RATE_LIMIT_MAX = 5;
 const LOGIN_RATE_LIMIT_WINDOW_SECONDS = 15 * 60;
 
 const INCREMENT_WITH_EXPIRY = `
@@ -20,6 +26,7 @@ declare module "fastify" {
   interface FastifyInstance {
     loginRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     publicAnalyticsRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    checkoutRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }
 }
 
@@ -91,12 +98,37 @@ function buildRateLimiter(app: FastifyInstance, scope: string, maximum: number) 
   };
 }
 
+// Oturum, giriş yapmış müşteri veya misafir e-postası - her biri ayrı kota.
+function checkoutBuyerIdentifiers(request: FastifyRequest): string[] {
+  const identifiers: string[] = [];
+  if (request.session?.sessionId) identifiers.push(`session:${request.session.sessionId}`);
+  if (request.session?.customerId) {
+    identifiers.push(`customer:${request.session.customerId}`);
+  } else if (request.body && typeof request.body === "object") {
+    const email = (request.body as Record<string, unknown>).email;
+    if (typeof email === "string" && email.trim()) identifiers.push(`email:${email.trim().normalize("NFKC").toLowerCase()}`);
+  }
+  return identifiers;
+}
+
+function buildCheckoutRateLimiter(app: FastifyInstance) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const route = request.routeOptions.url ?? "unknown-route";
+    if (!await incrementAndEnforce(app, reply, rateLimitKey("checkout", route, request.ip), CHECKOUT_RATE_LIMIT_MAX)) return;
+    for (const identifier of checkoutBuyerIdentifiers(request)) {
+      const key = rateLimitKey("checkout-buyer", route, identifier);
+      if (!await incrementAndEnforce(app, reply, key, CHECKOUT_BUYER_RATE_LIMIT_MAX)) return;
+    }
+  };
+}
+
 const loginRateLimitPlugin: FastifyPluginAsync = async (app) => {
   app.decorate("loginRateLimit", buildRateLimiter(app, "login", LOGIN_RATE_LIMIT_MAX));
   app.decorate(
     "publicAnalyticsRateLimit",
     buildRateLimiter(app, "public-analytics", PUBLIC_ANALYTICS_RATE_LIMIT_MAX),
   );
+  app.decorate("checkoutRateLimit", buildCheckoutRateLimiter(app));
 };
 
 export default fp(loginRateLimitPlugin, {
