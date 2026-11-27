@@ -7,6 +7,7 @@ import { startReconcileJob, stopReconcileJob } from "./modules/integrations/reco
 import { startMerchantFeedScheduler, stopMerchantFeedScheduler } from "./modules/integrations/merchant-feed.scheduler";
 import { startOrderReconciliationJob } from "./modules/orders/order-reconciliation.scheduler";
 import { startPttTrackingScheduler, stopPttTrackingScheduler } from "./modules/shipping/ptt-tracking.scheduler";
+import { startAccountingDrainer, stopAccountingDrainer } from "./modules/accounting/accounting-drainer";
 
 const app = buildApp();
 
@@ -41,6 +42,9 @@ app
   .then(() => {
     orderReconcileJob = startOrderReconciliationJob(app);
     startPttTrackingScheduler(app.log);
+    // Muhasebe outbox worker'ı: ACCOUNTING_ENABLED=true ve kayıtlı bir
+    // sağlayıcı yoksa no-op (olaylar yine de iş transaction'larında yazılır).
+    startAccountingDrainer(app.log);
   })
   .catch((err) => {
     app.log.error(err);
@@ -60,6 +64,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
     stopReconcileJob();
     stopMerchantFeedScheduler();
     stopPttTrackingScheduler();
+    stopAccountingDrainer();
     orderReconcileJob?.stop();
     Promise.all([app.close(), stopBulkImportWorker()])
       .then(() => {

@@ -1,6 +1,17 @@
 import "dotenv/config";
 import { z } from "zod";
 
+// "true"/"false" gibi açık/kapalı env değerleri. z.coerce.boolean() "false"
+// string'ini true sayacağı için kullanılmaz; tanımsız/boş değer varsayılana düşer.
+function envFlag(defaultValue: boolean) {
+  return z
+    .preprocess(
+      (value) => (value === undefined || value === "" ? undefined : String(value).trim().toLowerCase()),
+      z.enum(["true", "false", "1", "0", "yes", "no", "on", "off"]).optional(),
+    )
+    .transform((value) => (value === undefined ? defaultValue : ["true", "1", "yes", "on"].includes(value)));
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -72,6 +83,20 @@ const envSchema = z.object({
   PTT_PASSWORD: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).optional()),
   PTT_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(15_000),
   PTT_TRACKING_POLL_INTERVAL_MS: z.coerce.number().int().min(60_000).max(86_400_000).default(900_000),
+
+  // Dış muhasebe/e-belge entegrasyonu (bkz. docs/ACCOUNTING_INTEGRATION_RUNBOOK.md).
+  // Finansal olaylar accounting_outbox'a bu değerlerden BAĞIMSIZ olarak her zaman
+  // yazılır; buradaki değerler yalnız outbox'ı sağlayıcıya boşaltan worker'ı
+  // yönetir. Hiçbiri tanımlı değilse API ayağa kalkar, worker kapalı kalır.
+  // Sağlayıcı secret'ları seçildiğinde ACCOUNTING_* olarak buraya eklenir.
+  ACCOUNTING_ENABLED: envFlag(false),
+  ACCOUNTING_PROVIDER: z.preprocess(
+    (value) => (value === undefined || value === "" ? undefined : String(value).trim().toLowerCase()),
+    z.string().regex(/^[a-z0-9_-]{1,40}$/).optional(),
+  ),
+  ACCOUNTING_DRY_RUN: envFlag(true),
+  ACCOUNTING_POLL_INTERVAL_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(15_000),
+  ACCOUNTING_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(25),
 }).superRefine((value, ctx) => {
   if (value.NODE_ENV === "production" && !value.MFA_ENC_KEY) {
     ctx.addIssue({
