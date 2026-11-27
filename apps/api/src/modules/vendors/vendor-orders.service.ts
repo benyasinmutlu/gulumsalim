@@ -4,11 +4,14 @@ import { orderItems, vendorEarnings, vendors } from "../../db/schema/index";
 import { env } from "../../config/env";
 import { emailButton, emailHeading, emailProductRow, renderEmailLayout, sendMail } from "../../lib/mailer";
 import { escapeHtml } from "../../lib/escape-html";
-import { recomputeOrderStatus } from "../orders/order.repository";
+import { lockOrderRow, recomputeOrderStatus } from "../orders/order.repository";
 import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
 import { findCustomerById } from "../auth/auth.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
-import { findVendorOrderItem, updateVendorOrderItemStatus } from "./vendor-orders.repository";
+import { findVendorOrderItem, ShipmentProviderRegisteredError, updateVendorOrderItemStatus } from "./vendor-orders.repository";
+
+// bkz. satıcı denetimi VB-5.
+export const PTT_REGISTERED_CANCEL_MESSAGE = "Bu kalem için PTT kaydı oluşturuldu; iptal için destek ile iletişime geçin";
 import { DEFAULT_COMMISSION_RATE } from "./commission";
 import { orderItemDeliveredEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
@@ -109,13 +112,20 @@ export async function transitionOrderItemStatus(
     return updated;
   }
 
-  const updated = await updateVendorOrderItemStatus(
-    vendorId,
-    orderItemId,
-    item.vendorStatus as "pending" | "processing",
-    nextStatus as Exclude<Status, "pending">,
-    tracking,
-  );
+  let updated: Awaited<ReturnType<typeof updateVendorOrderItemStatus>>;
+  try {
+    updated = await updateVendorOrderItemStatus(
+      vendorId,
+      orderItemId,
+      item.vendorStatus as "pending" | "processing",
+      nextStatus as Exclude<Status, "pending">,
+      tracking,
+    );
+  } catch (err) {
+    // bkz. satıcı denetimi VB-5: PTT ön kabulü oluşmuş kalem satıcıdan iptal edilemez (409).
+    if (err instanceof ShipmentProviderRegisteredError) throw new InvalidStatusTransitionError(PTT_REGISTERED_CANCEL_MESSAGE);
+    throw err;
+  }
   if (!updated) throw new InvalidStatusTransitionError("Sipariş kalemi başka bir işlem tarafından güncellendi");
   if (updated && nextStatus === "shipped") {
     await createCustomerNotification(
@@ -156,6 +166,10 @@ export async function transitionOrderItemStatus(
 async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: number, orderId: number, total: string) {
   return db.transaction(async (tx) => {
     const deliveredAt = new Date();
+    // bkz. satıcı denetimi VB-9: sipariş satırı kilitlenir; eşzamanlı iki
+    // "teslim edildi" geçişi birbirini eski durumda görüp siparişi "shipped"
+    // bırakamaz.
+    await lockOrderRow(tx, orderId);
     const [updatedItem] = await tx
       .update(orderItems)
       .set({ vendorStatus: "delivered", deliveredAt })
