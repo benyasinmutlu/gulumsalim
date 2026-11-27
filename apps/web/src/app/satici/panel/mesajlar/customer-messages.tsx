@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { CustomerThreadMessage, VendorSideCustomerConversation } from "@/lib/types";
 import { CATEGORY_META, classifyMessage, REPLY_TEMPLATES, type MessageCategory } from "@/lib/message-moderation";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 
 type FilterKey = "all" | "complaint" | "question" | "flagged";
 
@@ -33,30 +34,69 @@ export default function CustomerMessages() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [filter, setFilter] = useState<FilterKey>("all");
+  const [listError, setListError] = useState<string | null>(null);
+  const [threadError, setThreadError] = useState<string | null>(null);
+  const sendingRef = useRef(false);
+  // Son açılan konuşmanın istek numarası ve müşterisi (bkz. loadThread).
+  const threadRequestRef = useRef(0);
+  const selectedRef = useRef<number | null>(null);
 
   async function loadConversations() {
-    setConversations(await fetchJson<VendorSideCustomerConversation[]>("/vendor/customer-messages"));
+    try {
+      setConversations(await fetchJson<VendorSideCustomerConversation[]>("/vendor/customer-messages"));
+      setListError(null);
+    } catch (err) {
+      setListError(handleVendorApiError(err, "Mesajlar yüklenemedi"));
+    }
   }
 
   useEffect(() => {
     loadConversations();
   }, []);
 
+  // bkz. mağaza UI denetimi VU-9: müşteriler arasında hızlı geçişte A'nın geç
+  // gelen yanıtı B'nin başlığı altında gösterilmesin - yalnız son istek yazılır.
+  async function loadThread(customerId: number) {
+    const requestId = ++threadRequestRef.current;
+    try {
+      const rows = await fetchJson<CustomerThreadMessage[]>(`/vendor/customer-messages/${customerId}`);
+      if (threadRequestRef.current === requestId) setThread(rows);
+    } catch (err) {
+      if (threadRequestRef.current === requestId) setThreadError(handleVendorApiError(err, "Konuşma yüklenemedi"));
+    }
+  }
+
   async function openThread(customerId: number) {
+    selectedRef.current = customerId;
     setSelectedCustomerId(customerId);
-    setThread(await fetchJson<CustomerThreadMessage[]>(`/vendor/customer-messages/${customerId}`));
+    setThread([]);
+    setThreadError(null);
+    setDraft("");
+    await loadThread(customerId);
     await loadConversations();
   }
 
+  // bkz. mağaza UI denetimi VU-9: iletişim bilgisi filtresi mesajı 400 ile
+  // reddeder; API mesajı gösterilir ve taslak korunur. Enter'a hızlıca iki kez
+  // basmak ikinci isteği atmasın diye (state render'ı beklenmeden) ref korur.
   async function handleSend() {
-    if (!selectedCustomerId || !draft.trim()) return;
+    if (sendingRef.current || !selectedCustomerId || !draft.trim()) return;
+    const customerId = selectedCustomerId;
+    sendingRef.current = true;
     setSending(true);
+    setThreadError(null);
     try {
-      await mutateJson(`/vendor/customer-messages/${selectedCustomerId}`, "POST", { message: draft.trim() });
-      setDraft("");
-      setThread(await fetchJson<CustomerThreadMessage[]>(`/vendor/customer-messages/${selectedCustomerId}`));
+      await mutateJson(`/vendor/customer-messages/${customerId}`, "POST", { message: draft.trim() });
+      // Gönderim sürerken başka konuşmaya geçildiyse o konuşma ezilmesin.
+      if (selectedRef.current === customerId) {
+        setDraft("");
+        await loadThread(customerId);
+      }
       await loadConversations();
+    } catch (err) {
+      if (selectedRef.current === customerId) setThreadError(handleVendorApiError(err, "Mesaj gönderilemedi"));
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
@@ -127,8 +167,18 @@ export default function CustomerMessages() {
               ))}
             </div>
           </div>
+          {listError && (
+            <div className="card-body" style={{ paddingBottom: 0 }}>
+              <div className="alert alert-er" role="alert">
+                <i className="fas fa-exclamation-circle" /> {listError}
+                <button type="button" className="btn btn-sec btn-sm" onClick={() => void loadConversations()} style={{ marginLeft: 12 }}>
+                  Tekrar Dene
+                </button>
+              </div>
+            </div>
+          )}
           {conversations === null ? (
-            <div className="card-body">Yükleniyor...</div>
+            !listError && <div className="card-body">Yükleniyor...</div>
           ) : visibleConversations.length === 0 ? (
             <div className="card-body">
               <p style={{ fontSize: "0.85rem", color: "var(--tx3)" }}>
@@ -229,10 +279,18 @@ export default function CustomerMessages() {
                 </button>
               ))}
             </div>
+            {threadError && (
+              <div className="card-body" style={{ paddingTop: 0, paddingBottom: 8 }}>
+                <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", margin: 0 }}>
+                  {threadError}
+                </p>
+              </div>
+            )}
             <div className="card-body" style={{ display: "flex", gap: 8, paddingTop: 0 }}>
               <input
                 className="fi"
                 placeholder="Mesaj yaz..."
+                maxLength={2000}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleSend()}
