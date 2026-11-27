@@ -34,6 +34,7 @@ vi.mock("../auth/auth.repository", () => ({
   updateGuestCustomerContact: vi.fn(),
 }));
 vi.mock("../../lib/mailer", () => ({ sendMail: vi.fn() }));
+vi.mock("../accounting/accounting-outbox.repository", () => ({ recordOrphanedPayment: vi.fn() }));
 
 import { handlePaymentCallback, InvalidContractAcceptanceError, startCheckout } from "./checkout.service";
 import {
@@ -52,8 +53,9 @@ import { createGuestCustomer, findCustomerByEmail, findCustomerById } from "../a
 import { hydrateCart } from "../cart/cart.service";
 import { resolveCheckoutTotals } from "./checkout-totals";
 import { createContractAcceptanceToken } from "./checkout-security";
+import { recordOrphanedPayment } from "../accounting/accounting-outbox.repository";
 
-const fakeApp = { log: { warn: vi.fn() } } as unknown as Parameters<typeof handlePaymentCallback>[0];
+const fakeApp = { log: { warn: vi.fn(), error: vi.fn() } } as unknown as Parameters<typeof handlePaymentCallback>[0];
 
 const baseOrder = {
   id: 1,
@@ -152,17 +154,56 @@ describe("handlePaymentCallback (app/ canonical)", () => {
     expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: true, purchasedLines: [{ productId: 11, variantId: undefined }] });
   });
 
-  it("does not report success when a failed state wins the payment race", async () => {
+  it("does not report success when a failed state wins the payment race, but records the captured payment", async () => {
     vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
     vi.mocked(findOrderByPaymentRef)
       .mockResolvedValueOnce(baseOrder as never)
       .mockResolvedValueOnce({ ...baseOrder, paymentStatus: "failed" } as never);
     vi.mocked(markOrderPaid).mockResolvedValue(false);
+    vi.mocked(recordOrphanedPayment).mockResolvedValue(true);
 
     const out = await handlePaymentCallback(fakeApp, "provider-token");
 
     expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: false });
     expect(emitBehavioralEvent).not.toHaveBeenCalled();
+    // bkz. muhasebe denetim raporu H1: para çekildi, sipariş failed - kayıt +
+    // error log; otomatik iade veya failed->paid yok.
+    expect(recordOrphanedPayment).toHaveBeenCalledWith(expect.objectContaining({
+      orderId: baseOrder.id,
+      orderNumber: baseOrder.orderNumber,
+      paymentId: "pay-1",
+      paidPrice: "149.9",
+      price: "100",
+      orderPaymentStatus: "failed",
+    }));
+    expect(fakeApp.log.error).toHaveBeenCalled();
+  });
+
+  it("does not record an orphaned payment when the order lost the race to another state", async () => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
+    vi.mocked(findOrderByPaymentRef)
+      .mockResolvedValueOnce(baseOrder as never)
+      .mockResolvedValueOnce({ ...baseOrder, paymentStatus: "pending" } as never);
+    vi.mocked(markOrderPaid).mockResolvedValue(false);
+
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: false });
+    expect(recordOrphanedPayment).not.toHaveBeenCalled();
+  });
+
+  it("keeps the callback answer stable even if the orphaned payment cannot be recorded", async () => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
+    vi.mocked(findOrderByPaymentRef)
+      .mockResolvedValueOnce(baseOrder as never)
+      .mockResolvedValueOnce({ ...baseOrder, paymentStatus: "failed" } as never);
+    vi.mocked(markOrderPaid).mockResolvedValue(false);
+    vi.mocked(recordOrphanedPayment).mockRejectedValue(new Error("db down"));
+
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(out).toEqual({ orderNumber: baseOrder.orderNumber, success: false });
+    expect(fakeApp.log.error).toHaveBeenCalledTimes(2);
   });
 });
 

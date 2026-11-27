@@ -4,6 +4,7 @@ import {
   categories,
   contactMessages,
   customers,
+  orderRefunds,
   orders,
   productQuestions,
   productReviews,
@@ -17,6 +18,7 @@ import {
   vendors,
 } from "../../db/schema/index";
 import { attachPrimaryImages } from "../catalog/catalog.repository";
+import { countUnreviewedOrphanedPayments } from "../accounting/accounting-outbox.repository";
 
 const LOW_STOCK_THRESHOLD = 5;
 // bkz. kullanıcı isteği (mockup): admin panelinde site geneli satış grafiği -
@@ -102,6 +104,8 @@ export async function getAdminUnreadCounts() {
     [pendingBanners],
     [pendingComplaints],
     [unreadSiteFeedback],
+    [refundsAwaitingAdmin],
+    orphanedPayments,
   ] = await Promise.all([
     db.select({ count: count() }).from(orders).where(eq(orders.status, "pending")),
     db.select({ count: count() }).from(vendors).where(eq(vendors.status, "pending")),
@@ -117,6 +121,10 @@ export async function getAdminUnreadCounts() {
     db.select({ count: count() }).from(promoBanners).where(eq(promoBanners.status, "pending")),
     db.select({ count: count() }).from(vendorComplaints).where(eq(vendorComplaints.status, "pending")),
     db.select({ count: count() }).from(siteFeedback).where(eq(siteFeedback.isRead, false)),
+    // bkz. muhasebe denetim raporu B3/H1: para iadesi admin onayı bekleyen
+    // talepler (satıcı iptalleri dahil) + sipariş failed iken çekilmiş ödemeler.
+    db.select({ count: count() }).from(orderRefunds).where(inArray(orderRefunds.status, ["item_received", "refunding"])),
+    countUnreviewedOrphanedPayments(),
   ]);
 
   return {
@@ -129,6 +137,8 @@ export async function getAdminUnreadCounts() {
     pendingBanners: pendingBanners?.count ?? 0,
     pendingComplaints: pendingComplaints?.count ?? 0,
     unreadSiteFeedback: unreadSiteFeedback?.count ?? 0,
+    orphanedPayments,
+    refundAttention: (refundsAwaitingAdmin?.count ?? 0) + orphanedPayments,
   };
 }
 

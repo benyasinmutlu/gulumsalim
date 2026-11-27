@@ -51,6 +51,7 @@ export default function AdminSidebarNav() {
         <Link href="/admin/panel/iadeler" className={cls("/admin/panel/iadeler")}>
           <i className="fas fa-undo" />
           <span>İadeler</span>
+          <AdminUnreadBadge kind="refundAttention" />
         </Link>
         <Link href="/admin/panel/musteriler" className={cls("/admin/panel/musteriler")}>
           <i className="fas fa-users" />

@@ -14,6 +14,9 @@ interface UnreadSummary {
   pendingBanners: number;
   pendingComplaints: number;
   unreadSiteFeedback: number;
+  // Para iadesi admin onayı bekleyen talepler + incelenmemiş eşleşmeyen ödemeler.
+  refundAttention: number;
+  orphanedPayments: number;
 }
 
 const POLL_MS = 30_000;

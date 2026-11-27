@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
-import type { AdminRefundRow } from "@/lib/types";
+import type { AdminOrphanedPayment, AdminRefundRow } from "@/lib/types";
 
 const STATUS_LABEL: Record<AdminRefundRow["status"], string> = {
   pending: "Satıcı Kararı Bekliyor",
@@ -46,10 +46,34 @@ export default function RefundsManager() {
   const [status, setStatus] = useState<AdminRefundRow["status"] | "">("");
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // bkz. muhasebe denetim raporu H1: sipariş zaman aşımıyla iptal edildikten
+  // sonra iyzico'nun başarılı bildirdiği (parası çekilmiş) ödemeler.
+  const [orphaned, setOrphaned] = useState<AdminOrphanedPayment[]>([]);
+  const [ackBusyId, setAckBusyId] = useState<number | null>(null);
 
   async function load() {
     const params = status ? `?status=${status}` : "";
-    setData(await fetchJson(`/admin/refunds${params}`));
+    const [refunds, orphanedPayments] = await Promise.all([
+      fetchJson<{ items: AdminRefundRow[]; counts: Record<string, number> }>(`/admin/refunds${params}`),
+      fetchJson<{ items: AdminOrphanedPayment[] }>("/admin/accounting/orphaned-payments").catch(() => ({ items: [] })),
+    ]);
+    setData(refunds);
+    setOrphaned(orphanedPayments.items);
+  }
+
+  async function acknowledge(id: number) {
+    const note = prompt("Bu ödeme için ne yapıldı? (ör. iyzico panelinden iade edildi, müşteriyle iletişime geçildi)");
+    if (!note || note.trim().length < 3) return;
+    setAckBusyId(id);
+    setError(null);
+    try {
+      await mutateJson(`/admin/accounting/outbox/${id}/acknowledge`, "POST", { note: note.trim() });
+      await load();
+    } catch (err) {
+      setError(err instanceof ClientApiError ? err.message : "İnceleme notu kaydedilemedi");
+    } finally {
+      setAckBusyId(null);
+    }
   }
 
   useEffect(() => {
@@ -103,6 +127,51 @@ export default function RefundsManager() {
       {error && (
         <div className="admin-card">
           <div className="admin-card-body" style={{ color: "var(--admin-error)" }}>{error}</div>
+        </div>
+      )}
+
+      {orphaned.some((p) => !p.reviewedAt) && (
+        <div className="admin-card">
+          <div className="admin-card-header">
+            <h2 style={{ color: "var(--admin-error)" }}>Eşleşmeyen Ödemeler</h2>
+          </div>
+          <div className="admin-card-body" style={{ fontSize: "0.85rem" }}>
+            <p style={{ marginTop: 0 }}>
+              Bu siparişler ödeme beklerken zaman aşımıyla iptal edildi, ardından iyzico başarılı ödeme bildirdi: müşteriden
+              para çekildi ama sipariş iptal ve stok serbest. Sistem otomatik iade yapmaz ve siparişi yeniden açmaz. iyzico
+              panelinden ödemeyi kontrol edip iade edin ya da müşteriyle iletişime geçin, ardından yaptığınızı not ederek işaretleyin.
+            </p>
+            <div style={{ overflowX: "auto" }}>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Sipariş</th>
+                    <th>iyzico paymentId</th>
+                    <th>Tahsil Edilen</th>
+                    <th>Tespit</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orphaned
+                    .filter((p) => !p.reviewedAt)
+                    .map((p) => (
+                      <tr key={p.id}>
+                        <td>{p.orderNumber ?? p.payload.orderNumber ?? "—"}</td>
+                        <td style={{ wordBreak: "break-all" }}>{p.payload.paymentId ?? "—"}</td>
+                        <td style={{ fontWeight: 700 }}>{p.payload.paidPrice ? tl(p.payload.paidPrice) : "—"}</td>
+                        <td>{new Date(p.createdAt).toLocaleString("tr-TR")}</td>
+                        <td style={{ textAlign: "right" }}>
+                          <button className="admin-btn admin-btn-secondary admin-btn-sm" disabled={ackBusyId === p.id} onClick={() => acknowledge(p.id)}>
+                            {ackBusyId === p.id ? "Kaydediliyor..." : "İncelendi"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 

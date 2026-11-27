@@ -8,6 +8,7 @@ import { createGuestCustomer, findCustomerByEmail, findCustomerById, updateGuest
 import { createAddress, listAddressesByCustomer } from "../customers/customer-addresses.repository";
 import { hydrateCart } from "../cart/cart.service";
 import { createNotification } from "../notifications/notifications.repository";
+import { recordOrphanedPayment } from "../accounting/accounting-outbox.repository";
 import { emailButton, emailDivider, emailHeading, emailProductRow, renderEmailLayout, sendMail } from "../../lib/mailer";
 import type { CartLine } from "../cart/cart.types";
 import type { ShippingAddress } from "./checkout.schemas";
@@ -521,6 +522,30 @@ export async function handlePaymentCallback(app: FastifyInstance, token: string)
       const current = await findOrderByPaymentRef(token);
       if (current?.paymentStatus === "paid") {
         return { orderNumber: order.orderNumber, success: true, purchasedLines: await getPurchasedLines(order.id) };
+      }
+      if (current?.paymentStatus === "failed") {
+        // bkz. muhasebe denetim raporu H1: mutabakat siparişi "failed" yaptıktan
+        // (stok/kupon serbest bırakıldıktan) SONRA gelen doğrulanmış başarılı
+        // ödeme - müşteriden para çekildi ama sipariş iptal. failed->paid geçişi
+        // ve otomatik iade BİLİNÇLİ OLARAK yapılmaz (stok başkasına satılmış
+        // olabilir); olay needs_review olarak muhasebe outbox'ına yazılır ve
+        // admin İadeler ekranında "Eşleşmeyen Ödemeler" uyarısı olarak görür.
+        app.log.error(
+          { orderId: order.id, orderNumber: order.orderNumber, paymentId: result.paymentId, paidPrice: result.paidPrice },
+          "Başarısız işaretlenmiş siparişe geç gelen başarılı ödeme: para tahsil edildi, sipariş iptal; admin incelemesi gerekli",
+        );
+        await recordOrphanedPayment({
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          paymentId: result.paymentId,
+          paidPrice: result.paidPrice,
+          price: result.price,
+          orderPaymentStatus: current.paymentStatus,
+          detectedAt: new Date(),
+        }).catch((err) =>
+          app.log.error({ err, orderId: order.id, paymentId: result.paymentId }, "Geç gelen ödeme muhasebe outbox'ına yazılamadı"),
+        );
+        return { orderNumber: order.orderNumber, success: false };
       }
       app.log.warn({ orderId: order.id, paymentStatus: current?.paymentStatus }, "Ödeme başarı geçişi başka bir durum tarafından kazanıldı");
       return { orderNumber: order.orderNumber, success: false };
