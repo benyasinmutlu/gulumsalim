@@ -19,6 +19,15 @@ export const PUBLIC_ANALYTICS_RATE_LIMIT_MAX = 120;
 // e-postası başına sınır daha sıkıdır.
 export const CHECKOUT_RATE_LIMIT_MAX = 30;
 export const CHECKOUT_BUYER_RATE_LIMIT_MAX = 5;
+// bkz. mağaza denetimi VB-17: PTT kayıt/sorgu uçları platformun ORTAK PTT
+// hesabına 15 sn'ye kadar süren senkron SOAP çağrısı yapar; betikle
+// dövülürse PTT tüm platformu kısıtlayabilir. Satıcı başına, uç başına
+// dakikada 10 çağrı.
+export const VENDOR_PTT_RATE_LIMIT_MAX = 10;
+export const VENDOR_PTT_RATE_LIMIT_WINDOW_SECONDS = 60;
+// bkz. mağaza denetimi VB-18: mağaza şikayeti müşteri başına saatte 5.
+export const VENDOR_COMPLAINT_RATE_LIMIT_MAX = 5;
+export const VENDOR_COMPLAINT_RATE_LIMIT_WINDOW_SECONDS = 60 * 60;
 const LOGIN_RATE_LIMIT_WINDOW_SECONDS = 15 * 60;
 
 const INCREMENT_WITH_EXPIRY = `
@@ -44,6 +53,8 @@ declare module "fastify" {
     loginRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     publicAnalyticsRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
     checkoutRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    vendorPttRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+    vendorComplaintRateLimit: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   }
 }
 
@@ -81,12 +92,16 @@ export function publicAnalyticsRateLimitKey(route: string, ip: string): string {
   return rateLimitKey("public-analytics", route, ip);
 }
 
-async function increment(app: FastifyInstance, key: string): Promise<{ attempts: number; ttl: number }> {
+async function increment(
+  app: FastifyInstance,
+  key: string,
+  windowSeconds = LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+): Promise<{ attempts: number; ttl: number }> {
   const result = await app.redis.eval(
     INCREMENT_WITH_EXPIRY,
     1,
     key,
-    LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    windowSeconds,
   ) as [number, number];
   return { attempts: Number(result[0]), ttl: Math.max(1, Number(result[1])) };
 }
@@ -103,8 +118,9 @@ async function incrementAndEnforce(
   reply: FastifyReply,
   key: string,
   maximum: number,
+  windowSeconds = LOGIN_RATE_LIMIT_WINDOW_SECONDS,
 ): Promise<boolean> {
-  const { attempts, ttl } = await increment(app, key);
+  const { attempts, ttl } = await increment(app, key, windowSeconds);
   if (attempts <= maximum) return true;
   await rejectTooManyAttempts(reply, ttl);
   return false;
@@ -200,6 +216,23 @@ function buildCheckoutRateLimiter(app: FastifyInstance) {
   };
 }
 
+// bkz. mağaza denetimi VB-17 / VB-18: giriş yapmış hesap (satıcı/müşteri)
+// başına kota - requireVendor/requireCustomer SONRASINDA çalışmalı; oturumda
+// hesap yoksa IP'ye düşer.
+function buildPrincipalRateLimiter(
+  app: FastifyInstance,
+  scope: string,
+  maximum: number,
+  windowSeconds: number,
+  principal: (request: FastifyRequest) => string | null,
+) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const route = request.routeOptions.url ?? "unknown-route";
+    const identifier = principal(request) ?? `ip:${request.ip}`;
+    await incrementAndEnforce(app, reply, rateLimitKey(scope, route, identifier), maximum, windowSeconds);
+  };
+}
+
 const loginRateLimitPlugin: FastifyPluginAsync = async (app) => {
   app.decorate("loginRateLimit", buildRateLimiter(app, "login", LOGIN_RATE_LIMIT_MAX));
   app.decorate(
@@ -207,6 +240,21 @@ const loginRateLimitPlugin: FastifyPluginAsync = async (app) => {
     buildRateLimiter(app, "public-analytics", PUBLIC_ANALYTICS_RATE_LIMIT_MAX),
   );
   app.decorate("checkoutRateLimit", buildCheckoutRateLimiter(app));
+  app.decorate(
+    "vendorPttRateLimit",
+    buildPrincipalRateLimiter(app, "vendor-ptt", VENDOR_PTT_RATE_LIMIT_MAX, VENDOR_PTT_RATE_LIMIT_WINDOW_SECONDS, (request) =>
+      request.session?.vendorId ? `vendor:${request.session.vendorId}` : null),
+  );
+  app.decorate(
+    "vendorComplaintRateLimit",
+    buildPrincipalRateLimiter(
+      app,
+      "vendor-complaint",
+      VENDOR_COMPLAINT_RATE_LIMIT_MAX,
+      VENDOR_COMPLAINT_RATE_LIMIT_WINDOW_SECONDS,
+      (request) => (request.session?.customerId ? `customer:${request.session.customerId}` : null),
+    ),
+  );
   app.addHook("onResponse", async (request, reply) => {
     const attempt = pendingLoginAttempts.get(request);
     if (!attempt) return;

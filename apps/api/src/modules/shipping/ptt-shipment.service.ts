@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNotNull, notInArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { db } from "../../db/client";
 import { customers, orderItems, orders, productVariants, products, shipments, vendors } from "../../db/schema/index";
@@ -9,6 +9,10 @@ export class PttNotConfiguredError extends Error {}
 export class PttShipmentNotFoundError extends Error {}
 export class PttShipmentBusyError extends Error {}
 export class PttShipmentValidationError extends Error {}
+
+// bkz. mağaza denetimi VB-5.
+const SHIPMENT_CLOSED_STATUSES: Array<(typeof shipments.$inferSelect)["status"]> = ["cancelled", "delivered"];
+const PTT_REGISTRABLE_ITEM_STATUSES: Array<(typeof orderItems.$inferSelect)["vendorStatus"]> = ["pending", "processing"];
 
 function configuredClient(): PttClient {
   if (!env.PTT_CUSTOMER_ID || !env.PTT_PASSWORD) throw new PttNotConfiguredError("PTT entegrasyonu yapılandırılmamış");
@@ -128,6 +132,58 @@ function validateAddress(row: Awaited<ReturnType<typeof loadShipment>>): void {
   }
 }
 
+// bkz. mağaza denetimi VB-4: sender* alanları ödeme anında (markOrderPaid)
+// satıcının o anki kargo profilinden BİR KEZ kopyalanıyordu. Profilini
+// sonradan dolduran/düzelten satıcı, o siparişler için PTT barkodunu hiçbir
+// zaman alamıyordu ("eksik alanlar: satıcı gönderici adı..."). Henüz PTT'ye
+// kaydedilmemiş (not_registered/registration_failed) gönderilerde anlık
+// görüntü, satıcının GÜNCEL profilindeki dolu alanlarla tazelenir; boş profil
+// alanı mevcut değerin üzerine yazılmaz.
+async function refreshSenderSnapshot(
+  vendorId: number,
+  row: Awaited<ReturnType<typeof loadShipment>>,
+): Promise<Awaited<ReturnType<typeof loadShipment>>> {
+  if (!["not_registered", "registration_failed"].includes(row.shipment.providerStatus)) return row;
+  const [profile] = await db
+    .select({
+      shippingContactName: vendors.shippingContactName,
+      shippingContactPhone: vendors.shippingContactPhone,
+      shippingCity: vendors.shippingCity,
+      shippingDistrict: vendors.shippingDistrict,
+      shippingAddressLine: vendors.shippingAddressLine,
+    })
+    .from(vendors)
+    .where(eq(vendors.id, vendorId))
+    .limit(1);
+  if (!profile) return row;
+
+  const patch: Partial<Pick<typeof shipments.$inferInsert,
+    "senderName" | "senderPhone" | "senderCity" | "senderDistrict" | "senderAddressLine">> = {};
+  const fields = [
+    ["senderName", profile.shippingContactName],
+    ["senderPhone", profile.shippingContactPhone],
+    ["senderCity", profile.shippingCity],
+    ["senderDistrict", profile.shippingDistrict],
+    ["senderAddressLine", profile.shippingAddressLine],
+  ] as const;
+  for (const [key, value] of fields) {
+    const trimmed = value?.trim();
+    if (trimmed && trimmed !== row.shipment[key]) patch[key] = trimmed;
+  }
+  if (Object.keys(patch).length === 0) return row;
+
+  const [updated] = await db
+    .update(shipments)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(
+      eq(shipments.id, row.shipment.id),
+      eq(shipments.vendorId, vendorId),
+      inArray(shipments.providerStatus, ["not_registered", "registration_failed"]),
+    ))
+    .returning();
+  return updated ? { ...row, shipment: updated } : row;
+}
+
 function isPendingStatus(value: string): boolean {
   return value === "registering" || value === "registration_pending";
 }
@@ -151,14 +207,33 @@ async function saveTracking(shipmentId: number, result: PttTrackingResult) {
 
 export async function registerPttShipment(vendorId: number, shipmentId: number, packageOverride?: PttPackage) {
   const client = configuredClient();
-  const existing = await loadShipment(vendorId, shipmentId);
-  validateAddress(existing);
-  if (existing.shipment.provider === "ptt" && ["registered", "tracking", "delivered"].includes(existing.shipment.providerStatus)) {
-    return publicShipment(existing.shipment);
+  const loaded = await loadShipment(vendorId, shipmentId);
+  if (loaded.shipment.provider === "ptt" && ["registered", "tracking", "delivered"].includes(loaded.shipment.providerStatus)) {
+    return publicShipment(loaded.shipment);
   }
-  if (isPendingStatus(existing.shipment.providerStatus)) {
+  if (isPendingStatus(loaded.shipment.providerStatus)) {
     throw new PttShipmentBusyError("PTT kaydının sonucu uzlaştırılıyor; yeni kayıt gönderilmedi");
   }
+  // bkz. mağaza denetimi VB-5: iptal edilmiş/teslim edilmiş gönderiler veya
+  // hiçbir kalemi hâlâ hazırlanmayı beklemeyen gönderiler için platformun PTT
+  // sözleşmesi üzerinden ön kabul (barkod) açılmaz.
+  if (SHIPMENT_CLOSED_STATUSES.includes(loaded.shipment.status)) {
+    throw new PttShipmentValidationError("İptal edilmiş veya teslim edilmiş bir gönderi PTT'ye kaydedilemez");
+  }
+  const [openItem] = await db
+    .select({ id: orderItems.id })
+    .from(orderItems)
+    .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_REGISTRABLE_ITEM_STATUSES)))
+    .limit(1);
+  if (!openItem) {
+    throw new PttShipmentValidationError(
+      "PTT kaydı yalnız beklemede veya hazırlanıyor durumunda kalemi olan gönderiler için oluşturulabilir",
+    );
+  }
+  // bkz. mağaza denetimi VB-4: doğrulamadan ÖNCE gönderici bilgisi satıcının
+  // güncel kargo profiliyle tazelenir, sonrası tazelenmiş satırla devam eder.
+  const existing = await refreshSenderSnapshot(vendorId, loaded);
+  validateAddress(existing);
 
   const packageData = packageOverride ?? await derivePackage(shipmentId);
   if (!packageData?.weightGrams) {
@@ -181,6 +256,15 @@ export async function registerPttShipment(vendorId: number, shipmentId: number, 
       eq(shipments.id, shipmentId),
       eq(shipments.vendorId, vendorId),
       inArray(shipments.providerStatus, ["not_registered", "registration_failed"]),
+      // bkz. mağaza denetimi VB-5: yukarıdaki ön kontrol ile bu claim
+      // arasında gönderi kapanmışsa/kalemler iptal edilmişse kayıt açılmaz.
+      notInArray(shipments.status, SHIPMENT_CLOSED_STATUSES),
+      exists(
+        db
+          .select({ id: orderItems.id })
+          .from(orderItems)
+          .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_REGISTRABLE_ITEM_STATUSES))),
+      ),
     ))
     .returning();
   if (!claimed) throw new PttShipmentBusyError("Gönderi başka bir işlem tarafından kaydediliyor");
@@ -253,9 +337,12 @@ export async function refreshPttShipment(vendorId: number, shipmentId: number) {
     throw new PttShipmentValidationError("Bu gönderi henüz PTT'ye kaydedilmemiş");
   }
   const client = configuredClient();
-  const result = existing.shipment.trackingNumber
-    ? await client.trackByBarcode(existing.shipment.trackingNumber)
-    : await client.trackByReference(existing.shipment.providerReference);
+  // bkz. mağaza denetimi VB-17: trackingNumber satıcının elle yazdığı bir
+  // değer olabilir (yazım hatası ya da BAŞKA bir satıcının PTT barkodu -
+  // platform kimlik bilgileriyle o gönderinin hareketleri bu satıcıya
+  // dönüyor, bu gönderiyi "teslim edildi" yapabiliyordu). PTT'ye bizim
+  // kaydettiğimiz gönderiler her zaman kendi müşteri referansımızla izlenir.
+  const result = await client.trackByReference(existing.shipment.providerReference);
   if (!result.found) {
     await db.update(shipments).set({ providerLastCheckedAt: new Date(), updatedAt: new Date() }).where(eq(shipments.id, shipmentId));
     if (existing.shipment.providerStatus === "registration_pending") {
@@ -282,6 +369,9 @@ export async function pollPttTrackingBatch(limit = 25): Promise<{ checked: numbe
       eq(shipments.provider, "ptt"),
       isNotNull(shipments.providerReference),
       inArray(shipments.providerStatus, ["registration_pending", "registered", "tracking"]),
+      // bkz. mağaza denetimi VB-5: iptal edilmiş/teslim edilmiş gönderiler
+      // sonsuza dek sorgulanıp 25'lik batch bütçesini tüketmesin.
+      notInArray(shipments.status, SHIPMENT_CLOSED_STATUSES),
     ))
     .orderBy(asc(shipments.providerLastCheckedAt), asc(shipments.id))
     .limit(limit);

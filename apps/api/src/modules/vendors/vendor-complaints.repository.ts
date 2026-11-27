@@ -1,11 +1,33 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, vendorComplaints, vendors } from "../../db/schema/index";
 
+// bkz. mağaza denetimi VB-18: tek bir müşteri hesabı bir rakip mağaza
+// hakkında sınırsız şikayet açıp admin kuyruğunu doldurabiliyordu. Aynı
+// (müşteri, mağaza) çifti için aynı anda en fazla bir açık ("pending")
+// şikayet olabilir. Şema değişikliği (kısmi benzersiz indeks) yerine
+// transaction'a özel advisory lock ile kontrol+ekleme sıraya sokulur.
+export class DuplicateOpenComplaintError extends Error {}
+
 export async function insertVendorComplaint(data: { vendorId: number; customerId: number; reason: string; message: string }) {
-  const [row] = await db.insert(vendorComplaints).values(data).returning();
-  if (!row) throw new Error("Şikayet kaydedilemedi");
-  return row;
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`vendor-complaint:${data.customerId}:${data.vendorId}`}, 0))`,
+    );
+    const [open] = await tx
+      .select({ id: vendorComplaints.id })
+      .from(vendorComplaints)
+      .where(and(
+        eq(vendorComplaints.vendorId, data.vendorId),
+        eq(vendorComplaints.customerId, data.customerId),
+        eq(vendorComplaints.status, "pending"),
+      ))
+      .limit(1);
+    if (open) throw new DuplicateOpenComplaintError();
+    const [row] = await tx.insert(vendorComplaints).values(data).returning();
+    if (!row) throw new Error("Şikayet kaydedilemedi");
+    return row;
+  });
 }
 
 export async function listAllComplaints() {

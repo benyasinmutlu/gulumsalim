@@ -11,6 +11,13 @@ export async function findPageBySlug(slug: string) {
   return row ?? null;
 }
 
+// bkz. mağaza denetimi VB-2: güncellemede slug'ın değişip değişmediğini
+// anlamak için.
+export async function findPageById(id: number) {
+  const [row] = await db.select().from(pages).where(eq(pages.id, id)).limit(1);
+  return row ?? null;
+}
+
 export async function insertPage(data: { slug: string; title: string; content: string; showInFooter?: boolean; sortOrder?: number }) {
   const [row] = await db.insert(pages).values(data).returning();
   if (!row) throw new Error("Sayfa oluşturulamadı");

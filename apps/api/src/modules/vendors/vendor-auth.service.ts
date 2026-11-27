@@ -6,6 +6,9 @@ import { deleteObject } from "../../lib/storage";
 import { slugify } from "../../lib/slugify";
 import { findCustomerById } from "../auth/auth.repository";
 import { deleteVendorIfNoBusinessHistory } from "../admin/admin-vendors.repository";
+import { isSeoSlugTaken } from "../homepage-sections/homepage-sections.repository";
+import { isRootSlugReserved } from "../../lib/root-slugs";
+import { isUniqueViolation } from "../../lib/pg-errors";
 import { notifyVendorActivated } from "../notifications/vendor-activation-notification.service";
 import { createNotification } from "../notifications/notifications.repository";
 import {
@@ -103,28 +106,43 @@ export async function resetVendorPasswordWithToken(token: string, newPassword: s
 }
 
 export async function registerVendor(input: VendorRegisterInput) {
-  const [existingEmail, existingSlug] = await Promise.all([
+  // bkz. mağaza denetimi VB-2: mağaza adresi kök /{slug} ad alanını CMS
+  // sayfaları, kategoriler ve anasayfa bölümleriyle paylaşır - yalnız diğer
+  // mağazalara bakmak "elbiseler" gibi bir kategori adresinin ele
+  // geçirilmesine ya da "sepet" gibi statik bir rotanın arkasında hiç
+  // açılmayan bir mağazaya izin veriyordu.
+  const [existingEmail, existingSlug, slugTakenElsewhere] = await Promise.all([
     findVendorByEmail(input.email),
     findVendorBySlug(input.storeSlug),
+    isSeoSlugTaken(input.storeSlug),
   ]);
   if (existingEmail) throw new EmailInUseError();
-  if (existingSlug) throw new SlugInUseError();
+  if (existingSlug || slugTakenElsewhere || isRootSlugReserved(input.storeSlug)) throw new SlugInUseError();
 
   const passwordHash = await bcrypt.hash(input.password, SALT_ROUNDS);
   // Yeni satıcılar "pending" durumunda oluşturulur - admin onayı
   // (bkz. Faz 3) olmadan ürünleri hiçbir zaman public listede görünmez
   // (katalog sorguları vendors.status='active' şartı arıyor).
-  const vendor = await createVendor({
-    storeName: input.storeName,
-    storeSlug: input.storeSlug,
-    email: input.email,
-    passwordHash,
-    fullName: input.fullName,
-    phone: input.phone,
-    taxId: input.taxId,
-    legalAddress: input.legalAddress,
-    vendorConsentAt: new Date(),
-  });
+  let vendor: Awaited<ReturnType<typeof createVendor>>;
+  try {
+    vendor = await createVendor({
+      storeName: input.storeName,
+      storeSlug: input.storeSlug,
+      email: input.email,
+      passwordHash,
+      fullName: input.fullName,
+      phone: input.phone,
+      taxId: input.taxId,
+      legalAddress: input.legalAddress,
+      vendorConsentAt: new Date(),
+    });
+  } catch (err) {
+    // bkz. mağaza denetimi VB-12: yukarıdaki kontrol ile INSERT arasında
+    // eşzamanlı ikinci bir kayıt aynı e-posta/adresi aldıysa 500 yerine 409.
+    if (isUniqueViolation(err, "vendors_email_unique")) throw new EmailInUseError();
+    if (isUniqueViolation(err, "vendors_store_slug_unique")) throw new SlugInUseError();
+    throw err;
+  }
   try {
     await sendVendorVerificationEmail(vendor);
   } catch (err) {
@@ -150,7 +168,9 @@ export async function becomeIndividualSeller(customerId: number, input: BecomeIn
 
   const baseSlug = slugify(input.storeName) || "satici";
   let storeSlug = `${baseSlug}-${randomBytes(3).toString("hex")}`;
-  while (await findVendorBySlug(storeSlug)) {
+  // bkz. mağaza denetimi VB-2: rastgele sonek de paylaşılan kök ad alanında
+  // (sayfa/kategori/bölüm/mağaza) tekil olmalı.
+  while (await isSeoSlugTaken(storeSlug)) {
     storeSlug = `${baseSlug}-${randomBytes(3).toString("hex")}`;
   }
 
@@ -223,6 +243,26 @@ export async function resendVendorVerificationEmail(email: string) {
   await sendVendorVerificationEmail(vendor);
 }
 
+// bkz. mağaza denetimi VU-4: bireysel satıcı panele MÜŞTERİ hesabıyla girer;
+// vendor.passwordHash açılışta müşteriden bir kez kopyalanmış (Google ile
+// kayıtlıysa rastgele) bir değerdir ve müşteri şifresini değiştirince/
+// sıfırlayınca güncellenmez. Bu yüzden IBAN/banka değişikliğindeki "mevcut
+// şifre" kontrolü bireysel satıcıda önce bağlı müşteri hesabının şifresine
+// bakar, olmazsa satıcı hash'ine düşer. Kurumsal satıcılar değişmedi.
+async function verifyBankChangePassword(
+  vendor: NonNullable<Awaited<ReturnType<typeof findVendorById>>>,
+  currentPassword: string | undefined,
+): Promise<boolean> {
+  const candidate = currentPassword ?? "";
+  if (vendor.vendorType === "individual" && vendor.customerId) {
+    const customer = await findCustomerById(vendor.customerId);
+    if (customer && !customer.deletedAt && customer.passwordHash && (await bcrypt.compare(candidate, customer.passwordHash))) {
+      return true;
+    }
+  }
+  return bcrypt.compare(candidate, vendor.passwordHash);
+}
+
 export async function updateVendorAccount(vendorId: number, input: UpdateVendorProfileInput) {
   const { currentPassword, newPassword, bankOwnershipConfirmed, ...rest } = input;
   const data: Record<string, unknown> = { ...rest };
@@ -238,7 +278,7 @@ export async function updateVendorAccount(vendorId: number, input: UpdateVendorP
   );
 
   if (bankChanged) {
-    const valid = await bcrypt.compare(currentPassword ?? "", vendor.passwordHash);
+    const valid = await verifyBankChangePassword(vendor, currentPassword);
     if (!valid) throw new WrongCurrentPasswordError();
     if (bankOwnershipConfirmed !== true) throw new BankAccountConfirmationError();
 

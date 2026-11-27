@@ -13,8 +13,9 @@ const vendorReportsRoutes: FastifyPluginAsync = async (app) => {
     const [summary] = await db
       .select({
         gross: sql<string>`COALESCE(SUM(${orderItems.total}), 0)`,
-        qty: sql<number>`COALESCE(SUM(${orderItems.quantity}), 0)`,
-        orders: sql<number>`COUNT(DISTINCT ${orderItems.orderId})`,
+        // bkz. mağaza denetimi VU-1: SUM(int)/COUNT bigint döner -> sürücüde string.
+        qty: sql<number>`COALESCE(SUM(${orderItems.quantity}), 0)`.mapWith(Number),
+        orders: sql<number>`COUNT(DISTINCT ${orderItems.orderId})`.mapWith(Number),
       })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
@@ -60,7 +61,7 @@ const vendorReportsRoutes: FastifyPluginAsync = async (app) => {
       .select({
         productId: products.id,
         name: products.name,
-        totalQuantity: sql<number>`SUM(${orderItems.quantity})`,
+        totalQuantity: sql<number>`SUM(${orderItems.quantity})`.mapWith(Number),
         totalRevenue: sql<string>`COALESCE(SUM(${orderItems.total}), 0)`,
       })
       .from(orderItems)

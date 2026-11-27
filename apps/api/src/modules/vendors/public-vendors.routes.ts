@@ -16,10 +16,12 @@ import {
   listApprovedVendorReviews,
 } from "./vendor-reviews.repository";
 import { listVendorSocialPosts, listVendorStoreSlides } from "./vendor-store-content.repository";
-import { insertVendorComplaint } from "./vendor-complaints.repository";
+import { DuplicateOpenComplaintError, insertVendorComplaint } from "./vendor-complaints.repository";
 import { listActiveVendorPromoBanners } from "./vendor-promo-banners.repository";
 import { recordContentEvent } from "../analytics/content-analytics.repository";
 import { CONTACT_INFO_MESSAGE, containsContactInfo } from "../../lib/contact-info-detector";
+import { computeVendorSuccessRate } from "./vendor-orders.stats";
+import { isUniqueViolation } from "../../lib/pg-errors";
 
 const storefrontQuerySchema = z.object({
   cursor: z.string().optional(),
@@ -45,10 +47,9 @@ async function buildVendorSummary(vendor: PublicVendor, customerId?: number) {
     getVendorReviewSummary(vendor.id),
     getVendorQuestionCount(vendor.id),
   ]);
-  const { deliveredCount, refundedDeliveredCount, ...vendorRest } = vendor;
-  const successRate = deliveredCount > 0
-    ? Math.round(((deliveredCount - refundedDeliveredCount) / deliveredCount) * 1000) / 10
-    : null;
+  const { deliveredCount, refundedCount, ...vendorRest } = vendor;
+  // bkz. mağaza denetimi VB-7: iade edilen kalemler de paydaya girer.
+  const successRate = computeVendorSuccessRate(deliveredCount, refundedCount);
   return {
     ...vendorRest,
     isFollowing,
@@ -145,8 +146,17 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
           .send({ error: { message: "Bu mağazayı değerlendirmek için önce bir siparişinizi teslim almış olmalısınız" } });
       }
       const input = vendorReviewSchema.parse(request.body);
-      const review = await insertVendorReview({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
-      return reply.status(201).send(review);
+      try {
+        const review = await insertVendorReview({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
+        return reply.status(201).send(review);
+      } catch (err) {
+        // bkz. mağaza denetimi VB-12: çift gönderimde uygunluk kontrolü ile
+        // INSERT atomik değil - ikinci istek benzersizlik kısıtına takılır.
+        if (isUniqueViolation(err, "uniq_vendor_reviews_vendor_customer")) {
+          return reply.status(409).send({ error: { message: "Bu mağazayı zaten değerlendirdiniz" } });
+        }
+        throw err;
+      }
     },
   );
 
@@ -155,7 +165,8 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
   // kural). Admin moderasyon kuyruğuna düşer, herkese açık gösterilmez.
   app.post(
     "/vendors/:slug/complaints",
-    { preHandler: [app.requireCustomer, app.csrfProtection] },
+    // bkz. mağaza denetimi VB-18: müşteri başına hız sınırı.
+    { preHandler: [app.requireCustomer, app.csrfProtection, app.vendorComplaintRateLimit] },
     async (request, reply) => {
       const { slug } = request.params as { slug: string };
       const vendor = await findActiveVendorBySlugPublic(slug);
@@ -166,8 +177,16 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
       // Satıcıya burada bilgilendirme YAPILMAZ (bkz. yorum yukarıda) -
       // admin inceleyip gerekliyse kendisi iletişime geçer, aksi halde
       // şikayet eden müşteri dolaylı olarak ifşa olabilir.
-      const complaint = await insertVendorComplaint({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
-      return reply.status(201).send(complaint);
+      try {
+        const complaint = await insertVendorComplaint({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
+        return reply.status(201).send(complaint);
+      } catch (err) {
+        // bkz. mağaza denetimi VB-18: (müşteri, mağaza) başına tek açık şikayet.
+        if (err instanceof DuplicateOpenComplaintError) {
+          return reply.status(409).send({ error: { message: "Bu mağaza hakkında incelenmeyi bekleyen bir şikayetiniz zaten var" } });
+        }
+        throw err;
+      }
     },
   );
 

@@ -7,10 +7,20 @@ import { categories, orderItems, orders, productFavorites, products, vendors } f
 // "kategori"/"mağaza"ya bağlı olup olmadığını çözüp, o kapsamdaki ürün/
 // favori/satış rakamlarını hesaplar. İkisi de AYNI mantığı kullanır, tek
 // yerde tutulur.
-export async function resolveBannerScope(banner: {
-  linkType: string | null;
-  linkUrl: string | null;
-}): Promise<{ label: string; productCount: number; favoriteCount: number; purchaseCount: number } | null> {
+//
+// bkz. mağaza denetimi VB-8: satıcı istatistiğinde (`viewerVendorId` verilir)
+// linkType/linkUrl satıcının KENDİ kontrolündeki alanlar - taslak bir bannerı
+// rakip mağazaya/kategoriye yönlendirip rakibin ürün/favori ve kategorinin
+// platform geneli satış rakamlarını okuyabiliyordu. Satıcı görünümünde mağaza
+// kapsamı yalnız kendi mağazası için hesaplanır, kategori kapsamı ise yalnız
+// satıcının kendi ürünlerini sayar. Admin görünümü (parametre yok) değişmedi.
+export async function resolveBannerScope(
+  banner: {
+    linkType: string | null;
+    linkUrl: string | null;
+  },
+  viewerVendorId?: number,
+): Promise<{ label: string; productCount: number; favoriteCount: number; purchaseCount: number } | null> {
   let scopeCategoryId: number | null = null;
   let scopeVendorId: number | null = null;
   let scopeLabel = "";
@@ -23,7 +33,7 @@ export async function resolveBannerScope(banner: {
     }
   } else if (banner.linkType === "vendor" && banner.linkUrl) {
     const [row] = await db.select({ id: vendors.id, name: vendors.storeName }).from(vendors).where(eq(vendors.storeSlug, banner.linkUrl)).limit(1);
-    if (row) {
+    if (row && (viewerVendorId === undefined || row.id === viewerVendorId)) {
       scopeVendorId = row.id;
       scopeLabel = row.name;
     }
@@ -31,7 +41,11 @@ export async function resolveBannerScope(banner: {
 
   if (scopeCategoryId === null && scopeVendorId === null) return null;
 
-  const productFilter = scopeCategoryId !== null ? eq(products.categoryId, scopeCategoryId) : eq(products.vendorId, scopeVendorId!);
+  const productFilter = scopeCategoryId !== null
+    ? viewerVendorId !== undefined
+      ? and(eq(products.categoryId, scopeCategoryId), eq(products.vendorId, viewerVendorId))
+      : eq(products.categoryId, scopeCategoryId)
+    : eq(products.vendorId, scopeVendorId!);
   const [productCountRow] = await db.select({ count: count() }).from(products).where(productFilter);
   const [favoriteRow] = await db
     .select({ count: count() })

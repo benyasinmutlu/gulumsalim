@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeOrderStats, type OrderStatsInput } from "./vendor-orders.stats";
+import { computeOrderStats, computeVendorSuccessRate, type OrderStatsInput } from "./vendor-orders.stats";
 
 const row = (vendorStatus: string, total = "0"): OrderStatsInput => ({ vendorStatus, total });
 
@@ -39,5 +39,22 @@ describe("computeOrderStats", () => {
     const s = computeOrderStats([row("weird", "10")]);
     expect(s.total).toBe(1);
     expect(s.revenue).toBe(0);
+  });
+});
+
+// bkz. mağaza denetimi VB-7.
+describe("computeVendorSuccessRate", () => {
+  it("returns null when nothing has been delivered or refunded", () => {
+    expect(computeVendorSuccessRate(0, 0)).toBeNull();
+  });
+
+  it("counts refunded items as failures out of delivered + refunded", () => {
+    expect(computeVendorSuccessRate(10, 9)).toBe(52.6);
+    expect(computeVendorSuccessRate(3, 1)).toBe(75);
+    expect(computeVendorSuccessRate(0, 2)).toBe(0);
+  });
+
+  it("is 100 only when there are no refunds", () => {
+    expect(computeVendorSuccessRate(7, 0)).toBe(100);
   });
 });

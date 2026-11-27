@@ -32,6 +32,13 @@ export async function createCategory(input: z.infer<typeof createCategorySchema>
   return row!;
 }
 
+// bkz. mağaza denetimi VB-2: güncellemede slug gerçekten değişiyor mu diye
+// bakmak için (değişmiyorsa paylaşılan ad alanı kontrolü atlanır).
+export async function findCategorySlugById(id: number) {
+  const [row] = await db.select({ slug: categories.slug }).from(categories).where(eq(categories.id, id)).limit(1);
+  return row?.slug ?? null;
+}
+
 export async function updateCategory(id: number, input: z.infer<typeof updateCategorySchema>) {
   const [row] = await db.update(categories).set(input).where(eq(categories.id, id)).returning();
   return row ?? null;

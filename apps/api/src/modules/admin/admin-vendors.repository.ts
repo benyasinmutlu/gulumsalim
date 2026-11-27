@@ -17,6 +17,7 @@ import {
   vendorChannelCredentials,
   vendorComplaints,
   vendorEarnings,
+  vendorFeedSources,
   vendorFollowers,
   vendorNotifications,
   vendorPayouts,
@@ -73,15 +74,22 @@ export async function countVendorsByType() {
   return Object.fromEntries(rows.map((r) => [r.vendorType, Number(r.count)]));
 }
 
+// bkz. mağaza denetimi VB-15: expectedStatus bir liste de olabilir (ör.
+// "activate" yalnız suspended/banned satırlarda koşullu UPDATE ile çalışır).
 export async function updateVendorStatus(
   vendorId: number,
   status: Exclude<VendorStatus, "pending">,
-  expectedStatus?: VendorStatus,
+  expectedStatus?: VendorStatus | readonly VendorStatus[],
 ) {
+  const statusCondition = expectedStatus === undefined
+    ? undefined
+    : typeof expectedStatus === "string"
+      ? eq(vendors.status, expectedStatus)
+      : inArray(vendors.status, [...expectedStatus]);
   const [row] = await db
     .update(vendors)
     .set({ status })
-    .where(expectedStatus ? and(eq(vendors.id, vendorId), eq(vendors.status, expectedStatus)) : eq(vendors.id, vendorId))
+    .where(statusCondition ? and(eq(vendors.id, vendorId), statusCondition) : eq(vendors.id, vendorId))
     .returning({
       id: vendors.id,
       storeName: vendors.storeName,
@@ -181,6 +189,11 @@ export async function deleteVendorIfNoBusinessHistory(vendorId: number): Promise
     await tx.delete(vendorFollowers).where(eq(vendorFollowers.vendorId, vendorId));
     await tx.delete(vendorChannelCredentials).where(eq(vendorChannelCredentials.vendorId, vendorId));
     await tx.delete(discoverEvents).where(eq(discoverEvents.vendorId, vendorId));
+    // bkz. mağaza denetimi VB-10: vendor_feed_sources -> vendors FK'si
+    // ON DELETE davranışı tanımsız; ürünü hiç oluşmamış (ilk senkron boş/
+    // reddedilmiş) bir feed kaynağı satıcı silinmesini 500'e düşürüyordu.
+    // Ürün yoksa feed item'ı da olamaz; item/run satırları cascade silinir.
+    await tx.delete(vendorFeedSources).where(eq(vendorFeedSources.vendorId, vendorId));
     if (campaignIds.length > 0) await tx.delete(campaigns).where(inArray(campaigns.id, campaignIds));
     const result = await tx.delete(vendors).where(eq(vendors.id, vendorId)).returning({ id: vendors.id });
     if (result.length !== 1) throw new Error("Satıcı silinemedi");
