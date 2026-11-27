@@ -136,7 +136,8 @@ describe("handlePaymentCallback (app/ canonical)", () => {
     const out = await handlePaymentCallback(fakeApp, "provider-token");
     expect(markOrderPaid).not.toHaveBeenCalled();
     expect(markOrderPaymentFailed).not.toHaveBeenCalled();
-    expect(out).toEqual(pendingOut);
+    // Sağlayıcı SUCCESS dedi: mutabakat bunu yaş eşiğinde de kapatmamalı.
+    expect(out).toEqual({ ...pendingOut, providerReportedSuccess: true });
     expect(fakeApp.log.error).toHaveBeenCalledWith(expect.objectContaining({ orderId: baseOrder.id }), expect.any(String));
   });
 
@@ -146,7 +147,7 @@ describe("handlePaymentCallback (app/ canonical)", () => {
     const out = await handlePaymentCallback(fakeApp, "provider-token");
     expect(markOrderPaid).not.toHaveBeenCalled();
     expect(markOrderPaymentFailed).not.toHaveBeenCalled();
-    expect(out).toEqual(pendingOut);
+    expect(out).toEqual({ ...pendingOut, providerReportedSuccess: true });
   });
 
   it("rejects a callback whose token does not belong to the order", async () => {

@@ -606,6 +606,10 @@ export interface PaymentCallbackResult {
   success: boolean;
   outcome: PaymentCallbackOutcome;
   pending?: true;
+  // iyzico "SUCCESS" dedi ama sipariş doğrulanamadı (imza/tutar/kalem
+  // uyuşmazlığı ya da fraudStatus 0 = inceleme). Para çekilmiş olabilir:
+  // mutabakat bu siparişi yaş eşiğinde bile KAPATMAZ, insan incelemesi ister.
+  providerReportedSuccess?: true;
   purchasedLines?: Array<{ productId: number; variantId?: number }>;
 }
 
@@ -721,7 +725,7 @@ export async function handlePaymentCallback(
         { orderId: order.id, orderNumber: order.orderNumber, fraudStatus: result.fraudStatus, paymentId: result.paymentId },
         "Ödeme sağlayıcı sonucu bekleyen siparişle doğrulanamadı; sipariş bekletiliyor, inceleme gerekli",
       );
-      return pendingResult();
+      return { ...pendingResult(), providerReportedSuccess: true };
     }
 
     // Koşullu geçiş (pending -> paid) yalnız BİR çağrıda başarılı olur;

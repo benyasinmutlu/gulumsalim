@@ -79,6 +79,18 @@ describe("reconcilePendingOrders", () => {
     expect(result).toMatchObject({ recovered: 1 });
   });
 
+  it("never closes an order iyzico reported as SUCCESS but which failed verification", async () => {
+    const markFailed = vi.fn(async () => true);
+    const result = await reconcilePendingOrders(app, clock, deps({
+      findStale: async () => [order(11, "token", minutesAgo(180))],
+      handleCallback: async () => ({ orderNumber: "GS-11", success: false, outcome: "pending", providerReportedSuccess: true }),
+      markFailed,
+    }));
+    expect(markFailed).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ stillPending: 1, closed: 0 });
+    expect(app.log.error).toHaveBeenCalled();
+  });
+
   it("isolates a transient provider error and continues", async () => {
     const handleCallback = vi.fn()
       .mockRejectedValueOnce(new Error("timeout"))

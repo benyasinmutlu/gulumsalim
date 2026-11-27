@@ -24,7 +24,7 @@ export interface ReconcileDeps {
     app: FastifyInstance,
     token: string,
     options?: PaymentCallbackOptions,
-  ) => Promise<Pick<PaymentCallbackResult, "orderNumber" | "success" | "outcome"> | null>;
+  ) => Promise<Pick<PaymentCallbackResult, "orderNumber" | "success" | "outcome" | "providerReportedSuccess"> | null>;
   markFailed: (orderId: number) => Promise<unknown>;
 }
 
@@ -74,6 +74,18 @@ export async function reconcilePendingOrders(
       const outcome = await deps.handleCallback(app, order.paymentRef, { closeOnDefinitiveFailure: false });
       if (outcome?.success) {
         result.recovered++;
+        continue;
+      }
+      // iyzico SUCCESS dedi ama doğrulanamadı (ör. fraudStatus 0): para
+      // çekilmiş olabilir - yaş ne olursa olsun kapatılmaz, insan incelemesi.
+      if (outcome?.providerReportedSuccess) {
+        result.stillPending++;
+        if (ageMs >= abandonMs) {
+          app.log.error(
+            { orderId: order.id, orderNumber: order.orderNumber, ageMs },
+            "Sağlayıcı başarı bildirdi ama sipariş doğrulanamadı; otomatik kapatılmadı, admin incelemesi gerekli",
+          );
+        }
         continue;
       }
       if (ageMs >= abandonMs) {
