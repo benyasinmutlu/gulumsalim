@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { toTitleCaseTr } from "./name-case";
+import { maskPersonName, toTitleCaseTr } from "./name-case";
+
+// bkz. mağaza denetimi VB-11.
+describe("maskPersonName", () => {
+  it("keeps the first name and the surname initial", () => {
+    expect(maskPersonName("Ayşe Yılmaz")).toBe("Ayşe Y.");
+    expect(maskPersonName("  Ayşe   Nur  Yılmaz ")).toBe("Ayşe Y.");
+    expect(maskPersonName("ali ıšık")).toBe("ali I.");
+    expect(maskPersonName("Zeynep İnce")).toBe("Zeynep İ.");
+  });
+
+  it("handles single-word and empty names", () => {
+    expect(maskPersonName("Ayşe")).toBe("Ayşe");
+    expect(maskPersonName("")).toBe("");
+    expect(maskPersonName(null)).toBe("");
+  });
+});
 
 describe("toTitleCaseTr", () => {
   it("title-cases a fully lowercase Turkish name", () => {

@@ -1,6 +1,7 @@
 import { and, avg, count, desc, eq, isNull } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, orderItems, orders, vendorReviews, vendors } from "../../db/schema/index";
+import { maskPersonName } from "../../lib/name-case";
 
 // vendor-store.php'deki mağaza değerlendirmesi formunun karşılığı - ürün
 // değerlendirmesindeki "doğrulanmış satın alma" kuralının mağaza
@@ -30,8 +31,11 @@ export async function insertVendorReview(data: { vendorId: number; customerId: n
   return row;
 }
 
+// bkz. mağaza denetimi VB-11: herkese açık liste - değerlendiren müşterinin
+// tam adı yerine maskelenmiş ad ("Ayşe Y.") döner. Admin moderasyon listesi
+// (listPendingVendorReviews) tam adı görmeye devam eder.
 export async function listApprovedVendorReviews(vendorId: number) {
-  return db
+  const rows = await db
     .select({
       id: vendorReviews.id,
       rating: vendorReviews.rating,
@@ -43,6 +47,7 @@ export async function listApprovedVendorReviews(vendorId: number) {
     .innerJoin(customers, eq(vendorReviews.customerId, customers.id))
     .where(and(eq(vendorReviews.vendorId, vendorId), eq(vendorReviews.status, "approved")))
     .orderBy(desc(vendorReviews.createdAt));
+  return rows.map((row) => ({ ...row, customerName: maskPersonName(row.customerName) }));
 }
 
 export async function getVendorReviewSummary(vendorId: number) {

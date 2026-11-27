@@ -14,3 +14,15 @@ export function toTitleCaseTr(value: string): string {
     })
     .join("");
 }
+
+// bkz. mağaza denetimi VB-11: herkese açık mağaza değerlendirmelerinde
+// müşterinin tam adı yerine "Ayşe Y." biçimi (ad + soyadın baş harfi; ara
+// adlar gösterilmez). Tek kelimelik ad olduğu gibi kalır.
+export function maskPersonName(fullName: string | null | undefined): string {
+  const parts = (fullName ?? "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "";
+  const first = parts[0]!;
+  if (parts.length === 1) return first;
+  const lastInitial = Array.from(parts[parts.length - 1]!)[0]!.toLocaleUpperCase("tr-TR");
+  return `${first} ${lastInitial}.`;
+}

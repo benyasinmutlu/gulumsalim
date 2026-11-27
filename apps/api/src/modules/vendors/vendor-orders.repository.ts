@@ -6,6 +6,7 @@ import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
 import { orderItemCancelledAfterPaymentEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
+import { redactClosedOrderContact } from "./vendor-orders.privacy";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -60,13 +61,14 @@ export async function listVendorOrderItems(vendorId: number) {
       shipmentProviderLastError: shipments.providerLastError,
       shipmentProviderEvents: shipments.providerEvents,
       orderCreatedAt: orders.createdAt,
+      // bkz. mağaza denetimi VB-11: adres/telefon/not yalnız açık kalemlerde
+      // döner (redactClosedOrderContact); müşteri e-postası satıcıya hiç
+      // gönderilmez (kargo için gerekmez, PTT'ye sunucu tarafında gider).
       shippingAddress: orders.shippingAddress,
       orderNote: orders.orderNote,
-      customerEmail: customers.email,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orderItems.orderId, orders.id))
-    .innerJoin(customers, eq(orders.customerId, customers.id))
     .leftJoin(productVariants, eq(orderItems.variantId, productVariants.id))
     .leftJoin(shipments, eq(orderItems.shipmentId, shipments.id))
     .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid")))
@@ -83,7 +85,7 @@ export async function listVendorOrderItems(vendorId: number) {
   for (const img of images) {
     if (!imageByProductId.has(img.productId)) imageByProductId.set(img.productId, img.url);
   }
-  return rows.map((row) => ({ ...row, productImageUrl: imageByProductId.get(row.productId) ?? null }));
+  return rows.map((row) => ({ ...redactClosedOrderContact(row), productImageUrl: imageByProductId.get(row.productId) ?? null }));
 }
 
 // listVendorOrderItems ile AYNI paymentStatus='paid' şartı - önceki
@@ -167,12 +169,11 @@ export async function listVendorRefunds(vendorId: number) {
       source: orderRefunds.source,
       productNameSnapshot: orderItems.productNameSnapshot,
       orderNumber: orders.orderNumber,
-      customerEmail: customers.email,
+      // bkz. mağaza denetimi VB-11: müşteri e-postası satıcı DTO'sundan çıkarıldı.
     })
     .from(orderRefunds)
     .innerJoin(orderItems, eq(orderRefunds.orderItemId, orderItems.id))
     .innerJoin(orders, eq(orderItems.orderId, orders.id))
-    .innerJoin(customers, eq(orderRefunds.customerId, customers.id))
     .where(eq(orderRefunds.vendorId, vendorId))
     .orderBy(desc(orderRefunds.requestedAt));
 }
