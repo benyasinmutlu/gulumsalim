@@ -1,5 +1,5 @@
 import type { Redis } from "ioredis";
-import { findCategoryById, findProductsByIds, listActiveProducts } from "../catalog/catalog.repository";
+import { findCategoryById, findProductsByIds, getCategoryIdWithDescendants, listActiveProducts } from "../catalog/catalog.repository";
 import { findProductCategoryVendor } from "../analytics/events.repository";
 import { getDiscoverFeed } from "../discovery/discovery.service";
 import { getRecentlyViewedProductIds } from "../../lib/view-history";
@@ -190,7 +190,11 @@ async function resolveOneSection(
     // (indirimli olan varsa rozeti kendiliğinden çıkar, bkz. ProductCard).
     case "category": {
       if (config.categoryId) {
-        products = await listActiveProducts({ categoryIds: [config.categoryId], saleOnly: config.saleOnly, limit });
+        // bkz. listeleme denetimi PL-25: kategori sayfasıyla aynı kural - üst
+        // kategori (ör. 0076 sonrası "Giyim") seçilen bölüm alt kategorilerin
+        // ürünlerini de göstermeli; yalnız [categoryId] ile bölüm boş kalıyordu.
+        const categoryIds = await getCategoryIdWithDescendants(config.categoryId);
+        products = await listActiveProducts({ categoryIds, saleOnly: config.saleOnly, limit });
       }
       break;
     }
