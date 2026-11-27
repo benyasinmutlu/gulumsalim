@@ -15,6 +15,20 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: resolve(process.cwd(), "../.."),
   },
+  // bkz. satın alma denetimi PF-11: Referrer-Policy yalnız nginx'teydi. nginx
+  // iç location bloklarında add_header miras almaz ve nginx'siz çalıştırmada
+  // (yerel/önizleme) hiç yoktu; sipariş takip bağlantısındaki erişim
+  // belirteci dış sitelere tam URL olarak sızabilirdi. Uygulama da aynı
+  // politikayı gönderir - CSP (proxy.ts, nonce'lu) ayrı kalır.
+  // /siparis-sonucu sayfası metadata ile ayrıca "no-referrer" kullanır.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" }],
+      },
+    ];
+  },
   // Prod'da nginx zaten /api/*'i doğrudan Fastify'a yönlendiriyor - bu
   // rewrite orada hiç devreye girmez. Yerel geliştirmede (nginx yok, Next
   // ve API ayrı portlarda) client component'lerin her ortamda aynı şekilde

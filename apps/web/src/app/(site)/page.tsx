@@ -13,6 +13,7 @@ import type {
   SiteSettings,
 } from "@/lib/types";
 import { productUrl } from "@/lib/types";
+import { formatPriceLabel, priceDisplay } from "@/lib/price-display";
 import PopularVendorsSection from "@/components/popular-vendors-section";
 import CampaignVendorsSection from "@/components/campaign-vendors-section";
 import HeroSlider, { type HeroSlide } from "@/components/hero-slider";
@@ -254,9 +255,7 @@ function SeasonTrendsMobileGrid({ products }: { products: ProductListItem[] }) {
                   <div className="season-trends-mobile-tile-body">
                     <div className="season-trends-mobile-tile-name">{p.name}</div>
                     <div className="season-trends-mobile-tile-meta">
-                      <span className="season-trends-mobile-tile-price">
-                        {Number(p.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-                      </span>
+                      <span className="season-trends-mobile-tile-price">{formatPriceLabel(priceDisplay(p))}</span>
                       {i === 0 && <span className="season-trends-mobile-badge">Beğenilenler</span>}
                     </div>
                   </div>
@@ -482,7 +481,7 @@ export default async function Home() {
       image: p.primaryImageUrl as string,
       linkUrl: productUrl(p),
       title: p.name,
-      subtitle: `${Number(p.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺`,
+      subtitle: formatPriceLabel(priceDisplay(p)),
       buttonText: "Ürünü İncele",
       textColor: null,
       textPosition: null,

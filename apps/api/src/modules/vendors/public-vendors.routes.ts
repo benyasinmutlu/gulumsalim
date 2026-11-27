@@ -22,6 +22,8 @@ import { recordContentEvent } from "../analytics/content-analytics.repository";
 import { CONTACT_INFO_MESSAGE, containsContactInfo } from "../../lib/contact-info-detector";
 import { computeVendorSuccessRate } from "./vendor-orders.stats";
 import { isUniqueViolation } from "../../lib/pg-errors";
+import { getCartCounts } from "../../lib/cart-product-index";
+import { getVendorShelves, vendorShelvesQuerySchema } from "./vendor-shelves";
 
 const storefrontQuerySchema = z.object({
   cursor: z.string().optional(),
@@ -65,6 +67,22 @@ async function buildVendorSummary(vendor: PublicVendor, customerId?: number) {
 const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
   app.get("/vendors", async (_request, reply) => {
     return reply.send(await listActiveVendors());
+  });
+
+  // bkz. mağaza UI denetimi VU-15: /magazalar'daki mağaza raflarının popüler
+  // ürünleri tek istekte (?slugs=a,b,c&limit=8, en fazla 12 mağaza). Ayrı bir
+  // önek (/vendor-shelves) kullanılır ki /vendors/:slug mağaza uçlarını
+  // gölgelemesin. Yanıt kişisel değil: discover'ın anonim trend yanıtıyla aynı
+  // kısa paylaşımlı önbellek süresi. Mağaza ziyaret sayacına dokunmaz.
+  app.get("/vendor-shelves", async (request, reply) => {
+    const query = vendorShelvesQuerySchema.parse(request.query);
+    const shelves = await getVendorShelves(query.slugs, query.limit);
+    const cartCounts = await getCartCounts(app.redis, Object.values(shelves).flat().map((item) => item.id));
+    const withCartCounts = Object.fromEntries(
+      Object.entries(shelves).map(([slug, items]) => [slug, items.map((item) => ({ ...item, cartCount: cartCounts.get(item.id) ?? 0 }))]),
+    );
+    reply.header("Cache-Control", "public, max-age=60");
+    return reply.send({ shelves: withCartCounts });
   });
 
   // Ürün detayındaki satıcı kartı için hafif uç: mağaza ürünlerini okumaz ve

@@ -17,12 +17,76 @@ function adjustBound(op: string, raw: string): number {
   return n;
 }
 
+// bkz. mağaza UI denetimi VU-14: API'den gelen alan adının (ClientApiError.
+// field) kullanıcıya gösterilen Türkçe karşılığı. Listede olmayan alanlarda
+// önek eklenmez (genel mesaj yine gösterilir).
+const FIELD_LABELS: Record<string, string> = {
+  storeName: "Mağaza adı",
+  storeSlug: "Mağaza adresi",
+  fullName: "Ad soyad",
+  email: "E-posta",
+  phone: "Telefon",
+  contactPhone: "İletişim telefonu",
+  contactEmail: "İletişim e-postası",
+  password: "Şifre",
+  currentPassword: "Mevcut şifre",
+  newPassword: "Yeni şifre",
+  taxId: "Vergi / T.C. kimlik no",
+  taxOffice: "Vergi dairesi",
+  companyName: "Şirket unvanı",
+  legalAddress: "Yasal adres",
+  bankIban: "IBAN",
+  bankAccountHolder: "Hesap sahibi",
+  bankName: "Banka",
+  description: "Açıklama",
+  name: "Ad",
+  slug: "Adres (kısa ad)",
+  title: "Başlık",
+  subtitle: "Alt başlık",
+  city: "İl",
+  district: "İlçe",
+  address: "Adres",
+  addressLine: "Adres",
+  postalCode: "Posta kodu",
+  website: "Web sitesi",
+  instagram: "Instagram",
+  facebook: "Facebook",
+  twitter: "X (Twitter)",
+  youtube: "YouTube",
+  tiktok: "TikTok",
+  basePrice: "Fiyat",
+  compareAtPrice: "Eski fiyat",
+  priceOverride: "Seçenek fiyatı",
+  stock: "Stok",
+  sku: "Stok kodu",
+  brand: "Marka",
+  message: "Mesaj",
+  body: "Mesaj",
+  note: "Not",
+  linkUrl: "Bağlantı",
+  buttonText: "Buton metni",
+  url: "Bağlantı",
+  apiKey: "API anahtarı",
+  apiSecret: "API gizli anahtarı",
+  supplierId: "Satıcı ID",
+  clientId: "Client ID",
+  clientSecret: "Client secret",
+};
+
 // bkz. mağaza UI denetimi VU-14: API Zod doğrulama hatasında ilk alan
-// mesajını döndürüyor (bkz. lib/client-api.ts messageFromErrorBody) ve özel
+// mesajını döndürüyor (bkz. lib/client-api.ts firstValidationError) ve özel
 // mesajı olmayan alanlarda bu Zod'un İngilizce varsayılanı oluyor ("Too
 // small: expected string to have >=2 characters"). Bilinen kalıplar Türkçe
 // genel bir mesaja çevrilir; Türkçe (özel) mesajlar olduğu gibi kalır.
-export function translateValidationMessage(message: string): string {
+// `field` verilirse (API details'inden) genel mesajın başına alanın Türkçe
+// adı eklenir: "Mağaza adı: Bu alan en az 2 karakter olmalıdır."
+export function translateValidationMessage(message: string, field?: string): string {
+  const translated = translateZodDefault(message);
+  const label = field ? FIELD_LABELS[field] : undefined;
+  return translated !== message && label ? `${label}: ${translated}` : translated;
+}
+
+function translateZodDefault(message: string): string {
   const sized = /^Too (small|big): expected \w+ to have (>=|>|<=|<|exactly )(\d+) (\w+)$/.exec(message);
   if (sized) {
     const [, kind, op, raw, unit] = sized;
@@ -67,14 +131,14 @@ export function handleVendorApiError(err: unknown, fallback: string): string {
       redirectToVendorLogin();
       return "Oturumunuzun süresi doldu, giriş sayfasına yönlendiriliyorsunuz…";
     }
-    return translateValidationMessage(err.message) || fallback;
+    return translateValidationMessage(err.message, err.field) || fallback;
   }
   return fallback;
 }
 
 // Giriş/kayıt gibi oturum gerektirmeyen formlar için: yönlendirme yapmaz.
 export function formErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof ClientApiError) return translateValidationMessage(err.message) || fallback;
+  if (err instanceof ClientApiError) return translateValidationMessage(err.message, err.field) || fallback;
   return fallback;
 }
 

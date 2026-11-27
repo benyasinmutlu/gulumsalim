@@ -4,6 +4,7 @@ import { categories, productReviews, products, productVariants, vendors } from "
 import { meiliClient, PRODUCTS_INDEX } from "../../lib/meilisearch";
 import { attachPrimaryImages, favoriteCountExpr, purchaseCountExpr } from "./catalog.repository";
 import { discountPercent, hasRealDiscount } from "../product-intelligence/normalize/discount";
+import { effectivePriceRange } from "./price-range";
 
 // Meilisearch dokümanı - Postgres ana kaynak olarak kalır, bu sadece bir
 // arama/filtre projeksiyonu. `visible`, ürünün VE satıcının aynı anda aktif
@@ -50,7 +51,12 @@ async function buildProductDocument(productId: number) {
 
   const [variants, ratingRow, [withImage]] = await Promise.all([
     db
-      .select({ size: productVariants.size, color: productVariants.color, stock: productVariants.stock })
+      .select({
+        size: productVariants.size,
+        color: productVariants.color,
+        stock: productVariants.stock,
+        priceOverride: productVariants.priceOverride,
+      })
       .from(productVariants)
       .where(eq(productVariants.productId, productId)),
     db
@@ -60,14 +66,22 @@ async function buildProductDocument(productId: number) {
     attachPrimaryImages([{ id: row.id }]),
   ]);
 
+  // bkz. listeleme denetimi PL-13: kart/sıralama/filtre/indirim, sepetin
+  // gerçekten tahsil ettiği varyant fiyatlarının en düşüğüne göre.
+  const basePrice = Number(row.basePrice);
+  const compareAtPrice = row.compareAtPrice !== null ? Number(row.compareAtPrice) : null;
+  const { minPrice, maxPrice } = effectivePriceRange(basePrice, variants);
+
   return {
     id: row.id,
     name: row.name,
     slug: row.slug,
     description: row.description,
     brand: row.brand,
-    basePrice: Number(row.basePrice),
-    compareAtPrice: row.compareAtPrice ? Number(row.compareAtPrice) : null,
+    basePrice,
+    minPrice,
+    maxPrice,
+    compareAtPrice,
     categoryId: row.categoryId,
     categoryName: row.categoryName,
     categorySlug: row.categorySlug,
@@ -86,7 +100,7 @@ async function buildProductDocument(productId: number) {
     // bkz. listeleme denetimi PL-5: eski fiyat güncel fiyatın altında/eşitse
     // (ör. feed kampanyası bitti) ürün "indirimli" sayılmaz - SQL saleOnly
     // (catalog.repository.ts) ile aynı kural.
-    onSale: hasRealDiscount(Number(row.basePrice), row.compareAtPrice !== null ? Number(row.compareAtPrice) : null),
+    onSale: hasRealDiscount(minPrice, compareAtPrice),
     isSecondHand: row.isSecondHand,
     vendorIsIndividual: row.vendorType === "individual",
     visible: row.productStatus === "active" && row.vendorStatus === "active",
@@ -95,9 +109,9 @@ async function buildProductDocument(productId: number) {
     salesCount: row.salesCount,
     favoriteCount: row.favoriteCount,
     // bkz. denetim raporu madde 12: "En yüksek indirim" sıralaması - gerçek
-    // basePrice/compareAtPrice farkından hesaplanır (sahte bir yüzde alanı
-    // tutulmuyor, bkz. catalog.repository.ts listActiveProducts aynı gerekçe).
-    discountPercent: discountPercent(Number(row.basePrice), row.compareAtPrice !== null ? Number(row.compareAtPrice) : null),
+    // etkin en düşük fiyat/compareAtPrice farkından hesaplanır (sahte bir
+    // yüzde alanı tutulmuyor, bkz. catalog.repository.ts listActiveProducts).
+    discountPercent: discountPercent(minPrice, compareAtPrice),
   };
 }
 

@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { apiFetchJson } from "@/lib/api";
+import { apiFetchJson, publicFetchJson } from "@/lib/api";
 import { SITE_ORIGIN } from "@/lib/env";
-import type { PublicVendorListItem, ProductListResponse } from "@/lib/types";
+import type { ProductListItem, PublicVendorListItem } from "@/lib/types";
 import StoresFilterBar from "./stores-filter-bar";
 import VendorDiscoverShelf, { vendorAvgRating } from "@/components/vendor-discover-shelf";
 
@@ -10,8 +10,8 @@ interface Props {
   searchParams: Promise<{ s?: string; sort?: string; verified?: string; sayfa?: string }>;
 }
 
-// bkz. mağaza UI denetimi VU-15: her mağaza için bir arama isteği atıldığından
-// tek render'daki istek sayısı sayfa başına bu kadar mağazayla sınırlanır.
+// bkz. mağaza UI denetimi VU-15: sayfadaki tüm mağazaların rafları tek bir
+// toplu istekle (GET /vendor-shelves, en fazla 12 mağaza) gelir.
 const VENDORS_PER_PAGE = 12;
 
 function parsePage(value: string | undefined): number {
@@ -44,23 +44,23 @@ async function getVendors(): Promise<PublicVendorListItem[]> {
 
 const SHELF_PRODUCT_LIMIT = 8;
 
-// bkz. kullanıcı isteği: "mağazalardaki popüler ürünler gözüksün" - mevcut
-// GET /products?vendor=&sort=popular ucu zaten var (Meilisearch tarafında
-// puan bazlı sıralama, bkz. catalog.search.ts SORT_MAP), burada yeniden
-// kullanılıyor - yeni bir backend ucu gerekmiyor.
-// bkz. mağaza UI denetimi VU-15: eskiden arama boş/başarısız dönünce
-// GET /vendors/:slug'a düşülüyordu; o uç mağaza ziyaret sayacını artırıp
-// ziyaret olayı yazdığı için her /magazalar görüntülemesi tüm mağazalara sahte
-// "ziyaretçi" ekliyordu. Artık ikinci istek yok; ürün alınamazsa raf yalnız
-// mağaza bağlantısıyla gösterilir.
-async function getPopularProducts(storeSlug: string) {
+// bkz. kullanıcı isteği: "mağazalardaki popüler ürünler gözüksün" - her
+// mağazanın puan bazlı popüler ürünleri (GET /products?vendor=&sort=popular ile
+// aynı Meilisearch sıralaması, bkz. catalog.search.ts).
+// bkz. mağaza UI denetimi VU-15: eskiden mağaza başına ayrı bir arama isteği
+// atılıyor, arama boş/başarısız dönünce de ziyaret sayacını artıran
+// GET /vendors/:slug'a düşülüyordu. Artık sayfadaki mağazaların rafları tek
+// istekte gelir, kişisel olmadığı için çerez taşınmaz; ürün alınamayan mağazanın
+// rafı yalnız mağaza bağlantısıyla gösterilir.
+async function getShelfProducts(storeSlugs: string[]): Promise<Record<string, ProductListItem[]>> {
+  if (storeSlugs.length === 0) return {};
   try {
-    const res = await apiFetchJson<ProductListResponse>(
-      `/products?vendor=${encodeURIComponent(storeSlug)}&sort=popular&limit=${SHELF_PRODUCT_LIMIT}`,
+    const res = await publicFetchJson<{ shelves: Record<string, ProductListItem[]> }>(
+      `/vendor-shelves?slugs=${encodeURIComponent(storeSlugs.join(","))}&limit=${SHELF_PRODUCT_LIMIT}`,
     );
-    return res.items;
+    return res.shelves;
   } catch {
-    return [];
+    return {};
   }
 }
 
@@ -99,9 +99,8 @@ export default async function StoresPage({ searchParams }: Props) {
   const pageCount = Math.max(1, Math.ceil(vendors.length / VENDORS_PER_PAGE));
   const page = Math.min(parsePage(sayfa), pageCount);
   const pageVendors = vendors.slice((page - 1) * VENDORS_PER_PAGE, page * VENDORS_PER_PAGE);
-  const shelves = await Promise.all(
-    pageVendors.map(async (v) => ({ vendor: v, products: await getPopularProducts(v.storeSlug) })),
-  );
+  const shelfProducts = await getShelfProducts(pageVendors.map((v) => v.storeSlug));
+  const shelves = pageVendors.map((v) => ({ vendor: v, products: shelfProducts[v.storeSlug] ?? [] }));
   const pageHref = (target: number) => {
     const params = new URLSearchParams();
     if (s) params.set("s", s);

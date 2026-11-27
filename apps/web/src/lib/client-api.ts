@@ -17,19 +17,47 @@ export class ClientApiError extends Error {
     public status: number,
     message: string,
     public code?: string,
+    // bkz. mağaza UI denetimi VU-14: API'nin Zod `details`'i (flatten) ve
+    // mesajın ait olduğu alan adı korunur ki formlar "Bu alan en az 2
+    // karakter olmalıdır" yerine hangi alan olduğunu söyleyebilsin.
+    public details?: unknown,
+    public field?: string,
   ) {
     super(message);
   }
 }
 
+interface FlattenedZodError {
+  formErrors?: string[];
+  fieldErrors?: Record<string, string[] | undefined>;
+}
+
 // error-handler.ts'deki Zod doğrulama hataları hep aynı jenerik "Geçersiz
 // istek" mesajıyla döner, asıl sebep (ör. "IBAN içeremez") details.fieldErrors
 // içinde saklı kalır. Formlarda kullanıcıya anlamlı bir mesaj göstermek için
-// varsa ilk alan hatasını, yoksa jenerik mesajı kullanıyoruz.
-function messageFromErrorBody(errBody: ApiErrorBody | null, fallback: string): string {
-  const fieldErrors = (errBody?.error?.details as { fieldErrors?: Record<string, string[]> } | undefined)?.fieldErrors;
-  const firstFieldError = fieldErrors && Object.values(fieldErrors).flat().find((m) => typeof m === "string" && m.length > 0);
-  return firstFieldError ?? errBody?.error?.message ?? fallback;
+// varsa ilk alan hatasını (ve alan adını), yoksa nesne düzeyindeki ilk
+// refine mesajını (formErrors), o da yoksa jenerik mesajı kullanıyoruz.
+export function firstValidationError(details: unknown): { field?: string; message: string } | null {
+  if (!details || typeof details !== "object") return null;
+  const { fieldErrors, formErrors } = details as FlattenedZodError;
+  for (const [field, messages] of Object.entries(fieldErrors ?? {})) {
+    const message = messages?.find((m) => typeof m === "string" && m.length > 0);
+    if (message) return { field, message };
+  }
+  const formMessage = formErrors?.find((m) => typeof m === "string" && m.length > 0);
+  return formMessage ? { message: formMessage } : null;
+}
+
+function errorFromBody(status: number, errBody: ApiErrorBody | null, fallback: string): ClientApiError {
+  const details = errBody?.error?.details;
+  const validation = firstValidationError(details);
+  return new ClientApiError(
+    status,
+    validation?.message ?? errBody?.error?.message ?? fallback,
+    errBody?.error?.code,
+    details,
+    validation?.field,
+  );
 }
 
 // POST/PATCH/DELETE gibi durum değiştiren her istek önce bir CSRF token
@@ -61,7 +89,7 @@ export async function mutateJson<T>(
 
   if (!res.ok) {
     const errBody = (await res.json().catch(() => null)) as ApiErrorBody | null;
-    throw new ClientApiError(res.status, messageFromErrorBody(errBody, "İstek başarısız oldu"), errBody?.error?.code);
+    throw errorFromBody(res.status, errBody, "İstek başarısız oldu");
   }
 
   return res.json() as Promise<T>;
@@ -84,7 +112,7 @@ export async function uploadFile<T>(path: string, file: File): Promise<T> {
 
   if (!res.ok) {
     const errBody = (await res.json().catch(() => null)) as ApiErrorBody | null;
-    throw new ClientApiError(res.status, messageFromErrorBody(errBody, "Yükleme başarısız oldu"), errBody?.error?.code);
+    throw errorFromBody(res.status, errBody, "Yükleme başarısız oldu");
   }
 
   return res.json() as Promise<T>;
@@ -146,7 +174,7 @@ export async function fetchJson<T>(path: string): Promise<T> {
   const res = await fetch(`/api${path}`, { credentials: "include" });
   if (!res.ok) {
     const errBody = (await res.json().catch(() => null)) as ApiErrorBody | null;
-    throw new ClientApiError(res.status, messageFromErrorBody(errBody, "İstek başarısız oldu"), errBody?.error?.code);
+    throw errorFromBody(res.status, errBody, "İstek başarısız oldu");
   }
   return res.json() as Promise<T>;
 }

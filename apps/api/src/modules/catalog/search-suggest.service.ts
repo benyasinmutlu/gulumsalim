@@ -10,6 +10,9 @@ export type SearchSuggestion =
       name: string;
       slug: string;
       basePrice: string;
+      // bkz. listeleme denetimi PL-13: varyant fiyat aralığı.
+      minPrice: string;
+      maxPrice: string;
       categorySlug: string;
       primaryImageUrl: string | null;
     }
@@ -35,6 +38,8 @@ export async function getSearchSuggestions(query: string): Promise<SearchSuggest
       name: string;
       slug: string;
       basePrice: number;
+      minPrice?: number;
+      maxPrice?: number;
       categorySlug: string;
       primaryImageUrl: string | null;
     };
@@ -44,6 +49,8 @@ export async function getSearchSuggestions(query: string): Promise<SearchSuggest
       name: doc.name,
       slug: doc.slug,
       basePrice: doc.basePrice.toFixed(2),
+      minPrice: (doc.minPrice ?? doc.basePrice).toFixed(2),
+      maxPrice: (doc.maxPrice ?? doc.basePrice).toFixed(2),
       categorySlug: doc.categorySlug,
       primaryImageUrl: doc.primaryImageUrl,
     };

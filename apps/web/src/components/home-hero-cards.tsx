@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { FeaturedCoupon, ProductListItem, SiteStats } from "../lib/types";
 import { formatStatCount } from "../lib/format-stat-count";
+import { percentDativeSuffix, priceDisplay } from "../lib/price-display";
 
 function couponSummary(coupon: FeaturedCoupon): string {
   return coupon.type === "percent" ? `%${Number(coupon.value)} İndirim!` : `${Number(coupon.value).toFixed(0)} TL İndirim!`;
@@ -15,7 +16,8 @@ function computeMaxDiscountPercent(saleProducts: ProductListItem[]): number {
   let max = 0;
   for (const p of saleProducts) {
     if (!p.compareAtPrice) continue;
-    const base = Number(p.basePrice);
+    // bkz. listeleme denetimi PL-13: etkin en düşük varyant fiyatına göre.
+    const base = priceDisplay(p).min;
     const compare = Number(p.compareAtPrice);
     if (!(compare > 0) || !(base < compare)) continue;
     const percent = Math.floor(((compare - base) / compare) * 100);
@@ -47,7 +49,7 @@ export default function HomeHeroCards({
       <div className="home-hero-card home-hero-card-sale">
         <i className="fas fa-bag-shopping home-hero-card-icon" />
         <h3>Süper İndirimler</h3>
-        <p>{maxDiscountPercent > 0 ? `%${maxDiscountPercent}'a varan indirimler` : "İndirimli ürünleri keşfet"}</p>
+        <p>{maxDiscountPercent > 0 ? `%${maxDiscountPercent}${percentDativeSuffix(maxDiscountPercent)} varan indirimler` : "İndirimli ürünleri keşfet"}</p>
         <Link href="/urunler?saleOnly=true" className="btn btn-sm btn-primary">
           Keşfet <i className="fas fa-arrow-right" style={{ fontSize: 11 }} />
         </Link>
