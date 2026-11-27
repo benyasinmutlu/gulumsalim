@@ -3,6 +3,7 @@ import { XMLParser } from "fast-xml-parser";
 import type { FeedFieldMapping, FeedFormat, NormalizedFeedItem } from "./merchant-feed.types";
 // Saf (DB'siz) kurallar - feed ayrıştırıcısı DB/satıcı servisi import etmez.
 import { compareAtPriceProblem, MAX_DISCOUNT_MULTIPLE } from "../product-intelligence/normalize/discount";
+import { normalizePrice } from "../product-intelligence/normalize/price";
 
 const MAX_ITEMS = 5_000;
 
@@ -211,21 +212,13 @@ function value(row: FlatRow, path?: string): string {
   return (row[path] ?? "").trim();
 }
 
-function parseMoney(raw: string, field: string): string {
-  let text = raw.replace(/[^\d.,-]/g, "");
-  if (!text) throw new Error(`${field} boş veya geçersiz`);
-  const comma = text.lastIndexOf(",");
-  const dot = text.lastIndexOf(".");
-  if (comma >= 0 && dot >= 0) {
-    const decimal = comma > dot ? "," : ".";
-    text = text.replace(decimal === "," ? /\./g : /,/g, "").replace(decimal, ".");
-  } else if (comma >= 0) {
-    text = /,\d{1,2}$/.test(text) ? text.replace(/\./g, "").replace(",", ".") : text.replace(/,/g, "");
-  } else if ((text.match(/\./g)?.length ?? 0) > 1) {
-    const last = text.lastIndexOf(".");
-    text = `${text.slice(0, last).replace(/\./g, "")}.${text.slice(last + 1)}`;
-  }
-  const number = Number(text);
+// bkz. listeleme denetimi PL-14: feed ve toplu yükleme AYNI para ayrıştırıcısını
+// kullanır. Önceki yerel ayrıştırıcı TR binlikli "1.500"ü 1,50 TL okuyup aktif
+// ürünlere yazıyordu (toplu yükleme aynı girdiyi 1500 okuyordu).
+export function parseMoney(raw: string, field: string): string {
+  if (!raw.replace(/[^\d.,-]/g, "")) throw new Error(`${field} boş veya geçersiz`);
+  const normalized = normalizePrice(raw).value;
+  const number = normalized === null ? Number.NaN : Number(normalized);
   if (!Number.isFinite(number) || number <= 0 || number > 100_000_000) throw new Error(`${field} geçersiz`);
   return number.toFixed(2);
 }

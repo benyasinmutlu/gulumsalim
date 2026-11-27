@@ -14,6 +14,8 @@ import {
 import { slugify } from "../../lib/slugify";
 import type { FeedFormat, FeedProvider, NormalizedFeedItem } from "./merchant-feed.types";
 import { applyFeedStockDelta } from "./merchant-feed.stock";
+import { addFeedWarning, type FeedWarnings } from "./merchant-feed.parser";
+import { feedPriceChangePercent, isSuspiciousFeedPriceChange } from "./merchant-feed.pricing";
 
 export type FeedSourceCreate = {
   vendorId: number;
@@ -345,16 +347,21 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
     const variantIds = [...new Set(feedRows.flatMap((row) => row.variantId ? [row.variantId] : []))].sort((a, b) => a - b);
     const productIds = [...new Set(feedRows.map((row) => row.productId))].sort((a, b) => a - b);
     const variantRows = variantIds.length > 0
-      ? await tx.select({ id: productVariants.id, stock: productVariants.stock }).from(productVariants)
+      ? await tx.select({ id: productVariants.id, stock: productVariants.stock, priceOverride: productVariants.priceOverride }).from(productVariants)
           .where(inArray(productVariants.id, variantIds)).orderBy(asc(productVariants.id)).for("update")
       : [];
     const productRows = productIds.length > 0
-      ? await tx.select({ id: products.id, stock: products.stock }).from(products)
+      ? await tx.select({ id: products.id, stock: products.stock, basePrice: products.basePrice, status: products.status }).from(products)
           .where(and(inArray(products.id, productIds), eq(products.vendorId, source.vendorId)))
           .orderBy(asc(products.id)).for("update")
       : [];
     const variantStocks = new Map(variantRows.map((row) => [row.id, row.stock]));
     const productStocks = new Map(productRows.map((row) => [row.id, row.stock]));
+    // bkz. listeleme denetimi PL-14: fiyat sıçrama koruması için mevcut fiyatlar.
+    const variantPrices = new Map(variantRows.map((row) => [row.id, row.priceOverride]));
+    const productPricing = new Map(productRows.map((row) => [row.id, { basePrice: row.basePrice, status: row.status }]));
+    const priceHolds: FeedWarnings = { messages: [], total: 0 };
+    let newPriceHolds = 0;
     const existing = feedRows.map((row) => {
       const currentStock = row.variantId ? variantStocks.get(row.variantId) : productStocks.get(row.productId);
       if (currentStock === undefined) throw new Error("Feed ürün bağlantısı bulunamadı veya satıcı sahipliği değişti");
@@ -377,23 +384,46 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
         // Feed sonraki turda hala 10 diyorsa 10'a resetlemek yerine delta=0
         // uygulanir ve 9 korunur. Kaynak 8'e dustuyse delta=-2 -> yerel 7.
         const targetStock = applyFeedStockDelta(current.currentStock, current.sourceStock, stock, current.active);
+        // bkz. listeleme denetimi PL-14: AKTİF üründe %50'den büyük fiyat
+        // değişimi uygulanmaz (eski fiyat + eski "üstü çizili" fiyat korunur).
+        // Varyant satırında kıyas o varyantın kendi fiyatıyla yapılır; aynı
+        // gruptaki farklı beden fiyatları birbirini tetiklemesin.
+        const pricing = productPricing.get(current.productId);
+        const currentPrice = Number(
+          (current.variantId ? variantPrices.get(current.variantId) : null) ?? pricing?.basePrice ?? item.price,
+        );
+        const holdPrice = pricing?.status === "active" && isSuspiciousFeedPriceChange(currentPrice, Number(item.price));
+        if (holdPrice) {
+          addFeedWarning(
+            priceHolds,
+            `${item.externalKey}: fiyat ${currentPrice.toFixed(2)} → ${item.price} (%${feedPriceChangePercent(currentPrice, Number(item.price))}) aktif üründe uygulanmadı`,
+          );
+          // dataHash değiştiyse bu sıçrama ilk kez görülüyor - satıcıya yalnız
+          // o zaman bildirim gider (her saatlik turda tekrar edilmez).
+          if (current.dataHash !== item.dataHash) newPriceHolds++;
+        }
         await tx.update(products).set({
           name: item.name,
           description: item.description,
           brand: item.brand,
-          basePrice: item.price,
-          // bkz. listeleme denetimi PL-5: feed eski fiyatı (sale_price) artık
-          // vermiyorsa indirim kalkar - undefined yazılmadığı için bayat eski
-          // fiyat güncel fiyatın altında kalıyordu.
-          compareAtPrice: item.compareAtPrice ?? null,
+          ...(holdPrice
+            ? {}
+            : {
+                basePrice: item.price,
+                // bkz. listeleme denetimi PL-5: feed eski fiyatı (sale_price) artık
+                // vermiyorsa indirim kalkar - undefined yazılmadığı için bayat eski
+                // fiyat güncel fiyatın altında kalıyordu.
+                compareAtPrice: item.compareAtPrice ?? null,
+              }),
           ...(current.variantId ? {} : { stock: targetStock }),
           updatedAt: new Date(),
         }).where(and(eq(products.id, current.productId), eq(products.vendorId, source.vendorId)));
+        if (!holdPrice && pricing) pricing.basePrice = item.price;
         if (current.variantId) {
           await tx.update(productVariants).set({
             size: item.size,
             color: item.color,
-            priceOverride: item.price,
+            ...(holdPrice ? {} : { priceOverride: item.price }),
             stock: targetStock,
           }).where(eq(productVariants.id, current.variantId));
         }
@@ -489,7 +519,7 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
       }
     }
 
-    return { createdCount, updatedCount, unchangedCount, deactivatedCount };
+    return { createdCount, updatedCount, unchangedCount, deactivatedCount, priceHolds, newPriceHolds };
   });
 }
 
