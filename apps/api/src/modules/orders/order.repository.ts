@@ -6,6 +6,8 @@ import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
 import { sortStockReservations, withTransactionRetry } from "./order-concurrency";
 import { CouponUsageLimitError } from "./coupon.service";
 import { createShipmentsForOrder } from "./shipment.repository";
+import { orderPaidEvent } from "../accounting/accounting-events";
+import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -363,19 +365,34 @@ export async function countPendingOrdersByNumber(orderNumbers: string[]): Promis
 export async function markOrderPaid(
   orderId: number,
   paymentId: string | undefined,
-  paymentItems: Array<{ orderItemId: number; paymentTransactionId: string }>,
+  paymentItems: Array<{ orderItemId: number; paymentTransactionId: string; paidPrice?: string }>,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
+    const paidAt = new Date();
     const transitioned = await tx
       .update(orders)
-      .set({ status: "processing", paymentStatus: "paid", paymentTransactionId: paymentId })
+      .set({ status: "processing", paymentStatus: "paid", paymentTransactionId: paymentId, paidAt })
       .where(and(eq(orders.id, orderId), eq(orders.paymentStatus, "pending")))
-      .returning({ id: orders.id, shippingAddress: orders.shippingAddress });
+      .returning({
+        id: orders.id,
+        shippingAddress: orders.shippingAddress,
+        orderNumber: orders.orderNumber,
+        customerId: orders.customerId,
+        paymentProvider: orders.paymentProvider,
+        subtotal: orders.subtotal,
+        discountAmount: orders.discountAmount,
+        shippingFee: orders.shippingFee,
+        total: orders.total,
+        couponId: orders.couponId,
+        campaignId: orders.campaignId,
+      });
     if (transitioned.length !== 1) return false;
     for (const item of paymentItems) {
       const updated = await tx
         .update(orderItems)
-        .set({ paymentTransactionId: item.paymentTransactionId })
+        // paidAmount: iyzico'nun bu kalem için tahsil ettiği tutar (bkz.
+        // order-security.ts verifyPaymentItemTransactions); iade tavanı.
+        .set({ paymentTransactionId: item.paymentTransactionId, paidAmount: item.paidPrice ?? null })
         .where(and(eq(orderItems.id, item.orderItemId), eq(orderItems.orderId, orderId)))
         .returning({ id: orderItems.id });
       if (updated.length !== 1) throw new Error("Ödeme kalemi eşleştirilemedi");
@@ -384,10 +401,45 @@ export async function markOrderPaid(
     // burada, ödeme GERÇEKTEN onaylandıktan sonra oluşturulur - checkout'u
     // yarıda bırakan/ödemesi başarısız olan denemeler için asla oluşmaz
     // (bkz. shipment.repository.ts createShipmentsForOrder yorumu).
-    const recipient = transitioned[0]!.shippingAddress as {
+    const paidOrder = transitioned[0]!;
+    const recipient = paidOrder.shippingAddress as {
       fullName: string; phone: string; city: string; district: string; addressLine: string; zipCode?: string;
     };
     await createShipmentsForOrder(tx, orderId, recipient);
+
+    // bkz. muhasebe denetim raporu §8.5: tahsilat olayı pending->paid geçişiyle
+    // AYNI transaction'da outbox'a yazılır - ödeme kaydı varsa olay da vardır.
+    // Tekrarlı callback'te koşullu geçiş zaten false döndüğü için buraya hiç
+    // gelinmez; anahtar ayrıca ON CONFLICT DO NOTHING ile korunur.
+    const paidItems = await tx
+      .select({
+        id: orderItems.id,
+        vendorId: orderItems.vendorId,
+        productId: orderItems.productId,
+        variantId: orderItems.variantId,
+        quantity: orderItems.quantity,
+        unitPrice: orderItems.unitPrice,
+        total: orderItems.total,
+        paidAmount: orderItems.paidAmount,
+        paymentTransactionId: orderItems.paymentTransactionId,
+      })
+      .from(orderItems)
+      .where(eq(orderItems.orderId, orderId));
+    await enqueueAccountingEventTx(tx, orderPaidEvent({
+      orderId,
+      orderNumber: paidOrder.orderNumber,
+      customerId: paidOrder.customerId,
+      paidAt,
+      paymentProvider: paidOrder.paymentProvider,
+      paymentId,
+      subtotal: paidOrder.subtotal,
+      discountAmount: paidOrder.discountAmount,
+      shippingFee: paidOrder.shippingFee,
+      total: paidOrder.total,
+      couponId: paidOrder.couponId,
+      campaignId: paidOrder.campaignId,
+      items: paidItems,
+    }));
     return true;
   });
 }
@@ -412,7 +464,7 @@ export async function markOrderPaymentFailed(orderId: number) {
     // Yalnız 'pending' -> 'failed'. Zaten 'paid' bir sipariş asla failed
     // yapılmaz (ve stoğu ikinci kez geri yüklenmez); zaten 'failed' ise no-op.
     if (transitioned.length !== 1) return false;
-    await tx.update(orderItems).set({ vendorStatus: "cancelled" }).where(eq(orderItems.orderId, orderId));
+    await tx.update(orderItems).set({ vendorStatus: "cancelled", cancelledAt: new Date() }).where(eq(orderItems.orderId, orderId));
     await restoreOrderItemStock(tx, orderId);
     if (transitioned[0]!.couponId) await releaseCouponUse(tx, transitioned[0]!.couponId);
     return true;

@@ -60,6 +60,29 @@ describe("verifyPaymentItemTransactions", () => {
     )).toBeNull();
   });
 
+  it("carries the provider paid price per item without making it a payment gate", () => {
+    const mapped = verifyPaymentItemTransactions(
+      [
+        { itemId: "ref-a", paymentTransactionId: "tx-a", paidPrice: "89.9" },
+        { itemId: "ref-b", paymentTransactionId: "tx-b", paidPrice: "33.33999999" },
+        { itemId: "ref-c", paymentTransactionId: "tx-c", paidPrice: 59.95 },
+      ],
+      [
+        { id: 1, productId: 10, paymentItemRef: "ref-a" },
+        { id: 2, productId: 11, paymentItemRef: "ref-b" },
+        { id: 3, productId: 12, paymentItemRef: "ref-c" },
+      ],
+    );
+    expect(mapped).toEqual([
+      { orderItemId: 1, paymentTransactionId: "tx-a", paidPrice: "89.90" },
+      { orderItemId: 2, paymentTransactionId: "tx-b", paidPrice: "33.33" },
+      { orderItemId: 3, paymentTransactionId: "tx-c", paidPrice: "59.95" },
+    ]);
+    // iyzico'nun oransal indirim dağıtımındaki çok haneli tutar kuruşa AŞAĞI
+    // yuvarlanır: iade tavanı tahsil edilen tutarı asla aşmaz.
+    expect(mapped![1]!.paidPrice).toBe("33.33");
+  });
+
   it("rejects missing, duplicate or incomplete provider mappings", () => {
     const orderItems = [{ id: 1, productId: 10, paymentItemRef: "ref-a" }];
     expect(verifyPaymentItemTransactions(undefined, orderItems)).toBeNull();

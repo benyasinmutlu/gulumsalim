@@ -76,6 +76,7 @@ import brandsRoutes from "./modules/catalog/brands.routes";
 import presenceRoutes from "./modules/analytics/presence.routes";
 import supportRoutes from "./modules/support/support.routes";
 import pttShippingRoutes from "./modules/shipping/ptt-shipping.routes";
+import adminAccountingRoutes from "./modules/accounting/admin-accounting.routes";
 import { env } from "./config/env";
 import { buildCorsAllowlist, isCorsOriginAllowed } from "./lib/cors-origin";
 
@@ -184,6 +185,7 @@ export function buildApp() {
   app.register(presenceRoutes);
   app.register(supportRoutes);
   app.register(pttShippingRoutes);
+  app.register(adminAccountingRoutes);
 
   // Deploy sonrası doğrulama ve systemd/uptime izleme için: hem Postgres
   // hem Redis'e gerçekten bağlanabildiğini kontrol eder, sadece process'in

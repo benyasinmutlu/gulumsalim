@@ -1,6 +1,8 @@
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { vendorPayouts, vendors } from "../../db/schema/index";
+import { payoutPaidEvent } from "../accounting/accounting-events";
+import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
 export class PayoutNotFoundError extends Error {}
 export class PayoutAlreadyProcessedError extends Error {}
@@ -11,12 +13,28 @@ async function throwPayoutTransitionError(payoutId: number) {
   throw new PayoutAlreadyProcessedError();
 }
 
+// bkz. muhasebe denetim raporu M5/§8.5: ödeme onayı ve satıcıya yapılan
+// tediyenin muhasebe olayı tek transaction'da yazılır; biri olmadan diğeri
+// kalıcılaşamaz. Durum geçişi koşullu (yalnız pending -> paid) kalır.
 export async function approvePayout(payoutId: number, adminId: number, transferReference: string) {
-  const [updated] = await db
-    .update(vendorPayouts)
-    .set({ status: "paid", processedAt: new Date(), processedBy: adminId, transferReference: transferReference.trim() })
-    .where(and(eq(vendorPayouts.id, payoutId), eq(vendorPayouts.status, "pending")))
-    .returning();
+  const updated = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(vendorPayouts)
+      .set({ status: "paid", processedAt: new Date(), processedBy: adminId, transferReference: transferReference.trim() })
+      .where(and(eq(vendorPayouts.id, payoutId), eq(vendorPayouts.status, "pending")))
+      .returning();
+    if (!row) return null;
+    await enqueueAccountingEventTx(tx, payoutPaidEvent({
+      payoutId: row.id,
+      vendorId: row.vendorId,
+      amount: row.amount,
+      transferReference: row.transferReference,
+      requestedAt: row.requestedAt,
+      paidAt: row.processedAt ?? new Date(),
+      processedBy: row.processedBy,
+    }));
+    return row;
+  });
   if (!updated) return throwPayoutTransitionError(payoutId);
   return updated;
 }

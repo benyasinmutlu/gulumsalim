@@ -4,6 +4,10 @@ import { customers, orderItems, orderRefunds, orders, productImages, products, p
 import { recomputeOrderStatus, restoreOrderItemStockSingle } from "../orders/order.repository";
 import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
+import { orderItemCancelledAfterPaymentEvent } from "../accounting/accounting-events";
+import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // Sidebar'daki "Siparişler" rozeti için - eski sitede bu sayaç vardı,
 // yeni panelde hiç kullanılmıyordu (bkz. re-audit bulgusu). Aşağıdaki
@@ -158,6 +162,9 @@ export async function listVendorRefunds(vendorId: number) {
       receivedByVendorAt: orderRefunds.receivedByVendorAt,
       refundedAt: orderRefunds.refundedAt,
       requestedAt: orderRefunds.requestedAt,
+      // customer: müşteri iade talebi; vendor_cancel: satıcının ödenmiş kalemi
+      // iptal etmesiyle açılan iade yükümlülüğü (bkz. recordPaidItemCancellation).
+      source: orderRefunds.source,
       productNameSnapshot: orderItems.productNameSnapshot,
       orderNumber: orders.orderNumber,
       customerEmail: customers.email,
@@ -230,6 +237,49 @@ export async function markRefundReceivedByVendor(vendorId: number, refundId: num
   throw new InvalidRefundStateError();
 }
 
+const VENDOR_CANCEL_REFUND_REASON = "Satıcı, ödemesi alınmış kalemi kargoya vermeden iptal etti";
+
+// bkz. muhasebe denetim raporu B3: satıcı ÖDENMİŞ bir kalemi iptal ettiğinde
+// stok geri yükleniyordu ama müşteriye iade ne yapılıyor ne de kaydediliyordu.
+// Artık aynı transaction'da bir iade yükümlülüğü açılır: iade kargosu olmadığı
+// için (ürün hiç gönderilmedi) talep doğrudan admin'in para iadesi kuyruğuna
+// ("item_received" = satıcı ürünü elinde tutuyor) source='vendor_cancel' ile
+// düşer. Para iadesi OTOMATİK YAPILMAZ; admin mevcut "Parayı İade Et" akışıyla
+// (tutar tavanı ve belirsiz-sonuç korumasıyla) tetikler.
+async function recordPaidItemCancellation(tx: Tx, item: typeof orderItems.$inferSelect, cancelledAt: Date) {
+  const [order] = await tx
+    .select({ customerId: orders.customerId, paymentStatus: orders.paymentStatus })
+    .from(orders)
+    .where(eq(orders.id, item.orderId))
+    .limit(1);
+  if (order?.paymentStatus !== "paid") return;
+  // Aynı kalem için aktif bir iade zaten varsa (uniq_active_refund_per_order_item)
+  // ikinci yükümlülük açılmaz; olay yine yazılır.
+  const [refund] = await tx
+    .insert(orderRefunds)
+    .values({
+      orderItemId: item.id,
+      customerId: order.customerId,
+      vendorId: item.vendorId,
+      reason: VENDOR_CANCEL_REFUND_REASON,
+      source: "vendor_cancel",
+      status: "item_received",
+      processedAt: cancelledAt,
+    })
+    .onConflictDoNothing()
+    .returning({ id: orderRefunds.id });
+  await enqueueAccountingEventTx(tx, orderItemCancelledAfterPaymentEvent({
+    orderItemId: item.id,
+    orderId: item.orderId,
+    vendorId: item.vendorId,
+    quantity: item.quantity,
+    total: item.total,
+    paidAmount: item.paidAmount,
+    cancelledAt,
+    refundId: refund?.id ?? null,
+  }));
+}
+
 // bkz. kullanıcı isteği: "satıcı takip kodunu sisteme girecek hem müşteri
 // hem de admin görebilecek" - kalem güncellemesi + genel sipariş
 // durumunun yeniden hesaplanması (bkz. order.repository.ts
@@ -242,13 +292,15 @@ export async function updateVendorOrderItemStatus(
   tracking?: { carrier: string; number: string },
 ) {
   return db.transaction(async (tx) => {
+    const changedAt = new Date();
     const [row] = await tx
       .update(orderItems)
       .set({
         vendorStatus: status,
         ...(status === "shipped" && tracking
-          ? { trackingCarrier: tracking.carrier, trackingNumber: tracking.number, shippedAt: new Date() }
+          ? { trackingCarrier: tracking.carrier, trackingNumber: tracking.number, shippedAt: changedAt }
           : {}),
+        ...(status === "cancelled" ? { cancelledAt: changedAt } : {}),
       })
       .where(and(
         eq(orderItems.id, orderItemId),
@@ -263,6 +315,7 @@ export async function updateVendorOrderItemStatus(
     // yorumu - sadece BU kalem, siparişteki diğer satıcı kalemleri etkilenmez).
     if (status === "cancelled") {
       await restoreOrderItemStockSingle(tx, orderItemId);
+      await recordPaidItemCancellation(tx, row, changedAt);
     }
     await recomputeOrderStatus(tx, row.orderId);
     // bkz. kargo/PTT denetim raporu Faz 2 (2026-09-10) bölüm 11: satıcı

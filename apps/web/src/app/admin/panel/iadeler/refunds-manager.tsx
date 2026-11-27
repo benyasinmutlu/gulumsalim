@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
-import type { AdminRefundRow } from "@/lib/types";
+import type { AdminOrphanedPayment, AdminRefundRow } from "@/lib/types";
 
 const STATUS_LABEL: Record<AdminRefundRow["status"], string> = {
   pending: "Satıcı Kararı Bekliyor",
@@ -46,10 +46,34 @@ export default function RefundsManager() {
   const [status, setStatus] = useState<AdminRefundRow["status"] | "">("");
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // bkz. muhasebe denetim raporu H1: sipariş zaman aşımıyla iptal edildikten
+  // sonra iyzico'nun başarılı bildirdiği (parası çekilmiş) ödemeler.
+  const [orphaned, setOrphaned] = useState<AdminOrphanedPayment[]>([]);
+  const [ackBusyId, setAckBusyId] = useState<number | null>(null);
 
   async function load() {
     const params = status ? `?status=${status}` : "";
-    setData(await fetchJson(`/admin/refunds${params}`));
+    const [refunds, orphanedPayments] = await Promise.all([
+      fetchJson<{ items: AdminRefundRow[]; counts: Record<string, number> }>(`/admin/refunds${params}`),
+      fetchJson<{ items: AdminOrphanedPayment[] }>("/admin/accounting/orphaned-payments").catch(() => ({ items: [] })),
+    ]);
+    setData(refunds);
+    setOrphaned(orphanedPayments.items);
+  }
+
+  async function acknowledge(id: number) {
+    const note = prompt("Bu ödeme için ne yapıldı? (ör. iyzico panelinden iade edildi, müşteriyle iletişime geçildi)");
+    if (!note || note.trim().length < 3) return;
+    setAckBusyId(id);
+    setError(null);
+    try {
+      await mutateJson(`/admin/accounting/outbox/${id}/acknowledge`, "POST", { note: note.trim() });
+      await load();
+    } catch (err) {
+      setError(err instanceof ClientApiError ? err.message : "İnceleme notu kaydedilemedi");
+    } finally {
+      setAckBusyId(null);
+    }
   }
 
   useEffect(() => {
@@ -57,8 +81,8 @@ export default function RefundsManager() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
-  async function release(id: number) {
-    if (!confirm("Müşteriye gerçek para iadesi yapılacak. Onaylıyor musunuz?")) return;
+  async function release(id: number, amount: string) {
+    if (!confirm(`Müşteriye ${tl(amount)} gerçek para iadesi yapılacak. Onaylıyor musunuz?`)) return;
     setBusyId(id);
     setError(null);
     try {
@@ -103,6 +127,51 @@ export default function RefundsManager() {
       {error && (
         <div className="admin-card">
           <div className="admin-card-body" style={{ color: "var(--admin-error)" }}>{error}</div>
+        </div>
+      )}
+
+      {orphaned.some((p) => !p.reviewedAt) && (
+        <div className="admin-card">
+          <div className="admin-card-header">
+            <h2 style={{ color: "var(--admin-error)" }}>Eşleşmeyen Ödemeler</h2>
+          </div>
+          <div className="admin-card-body" style={{ fontSize: "0.85rem" }}>
+            <p style={{ marginTop: 0 }}>
+              Bu siparişler ödeme beklerken zaman aşımıyla iptal edildi, ardından iyzico başarılı ödeme bildirdi: müşteriden
+              para çekildi ama sipariş iptal ve stok serbest. Sistem otomatik iade yapmaz ve siparişi yeniden açmaz. iyzico
+              panelinden ödemeyi kontrol edip iade edin ya da müşteriyle iletişime geçin, ardından yaptığınızı not ederek işaretleyin.
+            </p>
+            <div style={{ overflowX: "auto" }}>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Sipariş</th>
+                    <th>iyzico paymentId</th>
+                    <th>Tahsil Edilen</th>
+                    <th>Tespit</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orphaned
+                    .filter((p) => !p.reviewedAt)
+                    .map((p) => (
+                      <tr key={p.id}>
+                        <td>{p.orderNumber ?? p.payload.orderNumber ?? "—"}</td>
+                        <td style={{ wordBreak: "break-all" }}>{p.payload.paymentId ?? "—"}</td>
+                        <td style={{ fontWeight: 700 }}>{p.payload.paidPrice ? tl(p.payload.paidPrice) : "—"}</td>
+                        <td>{new Date(p.createdAt).toLocaleString("tr-TR")}</td>
+                        <td style={{ textAlign: "right" }}>
+                          <button className="admin-btn admin-btn-secondary admin-btn-sm" disabled={ackBusyId === p.id} onClick={() => acknowledge(p.id)}>
+                            {ackBusyId === p.id ? "Kaydediliyor..." : "İncelendi"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
@@ -151,8 +220,19 @@ export default function RefundsManager() {
                     <td>{r.productNameSnapshot}</td>
                     <td style={{ fontSize: "0.85rem" }}>{r.vendorStoreName}</td>
                     <td style={{ fontSize: "0.85rem" }}>{r.customerName}</td>
-                    <td style={{ fontWeight: 700, color: "var(--admin-error)" }}>{tl(r.total)}</td>
+                    <td style={{ fontWeight: 700, color: "var(--admin-error)" }}>
+                      {tl(r.refundAmount)}
+                      {/* bkz. muhasebe denetim raporu B4: iade, iyzico'nun bu kalem için tahsil ettiği tutarla sınırlı. */}
+                      {r.refundAmount !== r.total && (
+                        <div style={{ fontSize: "0.75rem", fontWeight: 400, color: "var(--admin-text-muted)" }}>Kalem: {tl(r.total)}</div>
+                      )}
+                    </td>
                     <td style={{ fontSize: "0.85rem", maxWidth: 220 }}>
+                      {r.source === "vendor_cancel" && (
+                        <div style={{ marginBottom: 4 }}>
+                          <span className="admin-badge admin-badge-pending">Satıcı İptali</span>
+                        </div>
+                      )}
                       {r.reason}
                       {r.photos.length > 0 && (
                         <div style={{ display: "flex", gap: 4, marginTop: 4, flexWrap: "wrap" }}>
@@ -167,15 +247,19 @@ export default function RefundsManager() {
                       )}
                     </td>
                     <td style={{ fontSize: "0.8rem" }}>
-                      {r.returnTrackingNumber ? `${r.returnTrackingCarrier} — ${r.returnTrackingNumber}` : "—"}
+                      {r.source === "vendor_cancel"
+                        ? "Kargolanmadı (iade kargosu yok)"
+                        : r.returnTrackingNumber ? `${r.returnTrackingCarrier} — ${r.returnTrackingNumber}` : "—"}
                       {r.receivedByVendorAt && <div style={{ color: "var(--admin-success)" }}>Satıcı teslim aldı</div>}
                     </td>
                     <td>
-                      <span className={`admin-badge admin-badge-${STATUS_BADGE[r.status]}`}>{STATUS_LABEL[r.status]}</span>
+                      <span className={`admin-badge admin-badge-${STATUS_BADGE[r.status]}`}>
+                        {r.source === "vendor_cancel" && r.status === "item_received" ? "Para İadesi Bekliyor (İptal)" : STATUS_LABEL[r.status]}
+                      </span>
                     </td>
                     <td style={{ textAlign: "right" }}>
                       {r.status === "item_received" && (
-                        <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === r.id} onClick={() => release(r.id)}>
+                        <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === r.id} onClick={() => release(r.id, r.refundAmount)}>
                           {busyId === r.id ? "İşleniyor..." : "Parayı İade Et"}
                         </button>
                       )}
@@ -184,6 +268,11 @@ export default function RefundsManager() {
                           <small style={{ color: "var(--admin-warning)", display: "block" }}>
                             Otomatik tekrar kapalıdır. Önce iyzico panelinden kontrol edin.
                           </small>
+                          {r.providerRefundRef && (
+                            <small style={{ display: "block", wordBreak: "break-all", color: "var(--admin-text-muted)" }}>
+                              conversationId: {r.providerRefundRef}
+                            </small>
+                          )}
                           <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === r.id} onClick={() => reconcile(r.id, "refunded")}>
                             Panelde İade Edilmiş
                           </button>

@@ -10,6 +10,8 @@ import { findCustomerById } from "../auth/auth.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
 import { findVendorOrderItem, updateVendorOrderItemStatus } from "./vendor-orders.repository";
 import { DEFAULT_COMMISSION_RATE } from "./commission";
+import { orderItemDeliveredEvent } from "../accounting/accounting-events";
+import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
 // bkz. kullanıcı isteği: "kargo ... gibi mailler gönderelim" - uygulama içi
 // bildirime (createCustomerNotification) ek olarak e-posta da gider.
@@ -153,9 +155,10 @@ export async function transitionOrderItemStatus(
 // kredisi imkansızdır.
 async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: number, orderId: number, total: string) {
   return db.transaction(async (tx) => {
+    const deliveredAt = new Date();
     const [updatedItem] = await tx
       .update(orderItems)
-      .set({ vendorStatus: "delivered" })
+      .set({ vendorStatus: "delivered", deliveredAt })
       .where(and(eq(orderItems.id, orderItemId), eq(orderItems.vendorId, vendorId), eq(orderItems.vendorStatus, "shipped")))
       .returning();
     if (!updatedItem) throw new InvalidStatusTransitionError("Sipariş kalemi başka bir işlem tarafından güncellendi");
@@ -171,6 +174,20 @@ async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: numb
     const earning = calculateEarning(total, rate);
 
     await tx.insert(vendorEarnings).values({ orderItemId, vendorId, ...earning });
+
+    // bkz. muhasebe denetim raporu §8.5: teslim + komisyon tahakkuku, kazanç
+    // kaydıyla AYNI transaction'da outbox'a yazılır (komisyon faturası ve
+    // satıcı carisi için). Oran, kazancın hesaplandığı oranın aynısıdır.
+    await enqueueAccountingEventTx(tx, orderItemDeliveredEvent({
+      orderItemId,
+      orderId,
+      vendorId,
+      deliveredAt,
+      total,
+      paidAmount: updatedItem.paidAmount,
+      commissionRatePercent: vendor?.commissionRate ?? DEFAULT_COMMISSION_RATE,
+      ...earning,
+    }));
 
     await tx
       .update(vendors)
