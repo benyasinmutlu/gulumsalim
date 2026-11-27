@@ -407,7 +407,13 @@ export async function findProductBySlug(slug: string) {
 // slug'ına yönlendirilebilsin.
 export async function findRedirectForOldProductSlug(oldSlug: string): Promise<{ slug: string; categorySlug: string | null } | null> {
   const [row] = await db
-    .select({ slug: products.slug, categorySlug: categories.slug, status: products.status, vendorStatus: vendors.status })
+    .select({
+      slug: products.slug,
+      categorySlug: categories.slug,
+      categoryActive: categories.isActive,
+      status: products.status,
+      vendorStatus: vendors.status,
+    })
     .from(productSlugHistory)
     .innerJoin(products, eq(productSlugHistory.productId, products.id))
     .innerJoin(categories, eq(products.categoryId, categories.id))
@@ -416,7 +422,10 @@ export async function findRedirectForOldProductSlug(oldSlug: string): Promise<{ 
     .orderBy(desc(productSlugHistory.createdAt))
     .limit(1);
   if (!row || row.status !== "active" || row.vendorStatus !== "active") return null;
-  return { slug: row.slug, categorySlug: row.categorySlug };
+  // bkz. listeleme denetimi PL-4: web'in kanonik adres kuralıyla aynı - pasif
+  // kategorideki ürünün kanonik adresi /urun/{slug}; aksi halde yönlendirme
+  // önce 404 veren (artık 308 veren) eski kategori adresine gidiyordu.
+  return { slug: row.slug, categorySlug: row.categoryActive ? row.categorySlug : null };
 }
 
 // gulumsalim.com'daki products.views sayacının karşılığı - admin

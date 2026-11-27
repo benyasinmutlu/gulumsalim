@@ -2,6 +2,8 @@
 // Şimdilik elle senkron tutuluyor - packages/shared-contracts'a taşımak
 // sözleşme büyüdükçe değerlenecek bir adım (bkz. mimari planı, açık karar 8).
 
+import { resolveLegacyCategorySlug } from "./category-redirects";
+
 export interface FollowedVendor {
   id: number;
   storeName: string;
@@ -164,8 +166,12 @@ export interface ProductListItem {
 
 // gulumsalim.com'daki productUrl() helper'ının karşılığı: kategorili
 // ürünler için /{kategori}/{ürün} (asıl SEO URL'i), yoksa /urun/{slug}.
+// bkz. listeleme denetimi PL-4: bayat arama dokümanı/liste satırı 0076 öncesi
+// bir kategori slug'ı taşıyorsa bağlantı doğrudan hedef kategoriye kurulur
+// (ürün sayfası yine de uyuşmayan segmenti kanonik adrese yönlendirir).
 export function productUrl(product: Pick<ProductListItem, "slug" | "categorySlug">): string {
-  return product.categorySlug ? `/${product.categorySlug}/${product.slug}` : `/urun/${product.slug}`;
+  const categorySlug = product.categorySlug ? (resolveLegacyCategorySlug(product.categorySlug) ?? product.categorySlug) : null;
+  return categorySlug ? `/${categorySlug}/${product.slug}` : `/urun/${product.slug}`;
 }
 
 export interface ProductListResponse {
