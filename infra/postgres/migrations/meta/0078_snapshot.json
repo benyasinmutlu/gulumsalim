@@ -1,5 +1,5 @@
 {
-  "id": "1977aaf3-cf13-414c-915f-61689210f03b",
+  "id": "430e2905-5775-486c-88bb-fb642b086e78",
   "prevId": "2c7aeeba-80b5-4c09-a190-cc629f149c53",
   "version": "7",
   "dialect": "postgresql",
@@ -3892,7 +3892,23 @@
           "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "idx_customers_email_lower": {
+          "name": "idx_customers_email_lower",
+          "columns": [
+            {
+              "expression": "lower(\"email\")",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
