@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { PublicVendorListItem } from "../lib/types";
+import { vendorAvgRating } from "./vendor-discover-shelf";
 
 // bkz. kullanıcı isteği (mockup): "Popüler Mağazalar" bölümü - önceki
 // denetimde anasayfada hiç olmadığı tespit edilmişti. /vendors zaten
@@ -37,9 +38,11 @@ export default function PopularVendorsSection({ vendors }: { vendors: PublicVend
                 )}
               </div>
               <span className="popular-vendor-name">{v.storeName}</span>
-              {v.avgRating !== null && (
+              {/* bkz. mağaza UI denetimi VU-1: avgRating string gelir; string.toFixed
+                  SSR'da anasayfayı 500'e düşürüyordu. */}
+              {vendorAvgRating(v.avgRating) !== null && (
                 <span className="popular-vendor-rating">
-                  <i className="fas fa-star" /> {v.avgRating.toFixed(1)}
+                  <i className="fas fa-star" /> {vendorAvgRating(v.avgRating)?.toFixed(1)}
                 </span>
               )}
               <span className="popular-vendor-count">{v.productCount} Ürün</span>

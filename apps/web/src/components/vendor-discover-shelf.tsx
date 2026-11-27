@@ -3,6 +3,13 @@ import type { PublicVendorListItem, ProductListItem } from "@/lib/types";
 import ProductCard from "@/components/product-card";
 import HscrollArrows from "@/components/hscroll-arrows";
 
+// bkz. mağaza UI denetimi VU-1: /vendors'taki avgRating Postgres NUMERIC'ten
+// string gelir ("4.5000"); sayıya çevrilemeyen/0 değerler gösterilmez.
+export function vendorAvgRating(value: PublicVendorListItem["avgRating"] | undefined): number | null {
+  const n = value === null || value === undefined ? NaN : Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 // bkz. kullanıcı isteği: "mağazalar yeri keşfet sistemi şeklinde olsun
 // mağazaların ürünleri listelensin mağazaya git şeklinde olsun mağazalardaki
 // popüler ürünler gözüksün" - CategoryDealShelf ile aynı .deal-shelf görsel
@@ -16,6 +23,7 @@ export default function VendorDiscoverShelf({
   products: ProductListItem[];
 }) {
   const storeHref = `/${vendor.storeSlug}`;
+  const rating = vendorAvgRating(vendor.avgRating);
   return (
     <div className="deal-shelf deal-shelf-vendor">
       <div className="deal-shelf-header">
@@ -32,9 +40,9 @@ export default function VendorDiscoverShelf({
             {vendor.storeName}
             {vendor.isVerified && <i className="fas fa-circle-check deal-shelf-vendor-verified" title="Doğrulanmış Mağaza" />}
           </span>
-          {vendor.avgRating !== null && (
+          {rating !== null && (
             <span className="deal-shelf-vendor-rating">
-              <i className="fas fa-star" /> {Number(vendor.avgRating).toFixed(1)}
+              <i className="fas fa-star" /> {rating.toFixed(1)}
             </span>
           )}
         </Link>
@@ -42,13 +50,21 @@ export default function VendorDiscoverShelf({
           Mağazaya Git <i className="fas fa-arrow-right" />
         </Link>
       </div>
-      <HscrollArrows>
-        <div className="deal-shelf-products product-grid hscroll shelf-landscape">
-          {products.map((p) => (
-            <ProductCard key={p.id} product={p} />
-          ))}
-        </div>
-      </HscrollArrows>
+      {products.length > 0 ? (
+        <HscrollArrows>
+          <div className="deal-shelf-products product-grid hscroll shelf-landscape">
+            {products.map((p) => (
+              <ProductCard key={p.id} product={p} />
+            ))}
+          </div>
+        </HscrollArrows>
+      ) : (
+        // bkz. mağaza UI denetimi VU-15: popüler ürünler alınamadığında mağaza
+        // sayılan ikinci bir istek atılmıyor; raf yalnız mağaza bağlantısıyla kalır.
+        <p className="deal-shelf-empty" style={{ fontSize: "0.85rem", color: "var(--color-text-light)", padding: "8px 0" }}>
+          Ürünleri görmek için <Link href={storeHref}>mağazayı ziyaret edin</Link>.
+        </p>
+      )}
     </div>
   );
 }

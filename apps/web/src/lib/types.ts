@@ -755,7 +755,9 @@ export interface PublicVendorListItem {
   createdAt: string;
   productCount: number;
   followerCount: number;
-  avgRating: number | null;
+  // bkz. mağaza UI denetimi VU-1: Postgres AVG (NUMERIC) node-postgres'ten
+  // string olarak gelir ("4.5000"); gösterirken Number() ile çevrilmeli.
+  avgRating: number | string | null;
 }
 
 export interface SearchMatches {
