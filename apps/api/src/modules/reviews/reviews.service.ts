@@ -1,4 +1,5 @@
 import { findReviewableOrderItem, insertReview } from "./reviews.repository";
+import { isUniqueViolation } from "../../lib/pg-errors";
 
 export class NotPurchasedError extends Error {}
 export class AlreadyReviewedError extends Error {}
@@ -22,7 +23,8 @@ export async function submitReview(
   } catch (err) {
     // Çift tıklama gibi bir yarış durumunda unique index bunu yakalar
     // (bkz. db/schema/catalog.ts uniq_reviews_order_item).
-    if (err instanceof Error && "code" in err && (err as { code?: string }).code === "23505") {
+    // bkz. mağaza denetimi VB-12: drizzle hatayı sarar, pg kodu cause içinde.
+    if (isUniqueViolation(err)) {
       throw new AlreadyReviewedError();
     }
     throw err;
