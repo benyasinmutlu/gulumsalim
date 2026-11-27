@@ -191,9 +191,10 @@ export async function updateVendorProduct(vendorId: number, productId: number, d
 export async function deleteVendorProduct(
   vendorId: number,
   productId: number,
-): Promise<{ deleted: boolean; blockedByOrders?: boolean; imageUrls?: string[] }> {
+): Promise<{ deleted: boolean; blockedByOrders?: boolean; blockedByFeed?: boolean; imageUrls?: string[] }> {
   const result = await deleteProductSafely(productId, vendorId);
   if (result.status === "blocked_by_orders") return { deleted: false, blockedByOrders: true };
+  if (result.status === "blocked_by_feed") return { deleted: false, blockedByFeed: true };
   if (result.status !== "deleted") return { deleted: false };
   return { deleted: true, imageUrls: result.mediaUrls };
 }

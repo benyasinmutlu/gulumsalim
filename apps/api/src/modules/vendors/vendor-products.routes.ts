@@ -405,6 +405,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         error: { message: "Bu ürün daha önce sipariş edildiği için silinemez. Bunun yerine ürünü pasife alabilirsiniz." },
       });
     }
+    // bkz. listeleme denetimi PL-9
+    if (result.blockedByFeed) {
+      return reply.status(409).send({
+        error: { code: "feed_linked", message: "Bu ürün bir XML/feed kaynağından geliyor; önce kaynaktan kaldırın." },
+      });
+    }
     if (!result.deleted) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }

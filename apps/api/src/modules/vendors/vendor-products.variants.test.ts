@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   insertProductVariant: vi.fn(),
   updateProductVariant: vi.fn(),
   deleteProductVariant: vi.fn(),
+  deleteVendorProduct: vi.fn(),
   DuplicateVariantError: class DuplicateVariantError extends Error {},
 }));
 
@@ -15,7 +16,7 @@ vi.mock("./vendor-products.repository", () => ({
   DuplicateVariantError: mocks.DuplicateVariantError,
   deleteProductImageById: vi.fn(),
   deleteProductVariant: mocks.deleteProductVariant,
-  deleteVendorProduct: vi.fn(),
+  deleteVendorProduct: mocks.deleteVendorProduct,
   findProductBySlugAnyVendor: vi.fn(),
   findVendorProductFingerprints: vi.fn(),
   findProductImageOwnedByVendor: vi.fn(),
@@ -166,6 +167,18 @@ describe("PATCH/DELETE /vendor/products/:id/variants/:variantId", () => {
     expect(response.json().error.message).toContain("stoğunu 0");
     mocks.deleteProductVariant.mockResolvedValue({ status: "deleted" });
     expect((await app.inject({ method: "DELETE", url: "/vendor/products/55/variants/9" })).statusCode).toBe(200);
+    await app.close();
+  });
+});
+
+// bkz. listeleme denetimi PL-9: feed'e bağlı ürün 500 yerine açıklamalı 409 döner.
+describe("DELETE /vendor/products/:id", () => {
+  it("answers 409 for a product linked to an active feed source", async () => {
+    mocks.deleteVendorProduct.mockResolvedValue({ deleted: false, blockedByFeed: true });
+    const app = await buildApp();
+    const response = await app.inject({ method: "DELETE", url: "/vendor/products/55" });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error.message).toContain("XML/feed");
     await app.close();
   });
 });
