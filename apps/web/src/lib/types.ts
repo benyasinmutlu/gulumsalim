@@ -530,6 +530,8 @@ export interface VendorEarning {
   productName: string | null;
   netAmount: string;
   createdAt: string;
+  // bkz. mağaza denetimi VU-23: iade edildi, tutar bakiyeden düşüldü.
+  refunded?: boolean;
 }
 
 export interface VendorFinanceRefund {

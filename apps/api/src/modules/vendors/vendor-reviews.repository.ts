@@ -25,6 +25,19 @@ export async function findReviewableVendor(customerId: number, vendorId: number)
   return row ?? null;
 }
 
+// bkz. mağaza denetimi VU-23: findReviewableVendor "zaten değerlendirmiş" ile
+// "teslim alınmış siparişi yok" durumlarını ayırt etmiyordu; mağazayı daha
+// önce değerlendiren müşteriye yanlışlıkla "önce bir siparişinizi teslim
+// almış olmalısınız" deniyordu.
+export async function hasCustomerReviewedVendor(customerId: number, vendorId: number): Promise<boolean> {
+  const [row] = await db
+    .select({ id: vendorReviews.id })
+    .from(vendorReviews)
+    .where(and(eq(vendorReviews.vendorId, vendorId), eq(vendorReviews.customerId, customerId)))
+    .limit(1);
+  return Boolean(row);
+}
+
 export async function insertVendorReview(data: { vendorId: number; customerId: number; rating: number; comment?: string }) {
   const [row] = await db.insert(vendorReviews).values(data).returning();
   if (!row) throw new Error("Değerlendirme kaydedilemedi");
