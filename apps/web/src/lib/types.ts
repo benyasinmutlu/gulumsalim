@@ -1362,6 +1362,8 @@ export interface AdminOrphanedPayment {
     paidPrice?: string | null;
     orderPaymentStatus?: string;
     detectedAt?: string;
+    detectedBy?: "callback" | "postmortem";
+    verified?: boolean;
   };
   reviewedAt: string | null;
   reviewNote: string | null;

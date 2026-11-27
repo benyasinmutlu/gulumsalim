@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { campaigns, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
+import { accountingOutbox, campaigns, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
 import { syncProductToIndex } from "../catalog/search-index.service";
 import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
@@ -452,6 +452,30 @@ export async function findStalePendingOrders(olderThanMs: number, limit = 100) {
     .where(and(eq(orders.paymentStatus, "pending"), lt(orders.createdAt, cutoff)))
     .orderBy(orders.createdAt)
     .limit(limit);
+}
+
+// bkz. satın alma denetimi PF-1 takibi (payment-postmortem.service.ts):
+// son `windowMs` içinde açılıp "failed" kapanmış, iyzico formu oluşmuş
+// (paymentRef dolu) ve henüz "payment.orphaned" kaydı olmayan siparişler.
+// Kapanma ya callback'teki kesin FAILURE ile ya da PAYMENT_ABANDON_MS
+// kuralıyla olur; ikisi de siparişin açılışından en geç birkaç saat sonradır,
+// bu yüzden pencere created_at üzerinden ölçülür (ayrı failed_at kolonu yok).
+export async function findRecentlyFailedOrdersForPaymentCheck(
+  { minAgeMs, windowMs, limit }: { minAgeMs: number; windowMs: number; limit: number },
+  now = Date.now(),
+) {
+  return db
+    .select()
+    .from(orders)
+    .where(and(
+      eq(orders.paymentStatus, "failed"),
+      isNotNull(orders.paymentRef),
+      lt(orders.createdAt, new Date(now - minAgeMs)),
+      gt(orders.createdAt, new Date(now - windowMs)),
+      sql`NOT EXISTS (SELECT 1 FROM ${accountingOutbox} WHERE ${accountingOutbox.orderId} = ${orders.id} AND ${accountingOutbox.eventType} = 'payment.orphaned')`,
+    ))
+    .orderBy(orders.createdAt)
+    .limit(Math.max(1, Math.min(Math.trunc(limit), 500)));
 }
 
 // bkz. checkout-capacity.ts (güvenlik denetimi H2) - ödemesi henüz
