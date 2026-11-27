@@ -128,6 +128,58 @@ function validateAddress(row: Awaited<ReturnType<typeof loadShipment>>): void {
   }
 }
 
+// bkz. mağaza denetimi VB-4: sender* alanları ödeme anında (markOrderPaid)
+// satıcının o anki kargo profilinden BİR KEZ kopyalanıyordu. Profilini
+// sonradan dolduran/düzelten satıcı, o siparişler için PTT barkodunu hiçbir
+// zaman alamıyordu ("eksik alanlar: satıcı gönderici adı..."). Henüz PTT'ye
+// kaydedilmemiş (not_registered/registration_failed) gönderilerde anlık
+// görüntü, satıcının GÜNCEL profilindeki dolu alanlarla tazelenir; boş profil
+// alanı mevcut değerin üzerine yazılmaz.
+async function refreshSenderSnapshot(
+  vendorId: number,
+  row: Awaited<ReturnType<typeof loadShipment>>,
+): Promise<Awaited<ReturnType<typeof loadShipment>>> {
+  if (!["not_registered", "registration_failed"].includes(row.shipment.providerStatus)) return row;
+  const [profile] = await db
+    .select({
+      shippingContactName: vendors.shippingContactName,
+      shippingContactPhone: vendors.shippingContactPhone,
+      shippingCity: vendors.shippingCity,
+      shippingDistrict: vendors.shippingDistrict,
+      shippingAddressLine: vendors.shippingAddressLine,
+    })
+    .from(vendors)
+    .where(eq(vendors.id, vendorId))
+    .limit(1);
+  if (!profile) return row;
+
+  const patch: Partial<Pick<typeof shipments.$inferInsert,
+    "senderName" | "senderPhone" | "senderCity" | "senderDistrict" | "senderAddressLine">> = {};
+  const fields = [
+    ["senderName", profile.shippingContactName],
+    ["senderPhone", profile.shippingContactPhone],
+    ["senderCity", profile.shippingCity],
+    ["senderDistrict", profile.shippingDistrict],
+    ["senderAddressLine", profile.shippingAddressLine],
+  ] as const;
+  for (const [key, value] of fields) {
+    const trimmed = value?.trim();
+    if (trimmed && trimmed !== row.shipment[key]) patch[key] = trimmed;
+  }
+  if (Object.keys(patch).length === 0) return row;
+
+  const [updated] = await db
+    .update(shipments)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(
+      eq(shipments.id, row.shipment.id),
+      eq(shipments.vendorId, vendorId),
+      inArray(shipments.providerStatus, ["not_registered", "registration_failed"]),
+    ))
+    .returning();
+  return updated ? { ...row, shipment: updated } : row;
+}
+
 function isPendingStatus(value: string): boolean {
   return value === "registering" || value === "registration_pending";
 }
@@ -151,14 +203,17 @@ async function saveTracking(shipmentId: number, result: PttTrackingResult) {
 
 export async function registerPttShipment(vendorId: number, shipmentId: number, packageOverride?: PttPackage) {
   const client = configuredClient();
-  const existing = await loadShipment(vendorId, shipmentId);
-  validateAddress(existing);
-  if (existing.shipment.provider === "ptt" && ["registered", "tracking", "delivered"].includes(existing.shipment.providerStatus)) {
-    return publicShipment(existing.shipment);
+  const loaded = await loadShipment(vendorId, shipmentId);
+  if (loaded.shipment.provider === "ptt" && ["registered", "tracking", "delivered"].includes(loaded.shipment.providerStatus)) {
+    return publicShipment(loaded.shipment);
   }
-  if (isPendingStatus(existing.shipment.providerStatus)) {
+  if (isPendingStatus(loaded.shipment.providerStatus)) {
     throw new PttShipmentBusyError("PTT kaydının sonucu uzlaştırılıyor; yeni kayıt gönderilmedi");
   }
+  // bkz. mağaza denetimi VB-4: doğrulamadan ÖNCE gönderici bilgisi satıcının
+  // güncel kargo profiliyle tazelenir, sonrası tazelenmiş satırla devam eder.
+  const existing = await refreshSenderSnapshot(vendorId, loaded);
+  validateAddress(existing);
 
   const packageData = packageOverride ?? await derivePackage(shipmentId);
   if (!packageData?.weightGrams) {
