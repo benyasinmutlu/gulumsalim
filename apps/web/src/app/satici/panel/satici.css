@@ -22,8 +22,9 @@
     .vendor-info{flex:1;overflow:hidden}
     .vendor-info strong{display:block;font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .vendor-info small{font-size:10px;color:var(--tx3)}
-    .sidebar-footer a.logout{color:var(--tx3);font-size:18px;transition:var(--transition)}
-    .sidebar-footer a.logout:hover{color:var(--er)}
+    /* bkz. mağaza UI denetimi VU-26: çıkış artık POST yapan bir <button> (bkz. logout-button.tsx). */
+    .sidebar-footer .logout{color:var(--tx3);font-size:18px;transition:var(--transition);background:none;border:0;padding:0;cursor:pointer;font-family:inherit}
+    .sidebar-footer .logout:hover{color:var(--er)}
     .main{margin-left:240px;flex:1;display:flex;flex-direction:column;min-height:100vh}
     .topbar{background:var(--s1);border-bottom:1px solid var(--br);padding:0 24px;height:60px;display:flex;align-items:center;gap:16px;position:sticky;top:0;z-index:50;backdrop-filter:blur(10px)}
     .topbar-title{font-size:16px;font-weight:700;flex:1}
@@ -162,7 +163,7 @@
     .vmn-sheet-list a,.vmn-sheet-logout{display:flex;align-items:center;gap:12px;padding:14px 12px;border-radius:10px;color:var(--tx);font-size:14.5px}
     .vmn-sheet-list a:hover,.vmn-sheet-logout:hover{background:var(--s2)}
     .vmn-sheet-list a i,.vmn-sheet-logout i{width:20px;text-align:center;color:var(--tx3)}
-    .vmn-sheet-logout{color:var(--er)}
+    .vmn-sheet-logout{color:var(--er);width:100%;background:none;border:0;cursor:pointer;font-family:inherit;text-align:left}
     .vmn-sheet-logout i{color:var(--er)}
 
     /* bkz. kullanıcı isteği: "bireysel satıcılar ürün yüklerken hem
