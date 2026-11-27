@@ -73,18 +73,62 @@ export async function setCustomerConsent(
 // için emailVerifiedAt de bu vesileyle dolduruluyor. avatarUrl de sadece
 // müşterinin hiç fotoğrafı yoksa doldurulur (COALESCE) - kendi yüklediği bir
 // fotoğraf varsa Google'ınkiyle sessizce değiştirilmez.
-export async function linkGoogleId(id: number, googleId: string, avatarUrl: string | null) {
-  const [row] = await db
-    .update(customers)
-    .set({
-      googleId,
-      emailVerifiedAt: sql`COALESCE(${customers.emailVerifiedAt}, now())`,
-      avatarUrl: avatarUrl ? sql`COALESCE(${customers.avatarUrl}, ${avatarUrl})` : customers.avatarUrl,
-    })
-    .where(eq(customers.id, id))
-    .returning();
-  if (!row) throw new Error("Müşteri bulunamadı");
-  return row;
+//
+// bkz. güvenlik denetimi H1 ("pre-account takeover"): e-postası HİÇ
+// doğrulanmamış bir hesapta şifrenin e-posta sahibine ait olduğu asla
+// kanıtlanmadı - saldırgan kurbanın e-postasıyla kayıt olup şifreyi kendisi
+// seçmiş olabilir; Google bağlandığı an hesap doğrulanmış sayılacağı için o
+// şifreyle girip kurbanın verisini görürdü. Bu yüzden bağlanan hesap
+// doğrulanmamışsa şifresi, bekleyen sıfırlama/doğrulama token'ları ve kayıt
+// formundaki onayları (e-posta sahibi vermemiş olabilir; /uyelik-tamamla'da
+// yeniden alınır) temizlenir; bağlı bireysel satıcı hesabına kopyalanmış
+// şifre de (bkz. vendor-auth.service.ts becomeIndividualSeller)
+// kimsenin bilmediği rastgele bir hash'le değiştirilir. Açık oturum
+// kalmaz: doğrulanmamış (misafir olmayan) hesap giriş yapamaz, misafir
+// checkout'u da müşteri oturumu açmaz (oturumlar kullanıcıya göre
+// listelenemiyor - bkz. redis-session-store.ts).
+export function unprovenAccountResetFields(emailVerifiedAt: Date | null) {
+  if (emailVerifiedAt !== null) return {};
+  return {
+    passwordHash: null,
+    passwordResetTokenHash: null,
+    passwordResetExpiresAt: null,
+    emailVerificationTokenHash: null,
+    emailVerificationExpiresAt: null,
+    membershipConsentAt: null,
+    marketingConsentAt: null,
+    analyticsConsentAt: null,
+  };
+}
+
+export async function linkGoogleId(id: number, googleId: string, avatarUrl: string | null, replacementVendorPasswordHash: string) {
+  return db.transaction(async (tx) => {
+    const [current] = await tx
+      .select({ emailVerifiedAt: customers.emailVerifiedAt })
+      .from(customers)
+      .where(eq(customers.id, id))
+      .limit(1)
+      .for("update");
+    if (!current) throw new Error("Müşteri bulunamadı");
+    const [row] = await tx
+      .update(customers)
+      .set({
+        googleId,
+        emailVerifiedAt: sql`COALESCE(${customers.emailVerifiedAt}, now())`,
+        avatarUrl: avatarUrl ? sql`COALESCE(${customers.avatarUrl}, ${avatarUrl})` : customers.avatarUrl,
+        ...unprovenAccountResetFields(current.emailVerifiedAt),
+      })
+      .where(eq(customers.id, id))
+      .returning();
+    if (!row) throw new Error("Müşteri bulunamadı");
+    if (current.emailVerifiedAt === null) {
+      await tx
+        .update(vendors)
+        .set({ passwordHash: replacementVendorPasswordHash, passwordResetTokenHash: null, passwordResetExpiresAt: null })
+        .where(eq(vendors.customerId, id));
+    }
+    return row;
+  });
 }
 
 export async function createCustomer(data: {

@@ -1,7 +1,7 @@
 import { FastifyPluginAsync } from "fastify";
 import { findCustomerById, setCustomerAvatar } from "./auth.repository";
 import { completeConsentSchema, forgotPasswordSchema, googleLoginSchema, loginSchema, registerSchema, resetPasswordSchema, updateProfileSchema } from "./auth.schemas";
-import { GoogleAuthNotConfiguredError, InvalidGoogleTokenError } from "../../lib/google-auth";
+import { GoogleAuthNotConfiguredError, GoogleEmailNotVerifiedError, InvalidGoogleTokenError } from "../../lib/google-auth";
 import { InvalidImageError, saveImage } from "../../lib/image-upload";
 import { deleteObject } from "../../lib/storage";
 import { findVendorByCustomerId } from "../vendors/vendor.repository";
@@ -127,6 +127,9 @@ const authRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof InvalidGoogleTokenError) {
         return reply.status(401).send({ error: { message: "Google doğrulaması başarısız oldu" } });
+      }
+      if (err instanceof GoogleEmailNotVerifiedError) {
+        return reply.status(403).send({ error: { message: "Google hesabınızın e-posta adresi doğrulanmamış", code: "google_email_not_verified" } });
       }
       throw err;
     }
