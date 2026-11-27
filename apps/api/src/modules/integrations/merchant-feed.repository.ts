@@ -16,6 +16,7 @@ import type { FeedFormat, FeedProvider, NormalizedFeedItem } from "./merchant-fe
 import { applyFeedStockDelta } from "./merchant-feed.stock";
 import { addFeedWarning, type FeedWarnings } from "./merchant-feed.parser";
 import { feedPriceChangePercent, isSuspiciousFeedPriceChange } from "./merchant-feed.pricing";
+import { syncProductsToIndexInBackground } from "../catalog/search-index.service";
 
 export type FeedSourceCreate = {
   vendorId: number;
@@ -39,7 +40,10 @@ export async function createFeedSource(input: FeedSourceCreate) {
 }
 
 export async function updateFeedSource(vendorId: number, sourceId: number, input: Omit<FeedSourceCreate, "vendorId">) {
-  return db.transaction(async (tx) => {
+  // bkz. listeleme denetimi PL-7: stoğu sıfırlanan ürünlerin arama dokümanı
+  // commit sonrası tazelenir (aşağıdaki tüm feed yazma yollarında aynı desen).
+  const touchedProductIds = new Set<number>();
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx.update(vendorFeedSources).set({
       ...input,
       status: "paused",
@@ -64,6 +68,7 @@ export async function updateFeedSource(vendorId: number, sourceId: number, input
     for (const item of linkedItems) {
       if (item.variantId) await tx.update(productVariants).set({ stock: 0 }).where(eq(productVariants.id, item.variantId));
       else await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, item.productId));
+      touchedProductIds.add(item.productId);
     }
     if (linkedItems.length > 0) {
       await tx.update(vendorFeedItems).set({ active: false, updatedAt: new Date() })
@@ -71,6 +76,8 @@ export async function updateFeedSource(vendorId: number, sourceId: number, input
     }
     return row;
   });
+  syncProductsToIndexInBackground(touchedProductIds, `feed ${sourceId} yenileme`);
+  return result;
 }
 
 export async function listVendorFeedSources(vendorId: number) {
@@ -125,7 +132,8 @@ export async function getFeedSource(sourceId: number) {
 }
 
 export async function setFeedSourceStatus(vendorId: number, sourceId: number, status: "active" | "paused") {
-  return db.transaction(async (tx) => {
+  const touchedProductIds = new Set<number>();
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx.update(vendorFeedSources).set({
       status,
       lastError: status === "active" ? null : undefined,
@@ -149,6 +157,7 @@ export async function setFeedSourceStatus(vendorId: number, sourceId: number, st
     for (const item of linkedItems) {
       if (item.variantId) await tx.update(productVariants).set({ stock: 0 }).where(eq(productVariants.id, item.variantId));
       else await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, item.productId));
+      touchedProductIds.add(item.productId);
     }
     if (linkedItems.length > 0) {
       await tx.update(vendorFeedItems).set({ active: false, updatedAt: new Date() })
@@ -156,6 +165,8 @@ export async function setFeedSourceStatus(vendorId: number, sourceId: number, st
     }
     return row;
   });
+  syncProductsToIndexInBackground(touchedProductIds, `feed ${sourceId} duraklatma`);
+  return result;
 }
 
 export async function listFeedRuns(vendorId: number, sourceId: number, limit = 20) {
@@ -330,7 +341,12 @@ function exposedStock(item: NormalizedFeedItem, buffer: number): number {
 }
 
 export async function applyFeedItems(source: typeof vendorFeedSources.$inferSelect, items: NormalizedFeedItem[]) {
-  return db.transaction(async (tx) => {
+  // bkz. listeleme denetimi PL-7: feed fiyat/ad/stok güncellemeleri arama
+  // dokümanını tazelemiyordu (sıralı/filtreli listede eski fiyat görünürken
+  // ödeme yeni fiyattan alınıyordu). Değişmeyen satırlar hariç dokunulan
+  // ürünler commit sonrası partiler halinde senkronlanır.
+  const touchedProductIds = new Set<number>();
+  const result = await db.transaction(async (tx) => {
     if (!source.leaseToken) throw new Error("Feed ürünleri geçerli lease olmadan uygulanamaz");
     // Lease yalnız claim anında değil, katalog transaction'ı içinde de doğrulanır.
     // Kaynak satır kilidi transaction bitene kadar başka worker'ın lease almasını,
@@ -446,7 +462,10 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
           updatedAt: new Date(),
         }).where(eq(vendorFeedItems.id, current.id));
         if (current.dataHash === item.dataHash && current.active) unchangedCount++;
-        else updatedCount++;
+        else {
+          updatedCount++;
+          touchedProductIds.add(current.productId);
+        }
         continue;
       }
 
@@ -501,6 +520,9 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
         sourceStock: stock,
       });
       createdCount++;
+      // Yeni ürün taslaktır (görünmez doküman); mevcut gruba eklenen beden ise
+      // canlı ürünün beden/stok filtrelerini değiştirir.
+      touchedProductIds.add(productId);
     }
 
     for (const row of existing) {
@@ -516,15 +538,19 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
         if (row.variantId) await tx.update(productVariants).set({ stock: 0 }).where(eq(productVariants.id, row.variantId));
         else await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, row.productId));
         deactivatedCount++;
+        touchedProductIds.add(row.productId);
       }
     }
 
     return { createdCount, updatedCount, unchangedCount, deactivatedCount, priceHolds, newPriceHolds };
   });
+  syncProductsToIndexInBackground(touchedProductIds, `feed ${source.id} senkron`);
+  return result;
 }
 
 export async function zeroAllSourceStocks(sourceId: number, leaseToken: string): Promise<number> {
-  return db.transaction(async (tx) => {
+  const touchedProductIds = new Set<number>();
+  const zeroed = await db.transaction(async (tx) => {
     const [leasedSource] = await tx.select({ id: vendorFeedSources.id }).from(vendorFeedSources)
       .where(and(eq(vendorFeedSources.id, sourceId), eq(vendorFeedSources.leaseToken, leaseToken)))
       .for("update").limit(1);
@@ -534,6 +560,7 @@ export async function zeroAllSourceStocks(sourceId: number, leaseToken: string):
     for (const row of rows) {
       if (row.variantId) await tx.update(productVariants).set({ stock: 0 }).where(eq(productVariants.id, row.variantId));
       else await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, row.productId));
+      touchedProductIds.add(row.productId);
     }
     if (rows.length > 0) {
       await tx.update(vendorFeedItems).set({ active: false, updatedAt: new Date() })
@@ -541,4 +568,7 @@ export async function zeroAllSourceStocks(sourceId: number, leaseToken: string):
     }
     return rows.length;
   });
+  // bkz. listeleme denetimi PL-7
+  syncProductsToIndexInBackground(touchedProductIds, `feed ${sourceId} stok sıfırlama`);
+  return zeroed;
 }

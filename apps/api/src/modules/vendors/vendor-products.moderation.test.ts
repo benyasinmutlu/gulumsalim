@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("./vendor-products.repository", () => ({
+  DuplicateVariantError: class extends Error {},
   deleteProductImageById: vi.fn(),
   deleteProductVariant: vi.fn(),
   deleteVendorProduct: vi.fn(),
@@ -37,7 +38,11 @@ vi.mock("../catalog/product-readiness.repository", () => ({
   assertProductReadyForPublication: vi.fn(async () => undefined),
   ProductNotReadyError: class extends Error {},
 }));
-vi.mock("../catalog/search-index.service", () => ({ removeProductFromIndex: vi.fn(async () => undefined), syncProductToIndex: vi.fn(async () => undefined) }));
+vi.mock("../catalog/search-index.service", () => ({
+  removeProductFromIndex: vi.fn(async () => undefined),
+  syncProductToIndex: vi.fn(async () => undefined),
+  syncProductToIndexInBackground: vi.fn(),
+}));
 vi.mock("../notifications/product-notification-triggers", () => ({
   notifyFavoritersOfPriceDrop: vi.fn(async () => undefined),
   notifyFollowersOfNewProduct: vi.fn(async () => undefined),

@@ -1,5 +1,5 @@
 import { FastifyPluginAsync } from "fastify";
-import { removeProductFromIndex, syncProductToIndex } from "../catalog/search-index.service";
+import { removeProductFromIndex, syncProductToIndex, syncProductToIndexInBackground } from "../catalog/search-index.service";
 import { InvalidImageError, saveProductImage } from "./image-upload.service";
 import { InvalidVideoError, saveVideo } from "../../lib/video-upload";
 import { deleteObject } from "../../lib/storage";
@@ -520,6 +520,8 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         return reply.status(409).send({ error: { message: "Bir ürüne en fazla 8 görsel eklenebilir" } });
       }
       const image = await insertProductImage(id, url, existingImages.length === 0, existingImages.length, isDefectPhoto ?? false);
+      // bkz. listeleme denetimi PL-7: arama dokümanındaki vitrin görseli tazelensin.
+      syncProductToIndexInBackground(id, "görsel yükleme");
       return reply.status(201).send(image);
     } catch (err) {
       if (storedUrl) await deleteObject(storedUrl);
@@ -550,6 +552,9 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         }
       }
       await deleteProductImageById(image.id);
+      // bkz. listeleme denetimi PL-7: dosya aşağıda silindiği için arama
+      // dokümanı eski URL'yi tutarsa küçük resim kırılıyordu.
+      syncProductToIndexInBackground(id, "görsel silme");
       // S3/local orphan temizliği (best-effort) - bkz. güvenlik denetimi C1:
       // yalnızca bu satıcının yüklediği ve başka satırın kullanmadığı dosya.
       deleteUnreferencedMedia([image.url], productMediaPrefixes(request.session.vendorId!)).catch(() => {});
@@ -566,7 +571,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       if (!image || image.productId !== id) {
         return reply.status(404).send({ error: { message: "Görsel bulunamadı" } });
       }
+      // bkz. listeleme denetimi PL-22: kusur fotoğrafı vitrin (kart) görseli olamaz.
+      if (image.isDefectPhoto) {
+        return reply.status(400).send({ error: { message: "Kusur fotoğrafı vitrin görseli yapılamaz; ürünün genel bir görselini seçin." } });
+      }
       await setPrimaryProductImage(id, imageId);
+      syncProductToIndexInBackground(id, "vitrin görseli");
       return reply.send({ ok: true });
     },
   );

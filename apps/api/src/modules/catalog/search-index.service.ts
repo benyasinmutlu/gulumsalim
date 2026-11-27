@@ -114,6 +114,46 @@ export async function removeProductFromIndex(productId: number) {
   await meiliClient.index(PRODUCTS_INDEX).deleteDocument(productId).catch(() => {});
 }
 
+// bkz. listeleme denetimi PL-7: görsel, feed ve kategori değişiklikleri arama
+// dokümanını hiç tazelemiyordu (satılmış/fiyatı değişmiş ürün aramada eski
+// haliyle kalıyor, silinen görsel kırık küçük resim oluyordu). Bu yardımcılar
+// COMMIT SONRASI çağrılır; istek yanıtını bekletmez, hata sessizce yutulmaz
+// loglanır (dış bir outbox/yeniden deneme yok - gece reindex'i ayrı iş).
+const INDEX_SYNC_BATCH = 20;
+
+function logIndexSyncFailure(context: string, productId: number, err: unknown) {
+  console.warn(`[search-index] ${context}: ürün ${productId} senkronlanamadı`, err instanceof Error ? err.message : err);
+}
+
+export function syncProductToIndexInBackground(productId: number, context: string): void {
+  syncProductToIndex(productId).catch((err) => logIndexSyncFailure(context, productId, err));
+}
+
+export async function syncProductsToIndex(productIds: Iterable<number>, context: string): Promise<void> {
+  const ids = [...new Set(productIds)];
+  // Feed/kategori binlerce ürüne dokunabilir - bağlantı havuzunu boğmamak
+  // için küçük partiler halinde sıralı işlenir (reindexAllProducts'ın aksine).
+  for (let i = 0; i < ids.length; i += INDEX_SYNC_BATCH) {
+    await Promise.all(
+      ids.slice(i, i + INDEX_SYNC_BATCH).map((id) => syncProductToIndex(id).catch((err) => logIndexSyncFailure(context, id, err))),
+    );
+  }
+}
+
+export function syncProductsToIndexInBackground(productIds: Iterable<number>, context: string): void {
+  syncProductsToIndex(productIds, context).catch((err) => console.warn(`[search-index] ${context}: toplu senkron durdu`, err));
+}
+
+// Kategori slug/ad/aktiflik değişince (admin) o kategorinin ürünlerinin
+// dokümanındaki categorySlug/categoryName tazelenir (bkz. PL-4/PL-7).
+export function reindexCategoryProductsInBackground(categoryId: number): void {
+  db.select({ id: products.id })
+    .from(products)
+    .where(eq(products.categoryId, categoryId))
+    .then((rows) => syncProductsToIndex(rows.map((row) => row.id), `kategori ${categoryId}`))
+    .catch((err) => console.warn(`[search-index] kategori ${categoryId} yeniden indekslenemedi`, err));
+}
+
 // Bir satıcının durumu değiştiğinde (onay/askıya alma/yasaklama) tüm
 // ürünlerinin `visible` alanı yeniden hesaplanmalı.
 export async function reindexVendorProducts(vendorId: number) {

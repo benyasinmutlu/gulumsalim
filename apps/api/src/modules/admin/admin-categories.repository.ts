@@ -2,6 +2,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { categories, products } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
+import { reindexCategoryProductsInBackground } from "../catalog/search-index.service";
 import type { createCategorySchema, updateCategorySchema } from "./admin-categories.schemas";
 import type { z } from "zod";
 
@@ -34,6 +35,12 @@ export async function createCategory(input: z.infer<typeof createCategorySchema>
 
 export async function updateCategory(id: number, input: z.infer<typeof updateCategorySchema>) {
   const [row] = await db.update(categories).set(input).where(eq(categories.id, id)).returning();
+  // bkz. listeleme denetimi PL-7: slug/ad/aktiflik değişince o kategorideki
+  // ürünlerin arama dokümanı (categorySlug/categoryName) bayat kalıyor, arama
+  // kartları eski /{kategori}/{ürün} adresine bağlanıyordu. Yanıtı bekletmez.
+  if (row && (input.slug !== undefined || input.name !== undefined || input.isActive !== undefined)) {
+    reindexCategoryProductsInBackground(id);
+  }
   return row ?? null;
 }
 
