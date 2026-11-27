@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   addSectionBanner,
   deleteSection,
+  findSectionById,
   insertSection,
   isSeoSlugTaken,
   listAllSections,
@@ -19,6 +20,11 @@ import {
   sectionIdParamsSchema,
   updateSectionSchema,
 } from "./admin-homepage-sections.schemas";
+import { isRootSlugReserved } from "../../lib/root-slugs";
+
+// bkz. mağaza denetimi VB-2: statik rotalar/eski kategori yönlendirmeleri
+// [slug] yakalayıcısından önce eşleştiği için bu adreslerde bölüm hiç açılmaz.
+const SECTION_SLUG_RESERVED_MESSAGE = "Bu SEO adresi sistem tarafından ayrılmış, başka bir adres seçin";
 
 const previewSchema = z.object({
   algoType: z.string(),
@@ -36,6 +42,9 @@ const adminHomepageSectionsRoutes: FastifyPluginAsync = async (app) => {
     { preHandler: [app.requireAdmin, app.csrfProtection] },
     async (request, reply) => {
       const input = createSectionSchema.parse(request.body);
+      if (input.seoSlug && isRootSlugReserved(input.seoSlug)) {
+        return reply.status(409).send({ error: { message: SECTION_SLUG_RESERVED_MESSAGE } });
+      }
       if (input.seoSlug && (await isSeoSlugTaken(input.seoSlug))) {
         return reply.status(409).send({ error: { message: "Bu SEO adresi zaten kullanılıyor" } });
       }
@@ -50,6 +59,14 @@ const adminHomepageSectionsRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const { id } = sectionIdParamsSchema.parse(request.params);
       const input = updateSectionSchema.parse(request.body);
+      // Ayrılmış kelime kontrolü yalnız adres değiştiğinde (mevcut bir bölüm
+      // aynı adresle yeniden kaydedilebilsin).
+      if (input.seoSlug && isRootSlugReserved(input.seoSlug)) {
+        const current = await findSectionById(id);
+        if (current && current.seoSlug !== input.seoSlug) {
+          return reply.status(409).send({ error: { message: SECTION_SLUG_RESERVED_MESSAGE } });
+        }
+      }
       if (input.seoSlug && (await isSeoSlugTaken(input.seoSlug, id))) {
         return reply.status(409).send({ error: { message: "Bu SEO adresi zaten kullanılıyor" } });
       }

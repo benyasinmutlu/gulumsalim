@@ -59,17 +59,51 @@ export async function findSectionById(id: number) {
 // seviyedeki tüm slug kaynakları (sayfalar/mağazalar/kategoriler/diğer
 // bölümler) AYNI ad alanını paylaşır, çakışma olursa admin'e net bir hata
 // döner (rastgele bir sonek eklemek yerine - admin URL'i bilerek seçiyor).
-export async function isSeoSlugTaken(slug: string, excludeSectionId?: number): Promise<boolean> {
+//
+// bkz. mağaza denetimi VB-2: artık satıcı kaydı, kategori ve CMS sayfası
+// oluşturma/güncelleme de bu kontrolü kullanıyor - kaydın KENDİSİ (aynı
+// bölüm/kategori/sayfa/mağaza) çakışma sayılmasın diye `exclude` ile hariç
+// tutulabilir. Eski çağrılar için ikinci parametre hâlâ düz bir bölüm id'si
+// olabilir.
+export interface SeoSlugExclusion {
+  sectionId?: number;
+  categoryId?: number;
+  pageId?: number;
+  vendorId?: number;
+}
+
+export async function isSeoSlugTaken(slug: string, exclude?: number | SeoSlugExclusion): Promise<boolean> {
+  const exclusion: SeoSlugExclusion = typeof exclude === "number" ? { sectionId: exclude } : (exclude ?? {});
   const [[pageRow], [vendorRow], [catRow], [sectionRow]] = await Promise.all([
-    db.select({ id: pages.id }).from(pages).where(eq(pages.slug, slug)).limit(1),
-    db.select({ id: vendors.id }).from(vendors).where(eq(vendors.storeSlug, slug)).limit(1),
-    db.select({ id: categories.id }).from(categories).where(eq(categories.slug, slug)).limit(1),
+    db
+      .select({ id: pages.id })
+      .from(pages)
+      .where(exclusion.pageId ? and(eq(pages.slug, slug), ne(pages.id, exclusion.pageId)) : eq(pages.slug, slug))
+      .limit(1),
+    db
+      .select({ id: vendors.id })
+      .from(vendors)
+      .where(
+        exclusion.vendorId
+          ? and(eq(vendors.storeSlug, slug), ne(vendors.id, exclusion.vendorId))
+          : eq(vendors.storeSlug, slug),
+      )
+      .limit(1),
+    db
+      .select({ id: categories.id })
+      .from(categories)
+      .where(
+        exclusion.categoryId
+          ? and(eq(categories.slug, slug), ne(categories.id, exclusion.categoryId))
+          : eq(categories.slug, slug),
+      )
+      .limit(1),
     db
       .select({ id: homepageSections.id })
       .from(homepageSections)
       .where(
-        excludeSectionId
-          ? and(eq(homepageSections.seoSlug, slug), ne(homepageSections.id, excludeSectionId))
+        exclusion.sectionId
+          ? and(eq(homepageSections.seoSlug, slug), ne(homepageSections.id, exclusion.sectionId))
           : eq(homepageSections.seoSlug, slug),
       )
       .limit(1),

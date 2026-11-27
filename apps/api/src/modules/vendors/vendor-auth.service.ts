@@ -6,6 +6,8 @@ import { deleteObject } from "../../lib/storage";
 import { slugify } from "../../lib/slugify";
 import { findCustomerById } from "../auth/auth.repository";
 import { deleteVendorIfNoBusinessHistory } from "../admin/admin-vendors.repository";
+import { isSeoSlugTaken } from "../homepage-sections/homepage-sections.repository";
+import { isRootSlugReserved } from "../../lib/root-slugs";
 import { notifyVendorActivated } from "../notifications/vendor-activation-notification.service";
 import { createNotification } from "../notifications/notifications.repository";
 import {
@@ -103,12 +105,18 @@ export async function resetVendorPasswordWithToken(token: string, newPassword: s
 }
 
 export async function registerVendor(input: VendorRegisterInput) {
-  const [existingEmail, existingSlug] = await Promise.all([
+  // bkz. mağaza denetimi VB-2: mağaza adresi kök /{slug} ad alanını CMS
+  // sayfaları, kategoriler ve anasayfa bölümleriyle paylaşır - yalnız diğer
+  // mağazalara bakmak "elbiseler" gibi bir kategori adresinin ele
+  // geçirilmesine ya da "sepet" gibi statik bir rotanın arkasında hiç
+  // açılmayan bir mağazaya izin veriyordu.
+  const [existingEmail, existingSlug, slugTakenElsewhere] = await Promise.all([
     findVendorByEmail(input.email),
     findVendorBySlug(input.storeSlug),
+    isSeoSlugTaken(input.storeSlug),
   ]);
   if (existingEmail) throw new EmailInUseError();
-  if (existingSlug) throw new SlugInUseError();
+  if (existingSlug || slugTakenElsewhere || isRootSlugReserved(input.storeSlug)) throw new SlugInUseError();
 
   const passwordHash = await bcrypt.hash(input.password, SALT_ROUNDS);
   // Yeni satıcılar "pending" durumunda oluşturulur - admin onayı
@@ -150,7 +158,9 @@ export async function becomeIndividualSeller(customerId: number, input: BecomeIn
 
   const baseSlug = slugify(input.storeName) || "satici";
   let storeSlug = `${baseSlug}-${randomBytes(3).toString("hex")}`;
-  while (await findVendorBySlug(storeSlug)) {
+  // bkz. mağaza denetimi VB-2: rastgele sonek de paylaşılan kök ad alanında
+  // (sayfa/kategori/bölüm/mağaza) tekil olmalı.
+  while (await isSeoSlugTaken(storeSlug)) {
     storeSlug = `${baseSlug}-${randomBytes(3).toString("hex")}`;
   }
 
