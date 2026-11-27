@@ -13,6 +13,14 @@ const bannerTitleSchema = z.string().min(1).max(200);
 const bannerSubtitleSchema = z.string().max(500);
 const bannerButtonTextSchema = z.string().max(80);
 
+// bkz. mağaza denetimi VU-12: textColor mağaza/anasayfada style={{ color }}
+// olarak basılıyor; serbest metin "#fff;position:fixed;inset:0;..." gibi CSS
+// bildirimleri enjekte edip sayfayı kaplayan bir oltalama katmanı açmaya izin
+// veriyordu. Yalnız #rgb/#rgba/#rrggbb/#rrggbbaa kabul edilir (panel renk
+// seçicisi zaten bu biçimi gönderir).
+export const CSS_HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const bannerTextColorSchema = z.string().trim().regex(CSS_HEX_COLOR_PATTERN, "Yazı rengi #RRGGBB biçiminde olmalı");
+
 // Oluşturma isteklerinde görsel multipart gövdede, diğer alanlar query
 // string'de taşınır - tek bir multipart isteğinde hem dosya hem metin
 // alanlarını güvenilir şekilde ayrıştırmak yerine bu daha basit yol
@@ -46,7 +54,7 @@ export const createPromoBannerQuerySchema = z.object({
   animStyle: bannerAnimStyleSchema.optional(),
   subtitle: bannerSubtitleSchema.optional(),
   buttonText: bannerButtonTextSchema.optional(),
-  textColor: z.string().optional(),
+  textColor: bannerTextColorSchema.optional(),
   rotateSeconds: rotateSecondsSchema.optional(),
 });
 
@@ -57,7 +65,7 @@ export const updatePromoBannerSchema = z.object({
   animStyle: bannerAnimStyleSchema.optional(),
   subtitle: bannerSubtitleSchema.nullable().optional(),
   buttonText: bannerButtonTextSchema.nullable().optional(),
-  textColor: z.string().nullable().optional(),
+  textColor: bannerTextColorSchema.nullable().optional(),
   rotateSeconds: rotateSecondsSchema.optional(),
   sortOrder: int4Schema.optional(),
   isActive: z.coerce.boolean().optional(),
