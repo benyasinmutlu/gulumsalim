@@ -13,7 +13,7 @@ import {
 } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
 import { deleteProductSafely } from "../catalog/product-deletion.repository";
-import { variantIdentityKey } from "./vendor-products.rules";
+import { pgErrorInfo, variantIdentityKey } from "./vendor-products.rules";
 
 // bkz. kullanıcı isteği: "satıcı panelinde ... ürünlerine kaç kişi baktı
 // ... favorideyse de göster" - viewCount zaten products tablosunda vardı
@@ -361,7 +361,7 @@ export async function insertProductVariant(productId: number, data: VariantWrite
         return row;
       });
     } catch (err) {
-      const isUniqueViolation = (err as { code?: string })?.code === "23505";
+      const isUniqueViolation = pgErrorInfo(err).code === "23505";
       // Satıcının kendi girdiği SKU çakıştıysa tekrar denemek anlamsız -
       // ona anlamlı bir hata dönmesi gerekir, otomatik üretilen SKU
       // çakıştıysa (son derece nadir) sessizce yeni bir tane denenir.
@@ -438,7 +438,7 @@ export async function deleteProductVariant(variantId: number): Promise<DeleteVar
     });
   } catch (err) {
     // Kontrol ile DELETE arasında yeni bir sipariş satırı oluştuysa (yarış).
-    if ((err as { code?: string })?.code === "23503") return { status: "blocked", reason: "orders" };
+    if (pgErrorInfo(err).code === "23503") return { status: "blocked", reason: "orders" };
     throw err;
   }
 }

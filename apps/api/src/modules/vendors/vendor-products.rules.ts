@@ -1,4 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { hasRealDiscount } from "../product-intelligence/normalize/discount";
+import { slugify } from "../../lib/slugify";
 
 function formatTry(value: number): string {
   return value.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -47,4 +49,55 @@ export function variantIdentityKey(size: string | null | undefined, color: strin
 
 export function hasVariantIdentity(size: string | null | undefined, color: string | null | undefined): boolean {
   return normalizeVariantPart(size) !== "" || normalizeVariantPart(color) !== "";
+}
+
+// bkz. listeleme denetimi PL-10: ürün adresleri tüm satıcılar arasında
+// benzersiz ve önceden tarayıcıda üretiliyordu; "zara-siyah-elbise" başka bir
+// satıcıda varsa son adımda 409 "Bu ürün adresi zaten kullanılıyor" dönüyordu
+// (bireysel sihirbaz adres alanını hiç göstermiyor). İstemcinin slug'ı artık
+// yalnız öneridir: sunucu slugify eder, doluysa kısa bir son ek ekler (toplu
+// yükleme ile aynı yaklaşım).
+const PRODUCT_SLUG_MAX_BASE = 120;
+
+export function productSlugBase(requested: string | null | undefined, name: string): string {
+  const base = slugify(requested ?? "") || slugify(name) || "urun";
+  return base.slice(0, PRODUCT_SLUG_MAX_BASE).replace(/-+$/, "") || "urun";
+}
+
+export function withSlugSuffix(base: string): string {
+  return `${base}-${randomBytes(3).toString("hex")}`;
+}
+
+export async function pickAvailableProductSlug(
+  base: string,
+  isTaken: (slug: string) => Promise<boolean>,
+  attempts = 5,
+): Promise<string | null> {
+  if (!(await isTaken(base))) return base;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const candidate = withSlugSuffix(base);
+    if (!(await isTaken(candidate))) return candidate;
+  }
+  return null;
+}
+
+// Drizzle (0.44+) sürücü hatasını DrizzleQueryError.cause içine sarar; PG
+// hata kodu/kısıt adı birkaç katman içeride olabilir (bkz. orders/
+// order-concurrency.ts isRetryableTransactionError aynı desen).
+export function pgErrorInfo(err: unknown): { code?: string; constraint?: string } {
+  let current: unknown = err;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
+    const candidate = current as { code?: unknown; constraint?: unknown; cause?: unknown };
+    if (typeof candidate.code === "string" && /^[0-9A-Z]{5}$/.test(candidate.code)) {
+      return { code: candidate.code, constraint: typeof candidate.constraint === "string" ? candidate.constraint : undefined };
+    }
+    current = candidate.cause;
+  }
+  return {};
+}
+
+// products.slug UNIQUE ihlali (kontrol ile INSERT arasındaki yarış) mı?
+export function isProductSlugUniqueViolation(err: unknown): boolean {
+  const { code, constraint } = pgErrorInfo(err);
+  return code === "23505" && (!constraint || constraint.includes("slug"));
 }

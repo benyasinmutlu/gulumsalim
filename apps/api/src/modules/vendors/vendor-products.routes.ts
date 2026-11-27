@@ -17,7 +17,14 @@ import { isProductUnderAdminTakedown } from "../catalog/product-moderation.repos
 import { assertSelectableCategory, CategoryNotSelectableError } from "../catalog/category-guard";
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
 import { compareAtPriceProblem } from "../product-intelligence/normalize/discount";
-import { hasVariantIdentity, variantPriceProblem } from "./vendor-products.rules";
+import {
+  hasVariantIdentity,
+  isProductSlugUniqueViolation,
+  pickAvailableProductSlug,
+  productSlugBase,
+  variantPriceProblem,
+  withSlugSuffix,
+} from "./vendor-products.rules";
 import {
   DuplicateVariantError,
   deleteProductImageById,
@@ -98,10 +105,6 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/vendor/products", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const input = createProductSchema.parse(request.body);
-    const existingSlug = await findProductBySlugAnyVendor(input.slug);
-    if (existingSlug) {
-      return reply.status(409).send({ error: { message: "Bu ürün adresi zaten kullanılıyor" } });
-    }
 
     const pricingError = validateDiscountPricing(input.basePrice, input.compareAtPrice);
     if (pricingError) {
@@ -140,10 +143,16 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(409).send({ error: { message: "Bu ürünü zaten eklemişsiniz (aynı ad ve kategori). Farklı bir ad deneyin." } });
     }
 
-    const product = await insertVendorProduct(request.session.vendorId!, {
+    // bkz. listeleme denetimi PL-10: adres doluysa 409 yerine kısa son ek.
+    const slugBase = productSlugBase(input.slug, cleanName);
+    const slug = await pickAvailableProductSlug(slugBase, async (candidate) => Boolean(await findProductBySlugAnyVendor(candidate)));
+    if (!slug) {
+      return reply.status(409).send({ error: { message: "Ürün için benzersiz bir adres üretilemedi, lütfen tekrar deneyin." } });
+    }
+
+    const productData = {
       categoryId: input.categoryId,
       name: cleanName,
-      slug: input.slug,
       description: cleanDesc,
       attributes: input.attributes,
       brand: cleanBrand,
@@ -174,7 +183,16 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       widthCm: input.widthCm?.toFixed(1),
       heightCm: input.heightCm?.toFixed(1),
       lengthCm: input.lengthCm?.toFixed(1),
-    });
+    };
+    let product;
+    try {
+      product = await insertVendorProduct(request.session.vendorId!, { ...productData, slug });
+    } catch (err) {
+      // Kontrol ile INSERT arasında aynı adresi başka bir istek aldıysa (yarış)
+      // 500 yerine bir kez yeni son ekle denenir.
+      if (!isProductSlugUniqueViolation(err)) throw err;
+      product = await insertVendorProduct(request.session.vendorId!, { ...productData, slug: withSlugSuffix(slugBase) });
+    }
     syncProductToIndex(product.id).catch(() => {});
     return reply.status(201).send(product);
   });
@@ -258,17 +276,24 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     const { id } = productIdParamsSchema.parse(request.params);
     const input = updateProductSchema.parse(request.body);
 
-    if (input.slug) {
-      const existingSlug = await findProductBySlugAnyVendor(input.slug);
-      if (existingSlug && existingSlug.id !== id) {
-        return reply.status(409).send({ error: { message: "Bu ürün adresi zaten kullanılıyor" } });
-      }
-    }
-
     // bkz. denetim raporu madde 17: fiyat düşüşü/ilk yayın bildirimlerinin
     // "öncesi" durumla kıyaslanması gerekiyor - aşağıdaki kontrol bloklarının
     // tekrar tekrar aynı ürünü çekmesini önlemek için burada bir kez alınır.
     const current = await findVendorProduct(request.session.vendorId!, id);
+
+    // bkz. listeleme denetimi PL-10: istenen adres başka üründeyse 409 yerine
+    // kısa son ek eklenir (yanıttaki slug gerçek adrestir).
+    let slugPatch: string | undefined;
+    if (current && input.slug && input.slug !== current.slug) {
+      const picked = await pickAvailableProductSlug(input.slug, async (candidate) => {
+        const existing = await findProductBySlugAnyVendor(candidate);
+        return Boolean(existing && existing.id !== id);
+      });
+      if (!picked) {
+        return reply.status(409).send({ error: { message: "Ürün için benzersiz bir adres üretilemedi, lütfen tekrar deneyin." } });
+      }
+      slugPatch = picked;
+    }
 
     // bkz. listeleme denetimi PL-8: yalnız kategori DEĞİŞİYORSA kontrol edilir
     // - pasifleşmiş bir kategoride kalmış ürünün diğer alanları yine
@@ -280,10 +305,6 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       }
     }
 
-    // bkz. denetim raporu: "301 yönlendirmeleri" - eski bağlantı kırılmasın.
-    if (current && input.slug && current.slug !== input.slug) {
-      recordProductSlugChange(id, current.slug).catch(() => {});
-    }
 
     // bkz. olay: 2026-08-02 - bireysel satıcı bir ürünü taslak/reddedildi/
     // onay bekliyor durumundan doğrudan "aktif"e çekemez, admin onayından
@@ -388,11 +409,12 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     const cleanDesc = restInput.description !== undefined ? (cleanDescription(restInput.description).value ?? restInput.description) : undefined;
     const cleanBrand = restInput.brand !== undefined ? (normalizeBrand(restInput.brand).value ?? restInput.brand) : undefined;
 
-    const updated = await updateVendorProduct(request.session.vendorId!, id, {
+    const productPatch = {
       ...restInput,
       ...(cleanName !== undefined ? { name: cleanName } : {}),
       ...(cleanDesc !== undefined ? { description: cleanDesc } : {}),
       ...(cleanBrand !== undefined ? { brand: cleanBrand } : {}),
+      slug: slugPatch,
       basePrice: input.basePrice?.toFixed(2),
       compareAtPrice: input.compareAtPrice === null ? null : input.compareAtPrice?.toFixed(2),
       defectDescription: input.hasDefect === false ? undefined : restInput.defectDescription,
@@ -401,9 +423,24 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       widthCm: input.widthCm?.toFixed(1),
       heightCm: input.heightCm?.toFixed(1),
       lengthCm: input.lengthCm?.toFixed(1),
-    });
+    };
+    let updated;
+    try {
+      updated = await updateVendorProduct(request.session.vendorId!, id, productPatch);
+    } catch (err) {
+      // bkz. PL-10: kontrol ile UPDATE arasındaki yarışta bir kez yeni son ek.
+      if (!slugPatch || !isProductSlugUniqueViolation(err)) throw err;
+      slugPatch = withSlugSuffix(input.slug!);
+      updated = await updateVendorProduct(request.session.vendorId!, id, { ...productPatch, slug: slugPatch });
+    }
     if (!updated) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    }
+    // bkz. denetim raporu: "301 yönlendirmeleri" - eski bağlantı kırılmasın.
+    // (Kayıt artık güncelleme BAŞARILI olduktan sonra yazılır; önceden
+    // reddedilen bir PATCH bile slug geçmişine satır ekleyebiliyordu.)
+    if (current && slugPatch && current.slug !== slugPatch) {
+      recordProductSlugChange(id, current.slug).catch(() => {});
     }
     syncProductToIndex(id).catch(() => {});
 

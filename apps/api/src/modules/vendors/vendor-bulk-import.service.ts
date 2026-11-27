@@ -6,6 +6,7 @@ import { normalizeProductInput } from "../product-intelligence/normalize/index";
 import type { RawProductInput } from "../product-intelligence/types";
 import { enrichProduct } from "../product-intelligence/enrichment/pipeline";
 import { bulkProductNameProblem, resolveBulkPricing } from "./vendor-bulk-import.pricing";
+import { productSlugBase, withSlugSuffix } from "./vendor-products.rules";
 
 // Tek seferde işlenecek azami satır (timeout/aşırı yük koruması).
 const MAX_IMPORT_ROWS = 5000;
@@ -500,9 +501,10 @@ async function importNormalizedRows(
     const brand = norm.brand.value ?? undefined;
 
     // Slug çakışmasında (nadir) atlamak yerine birkaç kez yeni son ek dene.
+    // (Tekli girişle aynı son ek üreticisi - bkz. listeleme denetimi PL-10.)
     let created: { id: number } | null = null;
     for (let attempt = 0; attempt < 5 && !created; attempt++) {
-      const slug = slugify(name) + "-" + Math.random().toString(36).slice(2, 7);
+      const slug = withSlugSuffix(productSlugBase(null, name));
       if (await findProductBySlugAnyVendor(slug)) continue;
       created = await insertVendorProductWithVariants(vendorId, {
         categoryId,

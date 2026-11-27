@@ -78,7 +78,10 @@ export const createProductSchema = z
   .object({
     categoryId: z.number().int().positive(),
     name: productNameSchema,
-    slug: z.string().min(2).regex(slugPattern, "Ürün adresi sadece küçük harf, rakam ve tire içerebilir"),
+    // bkz. listeleme denetimi PL-10: istemcinin adresi yalnız ÖNERİ - sunucu
+    // slugify eder, boşsa üründen türetir, doluysa son ek ekler (bkz.
+    // vendor-products.rules.ts productSlugBase/pickAvailableProductSlug).
+    slug: z.string().trim().max(200).optional(),
     description: z.string().optional(),
     attributes: attributesSchema,
     brand: z.string().min(1).optional(),

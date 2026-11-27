@@ -662,13 +662,16 @@ export default function NewProductForm() {
             <label>Ürün Adresi</label>
             <input
               className="fi"
-              required
               value={slug}
               onChange={(e) => {
                 setSlugTouched(true);
                 setSlug(slugify(e.target.value));
               }}
             />
+            {/* bkz. listeleme denetimi PL-10: adres sunucuda kesinleşir. */}
+            <small style={{ color: "var(--tx3)" }}>
+              Boş bırakırsanız ürün adından oluşturulur; başka bir üründe kullanılıyorsa sonuna otomatik kısa bir ek eklenir.
+            </small>
           </div>
           <details className="fg" style={{ border: "1px solid var(--br)", borderRadius: 10, padding: 12 }}>
             <summary style={{ cursor: "pointer", fontWeight: 700 }}>AI katalog brifi (önerilir)</summary>
