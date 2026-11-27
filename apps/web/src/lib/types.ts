@@ -939,6 +939,7 @@ export interface VendorRefund {
   receivedByVendorAt: string | null;
   refundedAt: string | null;
   requestedAt: string;
+  source: RefundSource;
   productNameSnapshot: string;
   orderNumber: string;
   customerEmail: string;
@@ -1272,6 +1273,10 @@ export interface AdminContentAnalyticsData {
   searchQueries: { query: string; count: number }[];
 }
 
+// customer: müşteri iade talebi; vendor_cancel: satıcının ödenmiş kalemi
+// kargolamadan iptal etmesiyle açılan iade yükümlülüğü (iade kargosu yok).
+export type RefundSource = "customer" | "vendor_cancel" | "admin";
+
 export interface AdminRefundRow {
   id: number;
   reason: string;
@@ -1290,6 +1295,35 @@ export interface AdminRefundRow {
   orderNumber: string;
   productNameSnapshot: string;
   total: string;
+  source: RefundSource;
+  // iyzico'nun bu kalem için tahsil ettiği tutar (eski siparişlerde null).
+  paidAmount: string | null;
+  // "refunding" iken istenen, "refunded" iken iyzico'nun onayladığı tutar.
+  refundedAmount: string | null;
+  // Bu iade isteğinin iyzico conversationId'si (panelde arama için).
+  providerRefundRef: string | null;
+  // "Parayı İade Et" ile gönderilecek (ya da gönderilmiş) tutar.
+  refundAmount: string;
+}
+
+export interface AdminOrphanedPayment {
+  id: number;
+  orderId: number | null;
+  status: string;
+  payload: {
+    orderNumber?: string;
+    paymentId?: string | null;
+    paidPrice?: string | null;
+    orderPaymentStatus?: string;
+    detectedAt?: string;
+  };
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  createdAt: string;
+  orderNumber: string | null;
+  orderStatus: string | null;
+  orderPaymentStatus: string | null;
+  orderTotal: string | null;
 }
 
 export interface ContactMessage {
