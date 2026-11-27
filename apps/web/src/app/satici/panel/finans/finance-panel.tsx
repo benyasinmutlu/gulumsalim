@@ -124,7 +124,7 @@ export default function FinancePanel() {
         <div className="stat-card">
           <div className="sc-label"><i className="fas fa-coins" /> Toplam Kazanç</div>
           <div className="sc-val" style={{ color: "var(--pr)" }}>{tl(wallet.totalNet)}</div>
-          <div className="sc-sub">Tüm zamanlar</div>
+          <div className="sc-sub">Tüm zamanlar, iadeler hariç</div>
         </div>
         <div className="stat-card">
           <div className="sc-label"><i className="fas fa-clock" /> Bekleyen Kazanç</div>
@@ -181,11 +181,15 @@ export default function FinancePanel() {
                         )}
                       </td>
                       <td style={{ fontSize: 12, color: "var(--tx2)" }}>{e.productName ?? "—"}</td>
-                      <td style={{ fontWeight: 700, color: "var(--ok)" }}>{tl(e.netAmount)}</td>
+                      <td style={{ fontWeight: 700, color: e.refunded ? "var(--tx3)" : "var(--ok)", textDecoration: e.refunded ? "line-through" : undefined }}>{tl(e.netAmount)}</td>
                       {/* bkz. mağaza UI denetimi VU-23: kazanç teslimatta cüzdana
                           eklenir; banka ödemesi ayrıca "Ödeme Talepleri"nde izlenir. */}
                       <td>
-                        <span className="st st-success">Bakiyeye eklendi</span>
+                        {e.refunded ? (
+                          <span className="st st-danger">İade edildi, bakiyeden düşüldü</span>
+                        ) : (
+                          <span className="st st-success">Bakiyeye eklendi</span>
+                        )}
                       </td>
                     </tr>
                   ))}

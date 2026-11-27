@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isValidTurkishIban, normalizeIban } from "../../lib/iban";
 import { toTitleCaseTr } from "../../lib/name-case";
+import { isValidTckn } from "../../lib/tckn";
 
 const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const fullNameSchema = z.string().trim().min(2).max(120).transform(toTitleCaseTr);
@@ -10,10 +11,18 @@ const passwordSchema = z
   .min(8, "Şifre en az 8 karakter olmalı")
   .max(72, "Şifre en fazla 72 karakter olabilir")
   .refine((value) => Buffer.byteLength(value, "utf8") <= 72, "Şifre en fazla 72 bayt olabilir");
-const corporateTaxIdSchema = z
+// Profil güncellemesi yalnız biçimi doğrular: formlar her kayıtta mevcut
+// değeri yeniden gönderir ve eski (sağlama hanesi tutmayan) bir kayıt her
+// kaydetmeyi 400'e düşürmesin. Değişen değerin TCKN sağlaması
+// vendor-auth.service.ts updateVendorAccount içinde yapılır (bkz. VB-6).
+const taxIdFormatSchema = z
   .string()
   .trim()
   .regex(/^(?:\d{10}|\d{11}|\d{16})$/, "10 haneli VKN, 11 haneli TCKN veya 16 haneli MERSİS No giriniz");
+const TCKN_INVALID_MESSAGE = "Geçerli bir TC Kimlik No giriniz";
+// bkz. mağaza denetimi VB-6: 11 hane TCKN demektir ve resmî sağlama
+// hanelerini tutmalıdır (yeni kayıtta).
+const corporateTaxIdSchema = taxIdFormatSchema.refine((value) => value.length !== 11 || isValidTckn(value), TCKN_INVALID_MESSAGE);
 
 export const vendorRegisterSchema = z.object({
   storeName: z.string().trim().min(2).max(120),
@@ -40,7 +49,7 @@ export const vendorRegisterSchema = z.object({
 // zorunlu.
 export const becomeIndividualSellerSchema = z.object({
   storeName: z.string().trim().min(2).max(120),
-  taxId: z.string().trim().regex(/^\d{11}$/, "11 haneli TCKN giriniz"),
+  taxId: z.string().trim().regex(/^\d{11}$/, "11 haneli TCKN giriniz").refine(isValidTckn, TCKN_INVALID_MESSAGE),
   legalAddress: z.string().trim().min(10, "Açık adres giriniz").max(500),
   consentAccepted: z.literal(true, {
     error: "Satıcı Üyelik ve Hizmet Sözleşmesi'ni kabul etmelisiniz",
@@ -92,7 +101,7 @@ export const updateVendorProfileSchema = z.object({
     .refine((value) => value === "" || isValidTurkishIban(value), "Geçerli bir Türkiye IBAN'ı giriniz")
     .optional(),
   bankAccountHolder: z.string().trim().max(120).optional(),
-  taxId: corporateTaxIdSchema.optional(),
+  taxId: taxIdFormatSchema.optional(),
   legalAddress: z.string().trim().min(10, "Açık adres giriniz").max(500).optional(),
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10): legalAddress'ten
   // AYRI operasyonel kargo çıkış adresi - customerAddresses (customers.ts)

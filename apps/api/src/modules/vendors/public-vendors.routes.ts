@@ -12,6 +12,7 @@ import { getVendorQuestionCount } from "../questions/questions.repository";
 import {
   findReviewableVendor,
   getVendorReviewSummary,
+  hasCustomerReviewedVendor,
   insertVendorReview,
   listApprovedVendorReviews,
 } from "./vendor-reviews.repository";
@@ -159,6 +160,9 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
       }
       const reviewable = await findReviewableVendor(request.session.customerId!, vendor.id);
       if (!reviewable) {
+        if (await hasCustomerReviewedVendor(request.session.customerId!, vendor.id)) {
+          return reply.status(409).send({ error: { message: "Bu mağazayı zaten değerlendirdiniz" } });
+        }
         return reply
           .status(403)
           .send({ error: { message: "Bu mağazayı değerlendirmek için önce bir siparişinizi teslim almış olmalısınız" } });

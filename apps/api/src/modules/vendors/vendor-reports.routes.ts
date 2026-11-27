@@ -2,6 +2,7 @@ import { FastifyPluginAsync } from "fastify";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { orderItems, orders, products, vendorEarnings } from "../../db/schema/index";
+import { earningNotRefunded } from "./vendor-finance.repository";
 
 const vendorReportsRoutes: FastifyPluginAsync = async (app) => {
   // vendor/reports.php'nin karşılığı: genel özet stat kartları + son 6 ay
@@ -24,7 +25,9 @@ const vendorReportsRoutes: FastifyPluginAsync = async (app) => {
     const [netRow] = await db
       .select({ net: sql<string>`COALESCE(SUM(${vendorEarnings.netAmount}), 0)` })
       .from(vendorEarnings)
-      .where(eq(vendorEarnings.vendorId, vendorId));
+      // bkz. mağaza denetimi VU-23: iade edilen kazanç net toplama girmez.
+      .innerJoin(orderItems, eq(vendorEarnings.orderItemId, orderItems.id))
+      .where(and(eq(vendorEarnings.vendorId, vendorId), earningNotRefunded));
 
     const [monthRow] = await db
       .select({ total: sql<string>`COALESCE(SUM(${orderItems.total}), 0)` })

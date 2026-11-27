@@ -2,16 +2,25 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../catalog/search-index.service", () => ({ reindexVendorProducts: vi.fn(() => Promise.resolve()) }));
 vi.mock("../notifications/vendor-activation-notification.service", () => ({ notifyVendorActivated: vi.fn() }));
-vi.mock("../vendors/vendor.repository", () => ({ findVendorById: vi.fn() }));
+vi.mock("../vendors/vendor.repository", () => ({ findVendorById: vi.fn(), updateVendorProfile: vi.fn() }));
+vi.mock("../notifications/notifications.repository", () => ({ createNotification: vi.fn(() => Promise.resolve()) }));
 vi.mock("./admin-vendors.repository", () => ({
   deleteVendorIfNoBusinessHistory: vi.fn(),
   updateVendorStatus: vi.fn(),
 }));
 
 import { notifyVendorActivated } from "../notifications/vendor-activation-notification.service";
-import { findVendorById } from "../vendors/vendor.repository";
+import { reindexVendorProducts } from "../catalog/search-index.service";
+import { createNotification } from "../notifications/notifications.repository";
+import { findVendorById, updateVendorProfile } from "../vendors/vendor.repository";
 import { updateVendorStatus } from "./admin-vendors.repository";
-import { applyVendorAction, VendorActionNotAllowedError, VendorStatusChangedError } from "./admin-vendors.service";
+import {
+  applyVendorAction,
+  InvalidVendorTaxIdError,
+  updateVendorLegalIdentity,
+  VendorActionNotAllowedError,
+  VendorStatusChangedError,
+} from "./admin-vendors.service";
 
 const pendingVendor = {
   id: 7,
@@ -77,5 +86,35 @@ describe("applyVendorAction status guards", () => {
     vi.mocked(findVendorById).mockResolvedValue({ ...pendingVendor, status: "active" } as never);
     vi.mocked(updateVendorStatus).mockResolvedValue(null);
     await expect(applyVendorAction(7, "suspend")).rejects.toBeInstanceOf(VendorStatusChangedError);
+  });
+});
+
+// bkz. mağaza denetimi VB-6.
+describe("updateVendorLegalIdentity", () => {
+  const activeVendor = { ...pendingVendor, status: "active", vendorType: "business" };
+
+  it("writes only the changed fields, notifies the vendor and reindexes on a store name change", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(activeVendor as never);
+    vi.mocked(updateVendorProfile).mockResolvedValue({ ...activeVendor, storeName: "Yeni Unvan" } as never);
+
+    const result = await updateVendorLegalIdentity(7, { storeName: "Yeni Unvan", taxId: "1234567890" });
+
+    expect(updateVendorProfile).toHaveBeenCalledWith(7, { storeName: "Yeni Unvan" });
+    expect(result.changedFields).toEqual(["storeName"]);
+    expect(createNotification).toHaveBeenCalledOnce();
+    expect(reindexVendorProducts).toHaveBeenCalledWith(7);
+  });
+
+  it("does nothing when no field changes", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(activeVendor as never);
+    const result = await updateVendorLegalIdentity(7, { fullName: "Mağaza Yetkilisi" });
+    expect(result.changedFields).toEqual([]);
+    expect(updateVendorProfile).not.toHaveBeenCalled();
+  });
+
+  it("rejects a non-TCKN tax id for an individual seller", async () => {
+    vi.mocked(findVendorById).mockResolvedValue({ ...activeVendor, vendorType: "individual" } as never);
+    await expect(updateVendorLegalIdentity(7, { taxId: "9876543210" })).rejects.toBeInstanceOf(InvalidVendorTaxIdError);
+    expect(updateVendorProfile).not.toHaveBeenCalled();
   });
 });

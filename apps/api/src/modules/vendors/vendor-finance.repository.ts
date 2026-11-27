@@ -1,7 +1,13 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { orderItems, orderRefunds, orders, vendorEarnings, vendorPayouts, vendors } from "../../db/schema/index";
+import { resolveRefundAmount } from "../accounting/accounting-money";
 import { DEFAULT_COMMISSION_RATE } from "./commission";
+
+// bkz. mağaza denetimi VU-23: iade tamamlanınca kazanç kaydı silinmez ama
+// net tutar cüzdandan düşülür ve kalem "refunded" olur
+// (admin-refunds.repository.ts). Toplamlar bu kazançları saymamalı.
+export const earningNotRefunded = ne(orderItems.vendorStatus, "refunded");
 
 export async function getVendorWalletSummary(vendorId: number) {
   const [vendor] = await db
@@ -23,7 +29,8 @@ export async function getVendorWalletSummary(vendorId: number) {
       totalNet: sql<string>`COALESCE(SUM(${vendorEarnings.netAmount}), 0)`,
     })
     .from(vendorEarnings)
-    .where(eq(vendorEarnings.vendorId, vendorId));
+    .innerJoin(orderItems, eq(vendorEarnings.orderItemId, orderItems.id))
+    .where(and(eq(vendorEarnings.vendorId, vendorId), earningNotRefunded));
 
   const [paidOutSum] = await db
     .select({ totalPaid: sql<string>`COALESCE(SUM(${vendorPayouts.amount}), 0)` })
@@ -76,6 +83,8 @@ export async function listVendorEarnings(vendorId: number) {
       productName: orderItems.productNameSnapshot,
       netAmount: vendorEarnings.netAmount,
       createdAt: vendorEarnings.createdAt,
+      // bkz. mağaza denetimi VU-23: iade edilen kazanç listede işaretlenir.
+      refunded: sql<boolean>`${orderItems.vendorStatus} = 'refunded'`,
     })
     .from(vendorEarnings)
     .innerJoin(orderItems, eq(vendorEarnings.orderItemId, orderItems.id))
@@ -88,14 +97,19 @@ export async function listVendorPayouts(vendorId: number) {
   return db.select().from(vendorPayouts).where(eq(vendorPayouts.vendorId, vendorId)).orderBy(desc(vendorPayouts.requestedAt));
 }
 
+// bkz. mağaza denetimi VU-23: tutar kalemin liste fiyatı değil, iade edilen
+// (iyzico'ya istenen/onaylanan) ya da müşterinin fiilen ödediği tutardır -
+// admin iade ekranıyla aynı kural (admin-refunds.repository.ts).
 export async function listVendorRefundsWithOrder(vendorId: number) {
-  return db
+  const rows = await db
     .select({
       id: orderRefunds.id,
       orderNumber: orders.orderNumber,
       reason: orderRefunds.reason,
       status: orderRefunds.status,
-      amount: orderItems.total,
+      total: orderItems.total,
+      paidAmount: orderItems.paidAmount,
+      refundedAmount: orderRefunds.refundedAmount,
       requestedAt: orderRefunds.requestedAt,
     })
     .from(orderRefunds)
@@ -104,4 +118,8 @@ export async function listVendorRefundsWithOrder(vendorId: number) {
     .where(eq(orderRefunds.vendorId, vendorId))
     .orderBy(desc(orderRefunds.requestedAt))
     .limit(10);
+  return rows.map(({ total, paidAmount, refundedAmount, ...row }) => ({
+    ...row,
+    amount: refundedAmount ?? resolveRefundAmount(total, paidAmount).amount,
+  }));
 }

@@ -125,6 +125,10 @@ export function redirectToVendorLogin() {
 
 // Panel içi istek hatalarını kullanıcıya gösterilecek Türkçe mesaja çevirir.
 // 401'de ayrıca /satici/giris'e yönlendirir (bkz. mağaza UI denetimi VU-5).
+// bkz. mağaza denetimi VB-6: kilitli yasal kimlik alanlarının altındaki açıklama.
+export const LEGAL_IDENTITY_LOCKED_NOTE =
+  "Onaylanmış hesaplarda bu bilgi sözleşme ve faturalarda kullanıldığı için panelden değiştirilemez. Değişiklik için destek ekibimizle iletişime geçin.";
+
 export function handleVendorApiError(err: unknown, fallback: string): string {
   if (err instanceof ClientApiError) {
     if (err.status === 401) {

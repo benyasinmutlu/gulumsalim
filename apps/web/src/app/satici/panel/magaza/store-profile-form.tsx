@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { VendorDashboardData, VendorProfile } from "@/lib/types";
-import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
+import { handleVendorApiError, LEGAL_IDENTITY_LOCKED_NOTE } from "@/app/satici/vendor-form-helpers";
 import { platformHref, SOCIAL_HOSTS, type SocialPlatform } from "@/components/vendor-store-links";
 
 interface FormState {
@@ -179,6 +179,8 @@ export default function StoreProfileForm() {
     );
   }
 
+  const lockedLegal = new Set(vendor.lockedLegalFields ?? []);
+
   return (
     <div className="fc" style={{ gap: 20 }}>
       <div className="card" style={{ overflow: "hidden" }}>
@@ -236,14 +238,16 @@ export default function StoreProfileForm() {
             <div className="row2">
               <div className="fg">
                 <label>{vendor.vendorType === "individual" ? "Satışta Görünecek Ad (Kullanıcı Adı)" : "Mağaza Adı"}</label>
-                <input className="fi" value={form.storeName} onChange={(e) => set("storeName", e.target.value)} required />
+                <input className="fi" value={form.storeName} onChange={(e) => set("storeName", e.target.value)} required readOnly={lockedLegal.has("storeName")} aria-readonly={lockedLegal.has("storeName")} />
                 {vendor.vendorType === "individual" && (
                   <small className="form-text">Ürünlerde ve mağaza sayfanda bu ad görünür; gerçek adın ödeme ve yasal belgelerde korunur.</small>
                 )}
+                {lockedLegal.has("storeName") && <small className="form-text">{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
               </div>
               <div className="fg">
                 <label>Yetkili Adı Soyadı</label>
-                <input className="fi" value={form.fullName} onChange={(e) => set("fullName", e.target.value)} required />
+                <input className="fi" value={form.fullName} onChange={(e) => set("fullName", e.target.value)} required readOnly={lockedLegal.has("fullName")} aria-readonly={lockedLegal.has("fullName")} />
+                {lockedLegal.has("fullName") && <small className="form-text">{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
               </div>
             </div>
             <div className="fg">

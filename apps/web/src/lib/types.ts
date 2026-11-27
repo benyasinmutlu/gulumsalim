@@ -382,6 +382,9 @@ export interface VendorProfile {
   shippingCity: string | null;
   shippingDistrict: string | null;
   shippingAddressLine: string | null;
+  // bkz. mağaza denetimi VB-6: onaydan sonra panelden değiştirilemeyen
+  // yasal kimlik alanları (API PATCH'te 409 legal_identity_locked döner).
+  lockedLegalFields?: ("storeName" | "fullName" | "taxId" | "legalAddress")[];
 }
 
 export interface VendorProduct {
@@ -531,6 +534,8 @@ export interface VendorEarning {
   productName: string | null;
   netAmount: string;
   createdAt: string;
+  // bkz. mağaza denetimi VU-23: iade edildi, tutar bakiyeden düşüldü.
+  refunded?: boolean;
 }
 
 export interface VendorFinanceRefund {
@@ -637,6 +642,8 @@ export interface AdminVendorRow {
   email: string;
   fullName: string;
   phone: string | null;
+  taxId: string | null;
+  legalAddress: string | null;
   status: "pending" | "active" | "suspended" | "banned";
   vendorType: "business" | "individual";
   isVerified: boolean;

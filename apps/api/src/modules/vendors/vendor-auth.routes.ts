@@ -35,7 +35,19 @@ import {
   WrongCurrentPasswordError,
   BankAccountOwnerMismatchError,
   BankAccountConfirmationError,
+  InvalidTcknError,
+  lockedLegalIdentityFields,
+  VendorLegalIdentityLockedError,
+  VendorSuspendedError,
+  type LegalIdentityField,
 } from "./vendor-auth.service";
+
+const LEGAL_IDENTITY_LABELS: Record<LegalIdentityField, string> = {
+  storeName: "mağaza (ticari) adı",
+  fullName: "ad soyad",
+  taxId: "vergi / TC kimlik numarası",
+  legalAddress: "yasal adres",
+};
 
 function publicVendor(v: {
   id: number;
@@ -81,6 +93,8 @@ function publicVendor(v: {
     whatsapp, instagram, facebook, twitter, youtube, tiktok, website, seoTitle, seoDescription,
     bankName, bankIban, bankAccountHolder, taxId, legalAddress,
     shippingContactName, shippingContactPhone, shippingCity, shippingDistrict, shippingAddressLine,
+    // bkz. mağaza denetimi VB-6: panel bu alanları salt okunur gösterir.
+    lockedLegalFields: lockedLegalIdentityFields(v),
   };
 }
 
@@ -116,6 +130,15 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof VendorBannedError) {
         return reply.status(403).send({ error: { message: "Bu satıcı hesabı yasaklanmış" } });
+      }
+      // bkz. mağaza denetimi VU-16.
+      if (err instanceof VendorSuspendedError) {
+        return reply.status(403).send({
+          error: {
+            code: "vendor_suspended",
+            message: "Satıcı hesabınız geçici olarak askıya alınmış. Ayrıntılar ve bekleyen siparişleriniz için destek ekibimizle iletişime geçin.",
+          },
+        });
       }
       if (err instanceof VendorClosedError) {
         return reply.status(403).send({ error: { message: "Bu satıcı hesabı kapatılmış" } });
@@ -241,6 +264,20 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof BankAccountConfirmationError) {
         return reply.status(400).send({ error: { code: "bank_ownership_confirmation_required", message: "Banka hesabının size ait olduğunu onaylamalısınız" } });
+      }
+      // bkz. mağaza denetimi VB-6.
+      if (err instanceof VendorLegalIdentityLockedError) {
+        const labels = err.fields.map((field) => LEGAL_IDENTITY_LABELS[field]).join(", ");
+        return reply.status(409).send({
+          error: {
+            code: "legal_identity_locked",
+            message: `Onaylanmış hesaplarda yasal kimlik bilgileri (${labels}) panelden değiştirilemez. Değişiklik için destek ekibimizle iletişime geçin.`,
+            fields: err.fields,
+          },
+        });
+      }
+      if (err instanceof InvalidTcknError) {
+        return reply.status(400).send({ error: { code: "invalid_tckn", message: "Geçerli bir TC Kimlik No giriniz (bireysel satıcılar için 11 hane)" } });
       }
       throw err;
     }
