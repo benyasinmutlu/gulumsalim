@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNotNull, notInArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { db } from "../../db/client";
 import { customers, orderItems, orders, productVariants, products, shipments, vendors } from "../../db/schema/index";
@@ -9,6 +9,10 @@ export class PttNotConfiguredError extends Error {}
 export class PttShipmentNotFoundError extends Error {}
 export class PttShipmentBusyError extends Error {}
 export class PttShipmentValidationError extends Error {}
+
+// bkz. mağaza denetimi VB-5.
+const SHIPMENT_CLOSED_STATUSES: Array<(typeof shipments.$inferSelect)["status"]> = ["cancelled", "delivered"];
+const PTT_REGISTRABLE_ITEM_STATUSES: Array<(typeof orderItems.$inferSelect)["vendorStatus"]> = ["pending", "processing"];
 
 function configuredClient(): PttClient {
   if (!env.PTT_CUSTOMER_ID || !env.PTT_PASSWORD) throw new PttNotConfiguredError("PTT entegrasyonu yapılandırılmamış");
@@ -210,6 +214,22 @@ export async function registerPttShipment(vendorId: number, shipmentId: number, 
   if (isPendingStatus(loaded.shipment.providerStatus)) {
     throw new PttShipmentBusyError("PTT kaydının sonucu uzlaştırılıyor; yeni kayıt gönderilmedi");
   }
+  // bkz. mağaza denetimi VB-5: iptal edilmiş/teslim edilmiş gönderiler veya
+  // hiçbir kalemi hâlâ hazırlanmayı beklemeyen gönderiler için platformun PTT
+  // sözleşmesi üzerinden ön kabul (barkod) açılmaz.
+  if (SHIPMENT_CLOSED_STATUSES.includes(loaded.shipment.status)) {
+    throw new PttShipmentValidationError("İptal edilmiş veya teslim edilmiş bir gönderi PTT'ye kaydedilemez");
+  }
+  const [openItem] = await db
+    .select({ id: orderItems.id })
+    .from(orderItems)
+    .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_REGISTRABLE_ITEM_STATUSES)))
+    .limit(1);
+  if (!openItem) {
+    throw new PttShipmentValidationError(
+      "PTT kaydı yalnız beklemede veya hazırlanıyor durumunda kalemi olan gönderiler için oluşturulabilir",
+    );
+  }
   // bkz. mağaza denetimi VB-4: doğrulamadan ÖNCE gönderici bilgisi satıcının
   // güncel kargo profiliyle tazelenir, sonrası tazelenmiş satırla devam eder.
   const existing = await refreshSenderSnapshot(vendorId, loaded);
@@ -236,6 +256,15 @@ export async function registerPttShipment(vendorId: number, shipmentId: number, 
       eq(shipments.id, shipmentId),
       eq(shipments.vendorId, vendorId),
       inArray(shipments.providerStatus, ["not_registered", "registration_failed"]),
+      // bkz. mağaza denetimi VB-5: yukarıdaki ön kontrol ile bu claim
+      // arasında gönderi kapanmışsa/kalemler iptal edilmişse kayıt açılmaz.
+      notInArray(shipments.status, SHIPMENT_CLOSED_STATUSES),
+      exists(
+        db
+          .select({ id: orderItems.id })
+          .from(orderItems)
+          .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_REGISTRABLE_ITEM_STATUSES))),
+      ),
     ))
     .returning();
   if (!claimed) throw new PttShipmentBusyError("Gönderi başka bir işlem tarafından kaydediliyor");
@@ -337,6 +366,9 @@ export async function pollPttTrackingBatch(limit = 25): Promise<{ checked: numbe
       eq(shipments.provider, "ptt"),
       isNotNull(shipments.providerReference),
       inArray(shipments.providerStatus, ["registration_pending", "registered", "tracking"]),
+      // bkz. mağaza denetimi VB-5: iptal edilmiş/teslim edilmiş gönderiler
+      // sonsuza dek sorgulanıp 25'lik batch bütçesini tüketmesin.
+      notInArray(shipments.status, SHIPMENT_CLOSED_STATUSES),
     ))
     .orderBy(asc(shipments.providerLastCheckedAt), asc(shipments.id))
     .limit(limit);
