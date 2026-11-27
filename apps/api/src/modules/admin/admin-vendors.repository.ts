@@ -26,6 +26,7 @@ import {
   vendors,
 } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
+import { selectDeletableMediaUrls, vendorMediaPrefixes } from "../../lib/media-references";
 
 type VendorStatus = "pending" | "active" | "suspended" | "banned" | "closed";
 type VendorType = "business" | "individual";
@@ -183,16 +184,21 @@ export async function deleteVendorIfNoBusinessHistory(vendorId: number): Promise
     if (campaignIds.length > 0) await tx.delete(campaigns).where(inArray(campaigns.id, campaignIds));
     const result = await tx.delete(vendors).where(eq(vendors.id, vendorId)).returning({ id: vendors.id });
     if (result.length !== 1) throw new Error("Satıcı silinemedi");
-    return {
-      status: "deleted",
-      mediaUrls: [
+    // bkz. güvenlik denetimi C1: yalnızca bu satıcının yükleme önekleri
+    // altındaki ve satıcının satırları silindikten sonra BAŞKA hiçbir
+    // satırın referans vermediği dosyalar silinmek üzere döner.
+    const mediaUrls = await selectDeletableMediaUrls(
+      tx,
+      [
         vendor.logo,
         vendor.coverImage,
         ...slideRows.map((row) => row.image),
         ...socialRows.map((row) => row.image),
         ...bannerRows.map((row) => row.image),
         ...bannerImageRows.map((row) => row.image),
-      ].filter((url): url is string => Boolean(url)),
-    };
+      ],
+      vendorMediaPrefixes(vendorId),
+    );
+    return { status: "deleted", mediaUrls };
   });
 }

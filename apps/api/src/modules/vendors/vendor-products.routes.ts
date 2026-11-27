@@ -3,6 +3,7 @@ import { removeProductFromIndex, syncProductToIndex } from "../catalog/search-in
 import { InvalidImageError, saveProductImage } from "./image-upload.service";
 import { InvalidVideoError, saveVideo } from "../../lib/video-upload";
 import { deleteObject } from "../../lib/storage";
+import { deleteUnreferencedMedia, productMediaPrefixes } from "../../lib/media-references";
 import { getCartCounts } from "../../lib/cart-product-index";
 import { findVendorById } from "./vendor.repository";
 import { notifyFavoritersOfPriceDrop, notifyFollowersOfNewProduct } from "../notifications/product-notification-triggers";
@@ -458,7 +459,9 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         }
       }
       await deleteProductImageById(image.id);
-      deleteObject(image.url).catch(() => {}); // S3/local orphan temizliği (best-effort)
+      // S3/local orphan temizliği (best-effort) - bkz. güvenlik denetimi C1:
+      // yalnızca bu satıcının yüklediği ve başka satırın kullanmadığı dosya.
+      deleteUnreferencedMedia([image.url], productMediaPrefixes(request.session.vendorId!)).catch(() => {});
       return reply.send({ ok: true });
     },
   );

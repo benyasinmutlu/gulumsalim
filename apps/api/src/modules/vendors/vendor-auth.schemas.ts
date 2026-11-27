@@ -69,8 +69,10 @@ export const updateVendorProfileSchema = z.object({
   fullName: z.string().trim().min(2).max(120).transform(toTitleCaseTr).optional(),
   phone: z.string().optional(),
   about: z.string().max(2000).optional(),
-  logo: z.string().optional(),
-  coverImage: z.string().optional(),
+  // logo/coverImage bilerek YOK (bkz. güvenlik denetimi C1): yalnızca
+  // /vendor/profile/logo ve /vendor/profile/cover yükleme uçları yazar.
+  // Serbest metin kabul edilseydi satıcı başka bir ürünün görsel URL'sini
+  // kendi logosu yapıp hesabını silerek o dosyayı depodan sildirebilirdi.
   city: z.string().max(120).optional(),
   whatsapp: z.string().max(30).optional(),
   instagram: z.string().max(255).optional(),

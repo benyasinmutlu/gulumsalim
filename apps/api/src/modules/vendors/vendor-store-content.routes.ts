@@ -10,6 +10,8 @@ import {
   listVendorStoreSlides,
 } from "./vendor-store-content.repository";
 import { externalHttpUrlSchema, publicLinkUrlSchema } from "../../lib/public-url";
+import { isOwnedStoredObject } from "../../lib/storage";
+import { socialPostImagePrefixes } from "../../lib/media-references";
 
 const slideQuerySchema = z.object({
   title: z.string().optional(),
@@ -82,6 +84,13 @@ const vendorStoreContentRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/vendor/social-posts", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const input = socialPostSchema.parse(request.body);
+    // bkz. güvenlik denetimi C1: kapak görseli yalnızca bu satıcının
+    // /vendor/social-posts/upload-image ile yüklediği dosya olabilir - başka
+    // bir ürünün/satıcının görsel URL'si (hesap silinince o dosya da
+    // silinirdi) veya harici bir adres kabul edilmez.
+    if (input.image && !isOwnedStoredObject(input.image, socialPostImagePrefixes(request.session.vendorId!))) {
+      return reply.status(400).send({ error: { message: "Geçersiz görsel; lütfen görseli bu ekrandan yükleyin" } });
+    }
     const post = await insertVendorSocialPost(request.session.vendorId!, input);
     return reply.status(201).send(post);
   });

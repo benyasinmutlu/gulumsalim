@@ -50,3 +50,15 @@ describe("updateVendorProfileSchema - shipping address", () => {
     expect(updateVendorProfileSchema.safeParse({ ...validShipping, shippingContactPhone: "123" }).success).toBe(false);
   });
 });
+
+// bkz. güvenlik denetimi C1: logo/kapak yalnızca yükleme uçlarından yazılır.
+describe("updateVendorProfileSchema - media fields", () => {
+  it("drops client-supplied logo and coverImage URLs", () => {
+    const parsed = updateVendorProfileSchema.parse({
+      storeName: "Test Mağaza",
+      logo: "/uploads/products/12/victim.webp",
+      coverImage: "/uploads/products/12/victim-2.webp",
+    });
+    expect(parsed).toEqual({ storeName: "Test Mağaza" });
+  });
+});

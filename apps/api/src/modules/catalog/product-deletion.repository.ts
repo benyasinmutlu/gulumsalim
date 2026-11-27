@@ -1,5 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../../db/client";
+import { productMediaPrefixes, selectDeletableMediaUrls } from "../../lib/media-references";
 import {
   channelListings,
   collectionProducts,
@@ -67,9 +68,14 @@ export async function deleteProductSafely(productId: number, expectedVendorId?: 
     const deleted = await tx.delete(products).where(where).returning({ id: products.id });
     if (deleted.length !== 1) throw new Error("Ürün silme işlemi yarış nedeniyle tamamlanamadı");
 
-    return {
-      status: "deleted",
-      mediaUrls: [...imageRows.map((row) => row.url), ...(product.videoUrl ? [product.videoUrl] : [])],
-    };
+    // bkz. güvenlik denetimi C1: feed'den gelen görsel URL'si başka bir
+    // satıcının S3 objesini gösterebilir - yalnızca bu ürünün satıcısının
+    // yükleme önekleri altındaki ve başka satırın kullanmadığı dosyalar döner.
+    const mediaUrls = await selectDeletableMediaUrls(
+      tx,
+      [...imageRows.map((row) => row.url), product.videoUrl],
+      productMediaPrefixes(product.vendorId),
+    );
+    return { status: "deleted", mediaUrls };
   });
 }
