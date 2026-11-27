@@ -98,7 +98,9 @@ const adminHomepageSectionsRoutes: FastifyPluginAsync = async (app) => {
     { preHandler: app.requireAdmin },
     async (request, reply) => {
       const { id } = sectionIdParamsSchema.parse(request.params);
-      return reply.send(await listSectionBanners(id));
+      // bkz. mağaza denetimi VB-3: admin, yayında olmayanlar dahil bölüme
+      // bağlı tüm bannerları görür (kaldırabilmek için).
+      return reply.send(await listSectionBanners(id, { includeUnpublished: true }));
     },
   );
 

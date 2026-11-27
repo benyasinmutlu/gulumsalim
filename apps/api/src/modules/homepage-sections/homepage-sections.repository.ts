@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   categories,
@@ -125,7 +125,23 @@ export async function findActiveSectionBySlug(slug: string) {
 // Bölüme özel seçilmiş bannerlar (varsa) - homepage-sections.php'deki
 // "Kampanya Bannerları" bölümüne özel banner seçimi. Boş dönerse çağıran
 // taraf (resolveHomepageSections) tüm onaylı+aktif bannerlara düşer.
-export async function listSectionBanners(sectionId: number) {
+//
+// bkz. mağaza denetimi VB-3: bölüme bağlanmış bir satıcı bannerı sonradan
+// düzenlenince (status='pending'), pasife alınınca, reddedilince ya da
+// satıcısı askıya alınınca/kapanınca da anasayfada onaysız içerikle
+// yayınlanmaya devam ediyordu. Herkese açık liste artık listActivePromoBanners
+// ile AYNI filtreyi (onaylı + aktif + satıcısı yoksa ya da aktifse) uygular;
+// yalnız admin'in bölüm düzenleme ekranı `includeUnpublished` ile bağlı tüm
+// bannerları (kaldırabilmek için) görür.
+export async function listSectionBanners(sectionId: number, options: { includeUnpublished?: boolean } = {}) {
+  const conditions = [eq(homepageSectionBanners.sectionId, sectionId)];
+  if (!options.includeUnpublished) {
+    conditions.push(
+      eq(promoBanners.status, "approved"),
+      eq(promoBanners.isActive, true),
+      or(isNull(promoBanners.vendorId), eq(vendors.status, "active"))!,
+    );
+  }
   const rows = await db
     .select({
       id: promoBanners.id,
@@ -141,7 +157,8 @@ export async function listSectionBanners(sectionId: number) {
     })
     .from(homepageSectionBanners)
     .innerJoin(promoBanners, eq(homepageSectionBanners.bannerId, promoBanners.id))
-    .where(eq(homepageSectionBanners.sectionId, sectionId))
+    .leftJoin(vendors, eq(promoBanners.vendorId, vendors.id))
+    .where(and(...conditions))
     .orderBy(asc(homepageSectionBanners.sortOrder));
   if (rows.length === 0) return [];
 

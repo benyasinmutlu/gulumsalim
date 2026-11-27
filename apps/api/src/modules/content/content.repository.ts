@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   categories,
@@ -58,11 +58,24 @@ export async function listActiveSliders() {
 // admin/promo-banners.php'deki "Ek Görseller (döngü için)" özelliğinin
 // karşılığı - ana görsele ek olarak, varsa döngü görselleri de eklenir
 // (bkz. components/promo-banner-image.tsx, rotateSeconds ile döner).
+//
+// bkz. mağaza denetimi VB-3: askıya alınan/yasaklanan/kapanan bir satıcının
+// onaylı bannerları anasayfada 404 veren mağazaya bağlanmaya devam ediyordu -
+// satıcı bannerları yalnız satıcı "active" iken listelenir.
 export async function listActivePromoBanners() {
   const banners = await db
     .select()
     .from(promoBanners)
-    .where(and(eq(promoBanners.isActive, true), eq(promoBanners.status, "approved")))
+    .where(
+      and(
+        eq(promoBanners.isActive, true),
+        eq(promoBanners.status, "approved"),
+        or(
+          isNull(promoBanners.vendorId),
+          inArray(promoBanners.vendorId, db.select({ id: vendors.id }).from(vendors).where(eq(vendors.status, "active"))),
+        ),
+      ),
+    )
     .orderBy(promoBanners.sortOrder);
   if (banners.length === 0) return [];
 
