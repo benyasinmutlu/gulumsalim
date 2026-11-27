@@ -7,6 +7,7 @@ import { slugify } from "../../lib/slugify";
 import { normalizeProductInput } from "../product-intelligence/normalize/index";
 import type { RawProductInput } from "../product-intelligence/types";
 import { enrichProduct } from "../product-intelligence/enrichment/pipeline";
+import { bulkProductNameProblem, resolveBulkPricing } from "./vendor-bulk-import.pricing";
 
 // Tek seferde işlenecek azami satır (timeout/aşırı yük koruması).
 const MAX_IMPORT_ROWS = 5000;
@@ -70,6 +71,9 @@ export type CanonicalField =
   | "description"
   | "brand"
   | "compareAtPrice"
+  // bkz. listeleme denetimi PL-12: "indirimli fiyat" = kampanyalı SATIŞ
+  // fiyatı (eski/üstü çizili fiyat değil) - bkz. vendor-bulk-import.pricing.ts.
+  | "salePrice"
   | "stock"
   | "sizes";
 // Kullanıcı eşlemesi: kanonik alan -> dosyadaki HAM başlık adı.
@@ -82,6 +86,7 @@ export const CANON_FIELDS: CanonicalField[] = [
   "description",
   "brand",
   "compareAtPrice",
+  "salePrice",
   "stock",
   "sizes",
 ];
@@ -91,6 +96,10 @@ export interface BulkImportRowResult {
   name: string;
   status: "created" | "skipped" | "valid";
   reason?: string;
+  // bkz. listeleme denetimi PL-12: önizlemede de görünen, satırı atlatmayan
+  // düzeltmeler (ör. yok sayılan eski fiyat) - önceden sadece motor içinde
+  // kalıyor, satıcı indiriminin neden düştüğünü göremiyordu.
+  warnings?: string[];
 }
 
 // TR/EN takma-ad listesi - otomatik tahmin için (kullanıcı elle değiştirebilir).
@@ -100,7 +109,30 @@ const COLUMN_ALIASES: Record<CanonicalField, string[]> = {
   categorySlug: ["categoryslug", "category_slug", "category", "kategori", "categoryname", "category name", "kategori adi", "kategori adı"],
   description: ["description", "aciklama", "açıklama", "desc", "detay", "detail"],
   brand: ["brand", "marka", "manufacturer"],
-  compareAtPrice: ["compareatprice", "compare_at_price", "compareprice", "indirimli fiyat", "indirimlifiyat", "eski fiyat", "list price", "oldprice", "old price"],
+  // bkz. listeleme denetimi PL-12: "indirimli fiyat" buradan çıkarıldı (o
+  // satış fiyatıdır, aşağıdaki salePrice'a eşlenir).
+  compareAtPrice: [
+    "compareatprice",
+    "compare_at_price",
+    "compareprice",
+    "eski fiyat",
+    "eskifiyat",
+    "üstü çizili fiyat",
+    "piyasa fiyatı",
+    "list price",
+    "oldprice",
+    "old price",
+  ],
+  salePrice: [
+    "saleprice",
+    "sale_price",
+    "sale price",
+    "indirimli fiyat",
+    "indirimlifiyat",
+    "indirimli satış fiyatı",
+    "kampanyalı fiyat",
+    "kampanya fiyatı",
+  ],
   stock: [
     "stock",
     "stock per size",
@@ -120,8 +152,12 @@ const COLUMN_ALIASES: Record<CanonicalField, string[]> = {
   sizes: ["sizes", "size", "beden", "bedenler", "numara", "varyant", "varyantlar", "beden listesi"],
 };
 
+// Başlık eşleme anahtarı: Türkçe harfler ASCII'ye katlanır, ayraçlar tek
+// boşluğa iner. bkz. listeleme denetimi PL-12: önceki toLowerCase() "İndirimli
+// Fiyat" başlığını "i̇ndirimli" (birleşik noktalı i) yapıyor, "INDIRIMLI" ise
+// hiç eşleşmiyordu - takma ad ve başlık aynı katlamadan geçer.
 function normKey(k: string): string {
-  return k.toLowerCase().trim();
+  return slugify(k.trim()).replace(/-/g, " ");
 }
 
 // Ham ayrıştırma sonucu: dosyadaki başlıklar + başlık->değer satırları (eşleme
@@ -319,7 +355,7 @@ export function autoMapHeaders(headers: string[]): ColumnMapping {
   const m: ColumnMapping = {};
   for (const canon of CANON_FIELDS) {
     for (const alias of COLUMN_ALIASES[canon]) {
-      const orig = lowerToOrig.get(alias);
+      const orig = lowerToOrig.get(normKey(alias));
       if (orig) {
         m[canon] = orig;
         break;
@@ -395,12 +431,16 @@ async function importNormalizedRows(
   for (let i = 0; i < rows.length; i++) {
     const rowNum = i + 2;
     const r = rows[i]!;
+    // bkz. listeleme denetimi PL-12: "indirimli fiyat" sütunu satış fiyatıdır;
+    // Fiyat sütunuyla birlikte yorumlanıp satış/eski fiyata çevrilir. Kuyrukta
+    // bekleyen eski async işlerin satırlarında salePrice alanı olmayabilir.
+    const pricing = resolveBulkPricing({ price: r.basePrice, salePrice: r.salePrice ?? "", compareAtPrice: r.compareAtPrice });
     // Tek doğruluk kaynağı motoruyla normalize + validasyon (tekli girişle
     // AYNI kurallar). Kategori cache'li resolver enjekte edilir -> perf korunur.
     const raw: RawProductInput = {
       name: r.name,
-      basePrice: r.basePrice,
-      compareAtPrice: r.compareAtPrice,
+      basePrice: pricing.basePrice,
+      compareAtPrice: pricing.compareAtPrice,
       category: r.categorySlug,
       description: r.description,
       brand: r.brand,
@@ -426,11 +466,23 @@ async function importNormalizedRows(
     }
 
     const name = norm.name.value!;
+    // bkz. listeleme denetimi PL-15: tekli girişle aynı ad kuralları.
+    const nameProblem = bulkProductNameProblem(name);
+    if (nameProblem) {
+      results.push({ row: rowNum, name, status: "skipped", reason: nameProblem });
+      continue;
+    }
     const categoryId = norm.categoryId.value ?? enrichment?.category?.value;
     if (!categoryId) {
       results.push({ row: rowNum, name, status: "skipped", reason: "kategori önerilemedi" });
       continue;
     }
+    // Satırı atlatmayan düzeltmeler önizlemede de görünsün (PL-12).
+    const warnings = [
+      ...pricing.warnings,
+      ...norm.issues.filter((issue) => issue.level === "warn" && issue.field !== "stock").map((issue) => issue.message),
+    ];
+    const rowWarnings = warnings.length > 0 ? { warnings } : {};
     const basePrice = norm.basePrice.value!;
     const stock = norm.stock.value ?? 0;
     const sizes = norm.sizes;
@@ -445,12 +497,12 @@ async function importNormalizedRows(
     seenFingerprints.add(fingerprint);
 
     if (dryRun) {
-      results.push({ row: rowNum, name, status: "valid" });
+      results.push({ row: rowNum, name, status: "valid", ...rowWarnings });
       continue;
     }
 
-    // Sahte/geçersiz indirim (eski fiyat <= satış ya da >20x) motorca uyarılır;
-    // tekli girişteki reddetme davranışıyla tutarlı olması için burada da düşülür.
+    // Sahte/geçersiz indirim (eski fiyat <= satış ya da 5x tavanın üstü, bkz.
+    // normalize/discount.ts) motorca uyarılır; eski fiyat düşülür, satır kalır.
     const badDiscount = norm.issues.some((x) => x.field === "compareAtPrice" && x.level === "warn");
     const compareAtPrice = badDiscount ? undefined : (norm.compareAtPrice.value ?? undefined);
     const description = norm.description.value ?? enrichment?.description?.value ?? undefined;
@@ -472,6 +524,11 @@ async function importNormalizedRows(
         basePrice,
         compareAtPrice,
         fingerprint,
+        // bkz. listeleme denetimi PL-15: tekli girişte ürün durumu zorunlu;
+        // toplu yükleme yalnız kurumsal satıcılara açık (yeni ürün satışı),
+        // bu yüzden varsayılan "Yeni / Etiketli" - satıcı düzenlemede değiştirebilir.
+        // Önceden null kalıyor ve düzenleme formu durum seçilmeden kaydetmiyordu.
+        condition: "new_with_tags",
         // Beden varyantı varsa ürün stoğu varyant toplamından gelir (0 bırakılır);
         // beden yoksa varyantsız ürün doğrudan products.stock kullanır -> stok>0
         // ise ürün satılabilir olur (önceden hep 0'dı, hiç satılamıyordu).
@@ -483,7 +540,7 @@ async function importNormalizedRows(
       continue;
     }
 
-    results.push({ row: rowNum, name, status: "created" });
+    results.push({ row: rowNum, name, status: "created", ...rowWarnings });
   }
   return results;
 }

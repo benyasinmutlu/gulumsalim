@@ -434,6 +434,10 @@ export async function applyFeedItems(source: typeof vendorFeedSources.$inferSele
           basePrice: item.price,
           compareAtPrice: item.compareAtPrice,
           stock: item.groupKey || item.sku || item.size || item.color ? 0 : stock,
+          // bkz. listeleme denetimi PL-15: feed yalnız kurumsal satıcılara açık
+          // (yeni ürün); düzenleme formu durum seçilmeden kaydetmediği için
+          // toplu yükleme ile aynı varsayılan verilir.
+          condition: "new_with_tags",
           status: "draft",
           fingerprint: createHash("sha256").update(`feed:${source.id}:${item.groupKey ?? item.externalKey}`).digest("hex"),
         }).returning({ id: products.id });

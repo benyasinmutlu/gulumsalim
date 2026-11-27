@@ -1478,4 +1478,7 @@ export interface BulkImportRowResult {
   name: string;
   status: "created" | "skipped" | "valid"; // "valid" = dryRun önizlemede eklenmeye hazır
   reason?: string;
+  // bkz. listeleme denetimi PL-12: satırı atlatmayan düzeltmeler (ör. yok
+  // sayılan eski fiyat).
+  warnings?: string[];
 }

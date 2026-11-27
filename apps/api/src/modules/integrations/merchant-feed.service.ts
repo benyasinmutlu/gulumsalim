@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { decryptSecret } from "../../lib/crypto-secret";
 import { fetchFeed } from "./safe-feed-http";
-import { detectMerchantFeedColumns, parseMerchantFeed } from "./merchant-feed.parser";
+import { detectMerchantFeedColumns, parseMerchantFeed, summarizeFeedWarnings } from "./merchant-feed.parser";
 import type { FeedFieldMapping, FeedFormat } from "./merchant-feed.types";
 import {
   applyFeedItems,
@@ -156,6 +156,9 @@ export async function syncClaimedFeedSource(source: FeedSourceRow) {
       contentHash,
       itemCount: parsed.items.length,
       ...counts,
+      // bkz. listeleme denetimi PL-15: senkronu durdurmayan düzeltmeler (ör.
+      // 5x tavanı aşan eski fiyat) başarılı çalışmanın kaydında görünür.
+      error: summarizeFeedWarnings(parsed.warnings),
     });
     await completeFeedSuccess(source, {
       etag: response.etag,

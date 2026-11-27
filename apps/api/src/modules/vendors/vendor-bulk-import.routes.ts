@@ -21,6 +21,8 @@ const mappingSchema = z
     description: z.string(),
     brand: z.string(),
     compareAtPrice: z.string(),
+    // bkz. listeleme denetimi PL-12: "İndirimli Satış Fiyatı" sütunu.
+    salePrice: z.string(),
     stock: z.string(),
     sizes: z.string(),
   })

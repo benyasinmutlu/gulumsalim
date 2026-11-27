@@ -389,8 +389,13 @@ export default function EditProduct({
               <input className="fi" type="number" min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
             </div>
             <div className="fg">
-              <label>İndirimli Fiyat (₺)</label>
+              {/* bkz. listeleme denetimi PL-12: bu alan indirimli SATIŞ fiyatı
+                  değil, indirimden önceki (üstü çizili) fiyattır. */}
+              <label>Eski Fiyat (üstü çizili) (₺)</label>
               <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+              <small style={{ color: "var(--tx3)" }}>
+                İndirim göstermek için ürünün önceki satış fiyatını yazın (satış fiyatından yüksek, en fazla 5 katı). İndirimi kaldırmak için boş bırakın.
+              </small>
             </div>
           </div>
           {isIndividual ? (

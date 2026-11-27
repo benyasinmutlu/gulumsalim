@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { XMLParser } from "fast-xml-parser";
 import type { FeedFieldMapping, FeedFormat, NormalizedFeedItem } from "./merchant-feed.types";
+// Saf (DB'siz) kurallar - feed ayrıştırıcısı DB/satıcı servisi import etmez.
+import { compareAtPriceProblem, MAX_DISCOUNT_MULTIPLE } from "../product-intelligence/normalize/discount";
 
 const MAX_ITEMS = 5_000;
 
@@ -253,7 +255,32 @@ function safeImageUrl(raw: string): string | undefined {
   }
 }
 
-function normalizeRows(rows: FlatRow[], mapping: FeedFieldMapping): NormalizedFeedItem[] {
+// Senkronu durdurmayan ama satıcının/adminin bilmesi gereken düzeltmeler
+// (bkz. listeleme denetimi PL-15). Çalışma kaydına yazılır; 5.000 satırlık bir
+// feed'de kayıt şişmesin diye ilk birkaç örnek tutulur, gerisi sayılır.
+export const MAX_FEED_WARNING_SAMPLES = 10;
+
+export interface FeedWarnings {
+  messages: string[];
+  total: number;
+}
+
+export function addFeedWarning(warnings: FeedWarnings, message: string) {
+  warnings.total += 1;
+  if (warnings.messages.length < MAX_FEED_WARNING_SAMPLES) warnings.messages.push(message);
+}
+
+// Başarılı bir çalışmanın uyarılarını tek satırlık özet metne çevirir
+// (vendor_feed_sync_runs.error alanına yazılır; migration gerektirmez).
+export function summarizeFeedWarnings(...groups: FeedWarnings[]): string | undefined {
+  const total = groups.reduce((sum, group) => sum + group.total, 0);
+  if (total === 0) return undefined;
+  const messages = groups.flatMap((group) => group.messages).slice(0, MAX_FEED_WARNING_SAMPLES);
+  const rest = total - messages.length;
+  return `Uyarı (${total}): ${messages.join("; ")}${rest > 0 ? `; +${rest} uyarı daha` : ""}`;
+}
+
+function normalizeRows(rows: FlatRow[], mapping: FeedFieldMapping, warnings: FeedWarnings): NormalizedFeedItem[] {
   if (rows.length === 0) throw new Error("Feed boş; mevcut ürünler korunarak senkron durduruldu");
   if (rows.length > MAX_ITEMS) throw new Error(`Feed tek kaynak için ${MAX_ITEMS} ürün sınırını aşıyor`);
   const seen = new Set<string>();
@@ -277,16 +304,28 @@ function normalizeRows(rows: FlatRow[], mapping: FeedFieldMapping): NormalizedFe
     }
     const price = parseMoney(priceRaw, `Satır ${index + 1} fiyatı`);
     const compareAtPrice = compareRaw ? parseMoney(compareRaw, `Satır ${index + 1} eski fiyatı`) : undefined;
+    // bkz. listeleme denetimi PL-15: tekli/toplu girişle aynı indirim kuralı
+    // (eski fiyat > satış fiyatı, en fazla 5 katı). Tavanı aşan eski fiyat
+    // düşülür ve uyarı olarak çalışma kaydına yazılır; satış fiyatı aynen kalır.
+    const comparePrice = compareAtPrice !== undefined ? Number(compareAtPrice) : undefined;
+    const compareProblem = compareAtPriceProblem(Number(price), comparePrice);
+    if (compareProblem === "too_high") {
+      addFeedWarning(
+        warnings,
+        `${externalKey}: eski fiyat (${compareAtPrice}) satış fiyatının ${MAX_DISCOUNT_MULTIPLE} katından fazla; indirim gösterilmedi`,
+      );
+    }
     const base = {
       externalKey,
       groupKey: value(row, mapping.groupId) || undefined,
       sku: value(row, mapping.sku) || undefined,
       barcode: value(row, mapping.barcode) || undefined,
-      name: name.slice(0, 300),
+      // bkz. listeleme denetimi PL-15: tekli giriş sınırı 200 karakter (300 değil).
+      name: name.slice(0, 200),
       description: value(row, mapping.description).slice(0, 20_000) || undefined,
       brand: value(row, mapping.brand).slice(0, 200) || undefined,
       price,
-      compareAtPrice: compareAtPrice && Number(compareAtPrice) > Number(price) ? compareAtPrice : undefined,
+      compareAtPrice: compareAtPrice && compareProblem === null ? compareAtPrice : undefined,
       stock: stock.stock,
       available: stock.available,
       imageUrl: safeImageUrl(value(row, mapping.imageUrl)),
@@ -337,8 +376,16 @@ export async function parseMerchantFeed(
   requestedFormat: FeedFormat,
   mapping?: FeedFieldMapping,
   contentType?: string,
-): Promise<{ format: Exclude<FeedFormat, "auto">; mapping: FeedFieldMapping; items: NormalizedFeedItem[]; sample: FlatRow[] }> {
+): Promise<{
+  format: Exclude<FeedFormat, "auto">;
+  mapping: FeedFieldMapping;
+  items: NormalizedFeedItem[];
+  sample: FlatRow[];
+  warnings: FeedWarnings;
+}> {
   const parsed = await parseFeedRows(body, requestedFormat, contentType, mapping?.itemsPath);
   const resolvedMapping = mapping ?? inferMapping(parsed.rows);
-  return { format: parsed.format, mapping: resolvedMapping, items: normalizeRows(parsed.rows, resolvedMapping), sample: parsed.rows.slice(0, 3) };
+  const warnings: FeedWarnings = { messages: [], total: 0 };
+  const items = normalizeRows(parsed.rows, resolvedMapping, warnings);
+  return { format: parsed.format, mapping: resolvedMapping, items, sample: parsed.rows.slice(0, 3), warnings };
 }

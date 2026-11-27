@@ -4,11 +4,10 @@ import { normalizePrice, normalizeStock } from "./price";
 import { MAX_PRODUCT_SIZES, MAX_SIZE_LABEL_LENGTH, normalizeSizes } from "./size";
 import { cleanDescription, normalizeBrand, normalizeTitle } from "./text";
 import { normalizeCategory } from "./category";
-
-// İndirim (compareAtPrice) satış fiyatının en fazla bu kat üstünde olabilir -
-// "10 TL ürüne 10.000 TL eski fiyat" gibi sahte indirimleri engeller
-// (bkz. vendor-products.routes.ts MAX_DISCOUNT_MULTIPLE ile aynı gerekçe).
-const MAX_DISCOUNT_MULTIPLE = 20;
+// bkz. listeleme denetimi PL-15: toplu girişte tavan 20x idi (tekli 5x) -
+// "10 TL ürüne 199 TL eski fiyat" toplu yolda %95 İNDİRİM gösteriyordu. Artık
+// tek kural: normalize/discount.ts (tekli/toplu/feed ortak).
+import { compareAtPriceProblem, MAX_DISCOUNT_MULTIPLE } from "./discount";
 
 export interface NormalizeOptions {
   resolveCategory: CategoryResolver;
@@ -31,11 +30,15 @@ export async function normalizeProductInput(raw: RawProductInput, opts: Normaliz
 
   const compareAtPrice = normalizePrice(raw.compareAtPrice);
   if (compareAtPrice.value && basePrice.value) {
-    const cmp = Number(compareAtPrice.value);
-    const base = Number(basePrice.value);
-    if (cmp <= base) issues.push({ field: "compareAtPrice", level: "warn", message: "Eski fiyat satış fiyatından büyük olmalı; yok sayıldı" });
-    else if (cmp > base * MAX_DISCOUNT_MULTIPLE)
-      issues.push({ field: "compareAtPrice", level: "warn", message: `Eski fiyat çok yüksek (max ${MAX_DISCOUNT_MULTIPLE}x); yok sayıldı` });
+    const problem = compareAtPriceProblem(Number(basePrice.value), Number(compareAtPrice.value));
+    if (problem === "not_higher")
+      issues.push({ field: "compareAtPrice", level: "warn", message: "Eski (üstü çizili) fiyat satış fiyatından yüksek olmalı; indirim yok sayıldı" });
+    else if (problem === "too_high")
+      issues.push({
+        field: "compareAtPrice",
+        level: "warn",
+        message: `Eski (üstü çizili) fiyat satış fiyatının ${MAX_DISCOUNT_MULTIPLE} katından fazla; indirim yok sayıldı`,
+      });
   }
 
   const categoryId = await normalizeCategory(raw.category, opts.resolveCategory);

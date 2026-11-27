@@ -715,8 +715,13 @@ export default function NewProductForm() {
             </div>
           </div>
           <div className="fg">
-            <label>İndirimli Fiyat (₺)</label>
+            {/* bkz. listeleme denetimi PL-12: indirimden önceki (üstü çizili)
+                fiyat - indirimli satış fiyatı değil. */}
+            <label>Eski Fiyat (üstü çizili) (₺)</label>
             <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+            <small style={{ color: "var(--tx3)" }}>
+              Sadece indirim göstermek istiyorsanız ürünün önceki satış fiyatını yazın (satış fiyatından yüksek, en fazla 5 katı).
+            </small>
           </div>
 
           {shippingBlock}
@@ -910,8 +915,12 @@ export default function NewProductForm() {
                 <input className="fi" type="number" required min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} placeholder="0.00" />
               </div>
               <div className="fg">
-                <label>İndirimli Fiyat (₺)</label>
+                {/* bkz. listeleme denetimi PL-12 */}
+                <label>Eski Fiyat (üstü çizili) (₺)</label>
                 <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+                <small style={{ color: "var(--tx3)" }}>
+                  İndirim göstermek istiyorsanız ürünün önceki fiyatını yazın; satış fiyatından yüksek olmalı.
+                </small>
               </div>
               {shippingBlock}
             </>
