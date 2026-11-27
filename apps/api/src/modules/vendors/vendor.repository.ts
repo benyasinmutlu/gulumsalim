@@ -1,7 +1,8 @@
-import { and, desc, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { orderItems, products, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
+import { orderItems, products, vendorFeedSources, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
+import { reindexVendorProducts } from "../catalog/search-index.service";
 
 // Herkese açık mağaza listesi/profili - sadece güvenli alanlar (passwordHash,
 // cüzdan bakiyesi, banka bilgisi gibi hassas kolonlar hiç seçilmez).
@@ -263,9 +264,22 @@ export async function countOpenOrderItemsForVendor(vendorId: number): Promise<nu
 // KVKK kişisel veri anonimleştirmesi, ticari/muhasebe saklama yükümlülüğünü
 // geçersiz kılmaz. Tüm aktif ürünleri de pasife alınır ki mağaza kapandıktan
 // sonra sitede görünmeye devam etmesin.
+//
+// bkz. mağaza denetimi VB-10 / VB-16: kapanan mağazanın feed kaynakları da
+// aynı transaction'da duraklatılır (kapanmış bir satıcı adına feed
+// çekilip taslak/stok yazılmasın); commit sonrası arama indeksindeki
+// ürünlerin `visible` alanı yeniden hesaplanır (admin-vendors.service.ts
+// applyVendorAction ile aynı reindex).
 export async function closeVendorAccount(vendorId: number): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.update(vendors).set({ status: "closed" }).where(eq(vendors.id, vendorId));
     await tx.update(products).set({ status: "inactive" }).where(and(eq(products.vendorId, vendorId), eq(products.status, "active")));
+    await tx
+      .update(vendorFeedSources)
+      .set({ status: "paused", leaseToken: null, leaseExpiresAt: null, updatedAt: new Date() })
+      .where(and(eq(vendorFeedSources.vendorId, vendorId), ne(vendorFeedSources.status, "paused")));
+  });
+  reindexVendorProducts(vendorId).catch((err) => {
+    console.error("Kapanan satıcının ürünleri yeniden indekslenemedi", { vendorId, err });
   });
 }

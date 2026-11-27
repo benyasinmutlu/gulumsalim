@@ -17,6 +17,7 @@ import {
   vendorChannelCredentials,
   vendorComplaints,
   vendorEarnings,
+  vendorFeedSources,
   vendorFollowers,
   vendorNotifications,
   vendorPayouts,
@@ -181,6 +182,11 @@ export async function deleteVendorIfNoBusinessHistory(vendorId: number): Promise
     await tx.delete(vendorFollowers).where(eq(vendorFollowers.vendorId, vendorId));
     await tx.delete(vendorChannelCredentials).where(eq(vendorChannelCredentials.vendorId, vendorId));
     await tx.delete(discoverEvents).where(eq(discoverEvents.vendorId, vendorId));
+    // bkz. mağaza denetimi VB-10: vendor_feed_sources -> vendors FK'si
+    // ON DELETE davranışı tanımsız; ürünü hiç oluşmamış (ilk senkron boş/
+    // reddedilmiş) bir feed kaynağı satıcı silinmesini 500'e düşürüyordu.
+    // Ürün yoksa feed item'ı da olamaz; item/run satırları cascade silinir.
+    await tx.delete(vendorFeedSources).where(eq(vendorFeedSources.vendorId, vendorId));
     if (campaignIds.length > 0) await tx.delete(campaigns).where(inArray(campaigns.id, campaignIds));
     const result = await tx.delete(vendors).where(eq(vendors.id, vendorId)).returning({ id: vendors.id });
     if (result.length !== 1) throw new Error("Satıcı silinemedi");
