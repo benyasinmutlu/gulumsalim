@@ -1,6 +1,7 @@
 import { and, avg, count, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { outer } from "../../lib/sql-helpers";
+import { maskPersonName } from "../../lib/name-case";
 import { createNotification } from "../notifications/notifications.repository";
 import { customers, orderItems, orders, productImages, productReviews, products, vendors } from "../../db/schema/index";
 
@@ -66,8 +67,10 @@ export async function insertReview(data: {
   return row;
 }
 
+// bkz. mağaza denetimi VB-11: herkese açık listede müşterinin tam adı yerine
+// "Ayşe Y." (mağaza değerlendirmeleriyle aynı maskeleme).
 export async function listApprovedReviews(productId: number) {
-  return db
+  const rows = await db
     .select({
       id: productReviews.id,
       rating: productReviews.rating,
@@ -80,6 +83,7 @@ export async function listApprovedReviews(productId: number) {
     .innerJoin(customers, eq(productReviews.customerId, customers.id))
     .where(and(eq(productReviews.productId, productId), eq(productReviews.status, "approved")))
     .orderBy(desc(productReviews.createdAt));
+  return rows.map((row) => ({ ...row, customerName: maskPersonName(row.customerName) }));
 }
 
 export async function getReviewSummary(productId: number) {

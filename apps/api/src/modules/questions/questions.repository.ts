@@ -2,6 +2,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-o
 import { db } from "../../db/client";
 import { customers, productQuestionVotes, productQuestions, products, vendors } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
+import { maskPersonName } from "../../lib/name-case";
 import { createNotification } from "../notifications/notifications.repository";
 
 const helpfulCountExpr = sql<number>`(SELECT COUNT(*) FROM ${productQuestionVotes} WHERE ${productQuestionVotes.questionId} = ${outer(productQuestions.id)})`.mapWith(
@@ -26,7 +27,7 @@ export async function insertQuestion(productId: number, customerId: number, ques
 // (eşitlikte en yeni önce). `viewerCustomerId` verilirse (giriş yapmış
 // müşteri) her sorunun "ben oy verdim mi" durumu da döner.
 export async function listAnsweredQuestions(productId: number, viewerCustomerId?: number) {
-  const rows = await db
+  const rawRows = await db
     .select({
       id: productQuestions.id,
       question: productQuestions.question,
@@ -39,6 +40,8 @@ export async function listAnsweredQuestions(productId: number, viewerCustomerId?
     .innerJoin(customers, eq(productQuestions.customerId, customers.id))
     .where(and(eq(productQuestions.productId, productId), isNotNull(productQuestions.answer)))
     .orderBy(desc(helpfulCountExpr), desc(productQuestions.createdAt));
+  // bkz. mağaza denetimi VB-11: herkese açık listede tam ad yerine "Ayşe Y.".
+  const rows = rawRows.map((row) => ({ ...row, customerName: maskPersonName(row.customerName) }));
 
   if (!viewerCustomerId || rows.length === 0) return rows.map((r) => ({ ...r, hasVoted: false }));
 
