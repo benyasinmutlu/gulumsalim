@@ -64,7 +64,7 @@ describe("verifyPaymentItemTransactions", () => {
     const mapped = verifyPaymentItemTransactions(
       [
         { itemId: "ref-a", paymentTransactionId: "tx-a", paidPrice: "89.9" },
-        { itemId: "ref-b", paymentTransactionId: "tx-b", paidPrice: "33.333" },
+        { itemId: "ref-b", paymentTransactionId: "tx-b", paidPrice: "33.33999999" },
         { itemId: "ref-c", paymentTransactionId: "tx-c", paidPrice: 59.95 },
       ],
       [
@@ -75,11 +75,12 @@ describe("verifyPaymentItemTransactions", () => {
     );
     expect(mapped).toEqual([
       { orderItemId: 1, paymentTransactionId: "tx-a", paidPrice: "89.90" },
-      { orderItemId: 2, paymentTransactionId: "tx-b" },
+      { orderItemId: 2, paymentTransactionId: "tx-b", paidPrice: "33.33" },
       { orderItemId: 3, paymentTransactionId: "tx-c", paidPrice: "59.95" },
     ]);
-    // Yuvarlama gerektiren değer kaydedilmez (iade eski davranışa düşer).
-    expect(mapped![1]).not.toHaveProperty("paidPrice");
+    // iyzico'nun oransal indirim dağıtımındaki çok haneli tutar kuruşa AŞAĞI
+    // yuvarlanır: iade tavanı tahsil edilen tutarı asla aşmaz.
+    expect(mapped![1]!.paidPrice).toBe("33.33");
   });
 
   it("rejects missing, duplicate or incomplete provider mappings", () => {

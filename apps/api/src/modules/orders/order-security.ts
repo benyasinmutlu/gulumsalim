@@ -7,7 +7,7 @@
 // birebir eşleşmeli. Bu, tamper edilmiş/yanlış-tutarlı bir "success"
 // callback'inin siparişi ödenmiş işaretlemesini engeller (defense-in-depth;
 // mevcut app/ akışı tutar doğrulaması yapmıyordu).
-import { normalizeMoney } from "../accounting/accounting-money";
+import { floorMoneyToKurus } from "../accounting/accounting-money";
 
 interface PaymentOrder {
   orderNumber: string;
@@ -42,8 +42,9 @@ export interface VerifiedPaymentItem {
   orderItemId: number;
   paymentTransactionId: string;
   // bkz. muhasebe denetim raporu B4/H5: iyzico'nun bu kalem için tahsil ettiği
-  // tutar (2 haneli kesin string). Eksik/yuvarlama gerektiren değerde alan hiç
-  // eklenmez; ödeme kabulü bu alana BAĞLI DEĞİLDİR (yalnız kayıt amaçlı).
+  // tutar, kuruşa aşağı yuvarlanmış 2 haneli string (iade tavanı; bkz.
+  // floorMoneyToKurus). Eksik/geçersiz değerde alan hiç eklenmez; ödeme
+  // kabulü bu alana BAĞLI DEĞİLDİR (yalnız kayıt amaçlı).
   paidPrice?: string;
 }
 
@@ -55,7 +56,7 @@ export function verifyPaymentItemTransactions(
   const byProviderId = new Map<string, { paymentTransactionId: string; paidPrice: string | null }>();
   for (const item of providerItems) {
     if (!item.itemId || !item.paymentTransactionId || byProviderId.has(item.itemId)) return null;
-    byProviderId.set(item.itemId, { paymentTransactionId: item.paymentTransactionId, paidPrice: normalizeMoney(item.paidPrice) });
+    byProviderId.set(item.itemId, { paymentTransactionId: item.paymentTransactionId, paidPrice: floorMoneyToKurus(item.paidPrice) });
   }
 
   const modern = orderItems.every((item) => item.paymentItemRef);

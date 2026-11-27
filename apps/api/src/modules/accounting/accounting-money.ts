@@ -33,6 +33,19 @@ export function normalizeMoney(value: string | number | null | undefined): strin
   return kurus === null ? null : formatKurus(kurus);
 }
 
+// iyzico, sipariş geneli kupon/kampanya indirimini kalemlere oransal dağıtır
+// ve kalem paidPrice'ı "89.98648649" gibi çok haneli gelebilir. Kalem bazlı
+// iade TAVANI olarak kullanıldığından kuruşa AŞAĞI yuvarlanır: iade asla
+// iyzico'nun o kalem için tahsil ettiğini aşamaz (aşarsa iyzico reddeder).
+// Biçim geçersizse null.
+export function floorMoneyToKurus(value: string | number | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const match = MONEY_PATTERN.exec(String(value).trim());
+  if (!match?.[1]) return null;
+  const fraction = (match[2] ?? "").slice(0, 2).padEnd(2, "0");
+  return formatKurus(BigInt(match[1]) * 100n + BigInt(fraction));
+}
+
 // DB numeric kolonları zaten kesin değerdir; normalize edilemezse (beklenmez)
 // ham string korunur - finansal olay yazımı bu yüzden asla iş akışını bozmaz.
 export function exactMoney(value: string): string {

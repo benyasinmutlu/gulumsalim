@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { formatKurus, normalizeMoney, resolveRefundAmount, toKurus } from "./accounting-money";
+import { floorMoneyToKurus, formatKurus, normalizeMoney, resolveRefundAmount, toKurus } from "./accounting-money";
+
+describe("floorMoneyToKurus", () => {
+  it("floors provider amounts with sub-kuruş precision so refunds never exceed what was charged", () => {
+    expect(floorMoneyToKurus("89.98648649")).toBe("89.98");
+    expect(floorMoneyToKurus("33.339")).toBe("33.33");
+    expect(floorMoneyToKurus("149.9")).toBe("149.90");
+    expect(floorMoneyToKurus(59.95)).toBe("59.95");
+    expect(floorMoneyToKurus("12")).toBe("12.00");
+  });
+
+  it("rejects invalid formats", () => {
+    expect(floorMoneyToKurus("-1.00")).toBeNull();
+    expect(floorMoneyToKurus("1e3")).toBeNull();
+    expect(floorMoneyToKurus("abc")).toBeNull();
+    expect(floorMoneyToKurus(undefined)).toBeNull();
+  });
+});
 
 describe("toKurus / normalizeMoney", () => {
   it.each([
