@@ -166,9 +166,11 @@ export async function transitionOrderItemStatus(
   return updated;
 }
 
-// Kazanç, teslimat onaylandığı anda cüzdana geçer (iade/anlaşmazlık riskini
-// azaltmak için ödeme anında değil) - kalem durumu, kazanç kaydı, cüzdan
-// bakiyesi güncellemesi ve genel sipariş durumunun yeniden hesaplanması
+// Kazanç kaydı teslimat onaylandığı anda oluşur ama cüzdana HENÜZ geçmez:
+// satıcı ödeme politikası §3 gereği 14 günlük cayma süresi iadesiz/
+// uyuşmazlıksız geçince vendor-escrow.ts releaseEligibleEarnings ödenebilir
+// bakiyeye aktarır (released_at). Kalem durumu, kazanç kaydı ve genel sipariş
+// durumunun yeniden hesaplanması
 // (bkz. order.repository.ts recomputeOrderStatus) tek transaction'da,
 // ya hep ya hiç yazılır. vendor_earnings.order_item_id UNIQUE olduğu için
 // aynı kalem yanlışlıkla iki kez "delivered"a alınsa bile çifte kazanç
@@ -227,11 +229,6 @@ async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: numb
       commissionRatePercent: rate,
       ...earning,
     }));
-
-    await tx
-      .update(vendors)
-      .set({ walletBalance: sql`${vendors.walletBalance} + ${earning.netAmount}` })
-      .where(eq(vendors.id, vendorId));
 
     await recomputeOrderStatus(tx, orderId);
     // bkz. kargo/PTT denetim raporu Faz 2 (2026-09-10) bölüm 11: kalem

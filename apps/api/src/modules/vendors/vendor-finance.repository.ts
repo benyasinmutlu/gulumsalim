@@ -2,7 +2,8 @@ import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { orderItems, orderRefunds, orders, vendorEarnings, vendorPayouts, vendors } from "../../db/schema/index";
 import { resolveRefundAmount } from "../accounting/accounting-money";
-import { DEFAULT_COMMISSION_RATE } from "./commission";
+import { commissionTable, DEFAULT_COMMISSION_RATE } from "./commission";
+import { getVendorBalanceBreakdown, listEarningEscrowStates } from "./vendor-escrow";
 
 // bkz. mağaza denetimi VU-23: iade tamamlanınca kazanç kaydı silinmez ama
 // net tutar cüzdandan düşülür ve kalem "refunded" olur
@@ -37,44 +38,42 @@ export async function getVendorWalletSummary(vendorId: number) {
     .from(vendorPayouts)
     .where(and(eq(vendorPayouts.vendorId, vendorId), eq(vendorPayouts.status, "paid")));
 
-  // vendor_earnings kaydı sadece kalem "delivered" olduğunda oluşur (bkz.
-  // vendor-orders.service.ts) - henüz teslim edilmemiş ödenmiş kalemlerin
-  // net tutarı burada "bekleyen kazanç" olarak projekte edilir.
-  const rate = vendor?.commissionRate !== null && vendor?.commissionRate !== undefined
+  // Escrow kırılımı (bkz. vendor-escrow.ts): ödenebilir / cayma süresinde /
+  // dondurulmuş / kesintiler / yoldaki kalemler.
+  const breakdown = await getVendorBalanceBreakdown(vendorId);
+  const override = vendor?.commissionRate !== null && vendor?.commissionRate !== undefined
     ? Number(vendor.commissionRate)
-    : DEFAULT_COMMISSION_RATE;
-  const [pendingRow] = await db
-    .select({ totalGross: sql<string>`COALESCE(SUM(${orderItems.total}), 0)` })
-    .from(orderItems)
-    .innerJoin(orders, eq(orderItems.orderId, orders.id))
-    .where(
-      and(
-        eq(orderItems.vendorId, vendorId),
-        eq(orders.paymentStatus, "paid"),
-        inArray(orderItems.vendorStatus, ["pending", "processing", "shipped"]),
-      ),
-    );
-  const pendingGross = Number(pendingRow?.totalGross ?? 0);
-  const pendingNet = (pendingGross * (1 - rate / 100)).toFixed(2);
+    : null;
 
   return {
-    walletBalance: vendor?.walletBalance ?? "0.00",
+    // Ödeme talebinde kullanılabilecek tutar: açık kesintiler düşülmüş cüzdan.
+    walletBalance: breakdown.payable,
+    balance: breakdown,
     totalGross: earningsSum?.totalGross ?? "0.00",
     totalNet: earningsSum?.totalNet ?? "0.00",
     totalPaidOut: paidOutSum?.totalPaid ?? "0.00",
-    pendingEarnings: pendingNet,
+    pendingEarnings: breakdown.inTransit,
     bankName: vendor?.bankName ?? null,
     bankIban: vendor?.bankIban ?? null,
     bankAccountHolder: vendor?.bankAccountHolder ?? null,
     bankAccountChangedAt: vendor?.bankAccountChangedAt?.toISOString() ?? null,
     // bkz. kullanıcı isteği: "satıcıda ne kadar komisyon alınacak ... önemli" -
-    // satıcı panelinde kendi oranını görebilmeli. vendor.commissionRate NULL
-    // ise platform varsayılanı (aynı `rate` değişkeni, yukarıda hesaplandı).
-    commissionRate: rate,
+    // satıcıya özel oran varsa o, yoksa kategori tablosu (commissionTable).
+    commissionRate: override ?? DEFAULT_COMMISSION_RATE,
+    commissionOverride: override,
+    commissionTable: commissionTable(),
   };
 }
 
 export async function listVendorEarnings(vendorId: number) {
+  const [rows, states] = await Promise.all([listVendorEarningRows(vendorId), listEarningEscrowStates(vendorId)]);
+  return rows.map((row) => {
+    const state = states.get(row.id);
+    return { ...row, escrowState: state?.state ?? (row.refunded ? "refunded" : "released"), releaseAt: state?.releaseAt ?? null };
+  });
+}
+
+async function listVendorEarningRows(vendorId: number) {
   return db
     .select({
       id: vendorEarnings.id,
@@ -82,6 +81,8 @@ export async function listVendorEarnings(vendorId: number) {
       orderNumber: orders.orderNumber,
       productName: orderItems.productNameSnapshot,
       netAmount: vendorEarnings.netAmount,
+      grossAmount: vendorEarnings.grossAmount,
+      commissionRate: vendorEarnings.commissionRate,
       createdAt: vendorEarnings.createdAt,
       // bkz. mağaza denetimi VU-23: iade edilen kazanç listede işaretlenir.
       refunded: sql<boolean>`${orderItems.vendorStatus} = 'refunded'`,
