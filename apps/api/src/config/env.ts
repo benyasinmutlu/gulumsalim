@@ -97,6 +97,9 @@ const envSchema = z.object({
   ACCOUNTING_DRY_RUN: envFlag(true),
   ACCOUNTING_POLL_INTERVAL_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(15_000),
   ACCOUNTING_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(25),
+  // Geç kargo cezasının yürürlük anı (bu andan önce ödenen siparişlere ceza
+  // yazılmaz). Boşsa vendors/late-shipment-penalty.ts varsayılanı (2026-12-01).
+  LATE_SHIPMENT_PENALTY_EFFECTIVE_FROM: z.preprocess((value) => (value === "" ? undefined : value), z.coerce.date().optional()),
 }).superRefine((value, ctx) => {
   if (value.NODE_ENV === "production" && !value.MFA_ENC_KEY) {
     ctx.addIssue({

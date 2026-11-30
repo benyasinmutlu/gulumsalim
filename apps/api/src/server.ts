@@ -7,6 +7,7 @@ import { startReconcileJob, stopReconcileJob } from "./modules/integrations/reco
 import { startMerchantFeedScheduler, stopMerchantFeedScheduler } from "./modules/integrations/merchant-feed.scheduler";
 import { startOrderReconciliationJob } from "./modules/orders/order-reconciliation.scheduler";
 import { startPaymentPostmortemJob } from "./modules/orders/payment-postmortem.scheduler";
+import { startVendorMoneyJob } from "./modules/vendors/vendor-money.scheduler";
 import { startPttTrackingScheduler, stopPttTrackingScheduler } from "./modules/shipping/ptt-tracking.scheduler";
 import { startAccountingDrainer, stopAccountingDrainer } from "./modules/accounting/accounting-drainer";
 
@@ -38,6 +39,7 @@ const host = process.env.API_HOST ?? "127.0.0.1";
 
 let orderReconcileJob: { stop: () => void } | null = null;
 let paymentPostmortemJob: { stop: () => void } | null = null;
+let vendorMoneyJob: { stop: () => void } | null = null;
 
 app
   .listen({ port: env.PORT, host })
@@ -46,6 +48,9 @@ app
     // bkz. satın alma denetimi PF-1 takibi: "failed" kapanmış ama sonradan
     // tahsil edilmiş ödemeleri bulur (yalnız tespit; sipariş/iade değişmez).
     paymentPostmortemJob = startPaymentPostmortemJob(app);
+    // Hakediş: cayma süresi dolan kazançları serbest bırakır, geç kargo
+    // cezalarını yazar, 15 günlük dönem ödeme taleplerini hazırlar.
+    vendorMoneyJob = startVendorMoneyJob(app);
     startPttTrackingScheduler(app.log);
     // Muhasebe outbox worker'ı: ACCOUNTING_ENABLED=true ve kayıtlı bir
     // sağlayıcı yoksa no-op (olaylar yine de iş transaction'larında yazılır).
@@ -72,6 +77,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
     stopAccountingDrainer();
     orderReconcileJob?.stop();
     paymentPostmortemJob?.stop();
+    vendorMoneyJob?.stop();
     Promise.all([app.close(), stopBulkImportWorker()])
       .then(() => {
         clearTimeout(timer);
