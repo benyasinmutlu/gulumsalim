@@ -9,7 +9,7 @@ import {
 import { adminCancelOrderItemSchema, orderIdParamsSchema, orderListQuerySchema } from "./admin-orders.schemas";
 import { recordAdminAction } from "./admin-audit.repository";
 import { createNotification } from "../notifications/notifications.repository";
-import { createCustomerNotification } from "../notifications/customer-notifications.repository";
+import { notifyCustomerItemCancelled } from "../orders/cancellation-notifications";
 
 export const PTT_MANUAL_CANCEL_WARNING =
   "Bu kalemin gönderisi için PTT ön kabulü oluşturulmuş. Kalem iptal edildi; PTT ön kabulünü PTT tarafında elle iptal etmeyi unutmayın.";
@@ -61,15 +61,16 @@ const adminOrdersRoutes: FastifyPluginAsync = async (app) => {
           `#${orderNumber} siparişindeki "${item.productNameSnapshot}" kalemi yönetici tarafından iptal edildi. Lütfen bu ürünü kargolamayın.`,
           "/satici/panel/siparisler",
         ),
-        customerId
-          ? createCustomerNotification(
-              customerId,
-              "order_item_cancelled",
-              "Sipariş Kaleminiz İptal Edildi",
-              `#${orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" iptal edildi. Ödemenizin iadesi başlatılacaktır.`,
-              `/hesabim/siparisler/${orderNumber}`,
-            )
-          : Promise.resolve(),
+        // Müşteri iade bilgisiyle site içi bildirim + e-posta alır.
+        notifyCustomerItemCancelled({
+          vendorId: item.vendorId,
+          customerId,
+          orderNumber,
+          productNameSnapshot: item.productNameSnapshot,
+          quantity: item.quantity,
+          total: item.total,
+          paidAmount: item.paidAmount,
+        }, "admin"),
       ]).then((results) => {
         for (const failed of results.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {
           request.log.warn({ err: failed.reason, orderItemId: id }, "Admin kalem iptali bildirimi yazılamadı");

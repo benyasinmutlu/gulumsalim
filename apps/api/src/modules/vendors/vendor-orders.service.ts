@@ -8,6 +8,7 @@ import { lockOrderRow, recomputeOrderStatus } from "../orders/order.repository";
 import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
 import { findCustomerById } from "../auth/auth.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
+import { notifyCustomerItemCancelled } from "../orders/cancellation-notifications";
 import { findVendorOrderItem, ShipmentProviderRegisteredError, updateVendorOrderItemStatus } from "./vendor-orders.repository";
 
 // bkz. satıcı denetimi VB-5.
@@ -127,6 +128,21 @@ export async function transitionOrderItemStatus(
     throw err;
   }
   if (!updated) throw new InvalidStatusTransitionError("Sipariş kalemi başka bir işlem tarafından güncellendi");
+  // Satıcı ödenmiş kalemi iptal etti: müşteri iade bilgisiyle haberdar edilir
+  // (site içi bildirim + e-posta). Bildirim hatası iptali geri almaz.
+  if (nextStatus === "cancelled") {
+    await notifyCustomerItemCancelled({
+      vendorId,
+      customerId: item.customerId,
+      orderNumber: item.orderNumber,
+      productNameSnapshot: item.productNameSnapshot,
+      quantity: item.quantity,
+      total: item.total,
+      paidAmount: updated.paidAmount ?? null,
+      productImage: item.productImage,
+      productSlug: item.productSlug,
+    }, "vendor").catch(() => {});
+  }
   if (updated && nextStatus === "shipped") {
     await createCustomerNotification(
       item.customerId,
