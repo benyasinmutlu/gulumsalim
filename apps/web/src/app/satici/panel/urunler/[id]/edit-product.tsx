@@ -5,6 +5,8 @@ import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-
 import type { Category, ProductCondition, VendorProduct, VendorProductImage, VendorProductVariant } from "@/lib/types";
 import { PRODUCT_CONDITIONS } from "@/lib/product-condition";
 import { useIsIndividualVendor } from "../../vendor-type-context";
+import AiVideoPanel from "./ai-video-panel";
+import { AI_GENERATED_LABEL } from "@/lib/ai-types";
 
 const STATUS_LABEL: Record<VendorProduct["status"], string> = {
   draft: "Taslak",
@@ -288,7 +290,7 @@ export default function EditProduct({
     setMediaMessage(null);
     try {
       await mutateJson(`/vendor/products/${productId}/video`, "DELETE");
-      setProduct((p) => (p ? { ...p, videoUrl: null } : p));
+      setProduct((p) => (p ? { ...p, videoUrl: null, videoAiGenerated: false } : p));
     } catch (err) {
       setMediaMessage(err instanceof ClientApiError ? err.message : "Video silinemedi");
     }
@@ -677,6 +679,12 @@ export default function EditProduct({
                 preload="metadata"
                 style={{ width: "100%", maxWidth: 360, borderRadius: 12, background: "#000", display: "block" }}
               />
+              {product.videoAiGenerated && (
+                <span style={{ display: "inline-block", fontSize: "0.75rem", marginTop: "0.35rem", color: "var(--tx3)" }}>
+                  <i className="fas fa-magic" /> {AI_GENERATED_LABEL}
+                </span>
+              )}
+              <br />
               <button className="btn btn-danger btn-sm" style={{ marginTop: "0.5rem" }} onClick={handleDeleteVideo}>
                 <i className="fas fa-trash" /> Videoyu Kaldır
               </button>
@@ -696,6 +704,11 @@ export default function EditProduct({
           {videoUploading && (
             <p style={{ fontSize: "0.85rem", marginTop: "0.4rem" }}>Video yükleniyor... (büyük dosya biraz sürebilir)</p>
           )}
+          <AiVideoPanel
+            productId={productId}
+            images={images}
+            onAttached={(videoUrl) => setProduct((p) => (p ? { ...p, videoUrl, videoAiGenerated: true } : p))}
+          />
           {mediaMessage && <p style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: "0.4rem" }}>{mediaMessage}</p>}
         </div>
       </div>

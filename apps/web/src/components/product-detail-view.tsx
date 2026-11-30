@@ -18,6 +18,7 @@ import FollowButton from "@/components/follow-button";
 import FollowerCountStat from "@/components/follower-count-stat";
 import QuestionHelpfulButton from "@/components/question-helpful-button";
 import { CONDITION_LABELS } from "@/lib/product-condition";
+import { AI_GENERATED_LABEL } from "@/lib/ai-types";
 import { discountBadgeText, formatPriceLabel, formatTry, priceDisplay, variantPriceRange } from "@/lib/price-display";
 
 export async function getProduct(slug: string): Promise<ProductDetail | null> {
@@ -342,6 +343,13 @@ export default async function ProductDetailView({
                   preload="metadata"
                   style={{ width: "100%", borderRadius: 12, background: "#000", marginTop: "0.8rem", display: "block" }}
                 />
+              )}
+              {product.videoUrl && product.videoAiGenerated && (
+                // Yanıltıcı ürün sunumu kuralı: yapay zekâ ile üretilmiş video
+                // müşteriye açıkça belirtilir.
+                <p style={{ fontSize: "0.75rem", color: "var(--tx3)", marginTop: "0.3rem" }}>
+                  <i className="fas fa-magic" aria-hidden="true" /> {AI_GENERATED_LABEL}: video satıcının ürün fotoğrafından yapay zekâ ile oluşturulmuştur.
+                </p>
               )}
 
               <div style={{ marginTop: "0.8rem" }}>

@@ -227,6 +227,8 @@ export interface ProductDetail {
   vendorStoreName: string;
   vendorSlug: string;
   videoUrl?: string | null;
+  // Video platformun yapay zekâ üretimi mi (ürün sayfası etiketi).
+  videoAiGenerated?: boolean;
   images: ProductImage[];
   variants: ProductVariant[];
   // bkz. kullanıcı isteği (2026-08-03): "kurumsal satıcıların stokları
@@ -418,6 +420,7 @@ export interface VendorProduct {
   // altında mı (satıcı doğrudan aktif edemez, "Onaya Gönder" kullanır).
   underAdminTakedown?: boolean;
   videoUrl?: string | null;
+  videoAiGenerated?: boolean;
   weightGrams?: number | null;
   widthCm?: string | null;
   heightCm?: string | null;

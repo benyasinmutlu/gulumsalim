@@ -6,6 +6,7 @@ import {
   orderItemDeliveredEvent,
   orderPaidEvent,
   paymentOrphanedEvent,
+  aiUsageChargedEvent,
   payoutPaidEvent,
   refundCompletedEvent,
 } from "./accounting-events";
@@ -96,6 +97,7 @@ describe("accounting event builders", () => {
       refundCompletedEvent({ refundId: 1, orderItemId: 1, orderId: 1, vendorId: 1, customerId: 1, source: "customer", refundedAmount: "1.00", amountSource: "requested_amount", providerRefundRef: null, providerPaymentId: null, confirmation: "manual_provider_check", refundedAt: paidAt, vendorWalletDebit: "0.90" }).eventType,
       payoutPaidEvent({ payoutId: 1, vendorId: 1, amount: "50.00", transferReference: null, requestedAt: paidAt, paidAt, processedBy: null }).eventType,
       paymentOrphanedEvent({ orderId: 1, orderNumber: "x", paymentId: null, paidPrice: null, price: null, orderPaymentStatus: "failed", detectedAt: paidAt }).eventType,
+      aiUsageChargedEvent({ jobId: 1, vendorId: 1, productId: 1, model: "fal-ai/magi-2/image-to-video", costUsd: "0.500000", fxRate: "40.0000", costTry: "20.00", chargeTry: "30.00", chargedAt: paidAt }).eventType,
     ];
     expect([...builtTypes].sort()).toEqual([...ACCOUNTING_EVENT_TYPES].sort());
   });
