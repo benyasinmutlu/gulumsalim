@@ -473,6 +473,10 @@ export interface VendorOrderItem {
   shipmentProviderLastError: string | null;
   shipmentProviderEvents: Array<{ sequence: number | null; statusId: string | null; description: string; location: string | null; date: string | null }>;
   orderCreatedAt: string;
+  paidAt?: string | null;
+  // 48 iş saatlik son kargolama tarihi (geç kargo cezası) ve yazılmış ceza.
+  shipByDeadline?: string | null;
+  latePenaltyAmount?: string | null;
   // bkz. VB-11: tamamlanan kalemlerde teslimat adresi/telefon/not null gelir,
   // müşteri e-postası satıcıya artık döndürülmeyebilir.
   shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string } | null;
@@ -480,13 +484,27 @@ export interface VendorOrderItem {
   customerEmail?: string | null;
 }
 
-export interface VendorWallet {
+export interface VendorBalanceBreakdown {
+  payable: string;
   walletBalance: string;
+  pendingWithdrawalPeriod: string;
+  frozen: string;
+  openDeductions: string;
+  inTransit: string;
+  nextReleaseAt: string | null;
+}
+
+export interface VendorWallet {
+  // Ödenebilir bakiye (açık kesintiler düşülmüş).
+  walletBalance: string;
+  balance?: VendorBalanceBreakdown;
   totalGross: string;
   totalNet: string;
   totalPaidOut: string;
   pendingEarnings: string;
   commissionRate: number;
+  commissionOverride?: number | null;
+  commissionTable?: CommissionTableRow[];
   bankName: string | null;
   bankIban: string | null;
   bankAccountHolder: string | null;
@@ -540,6 +558,28 @@ export interface VendorEarning {
   createdAt: string;
   // bkz. mağaza denetimi VU-23: iade edildi, tutar bakiyeden düşüldü.
   refunded?: boolean;
+  grossAmount?: string;
+  commissionRate?: string | null;
+  // Escrow: pending = 14 günlük cayma süresinde, frozen = açık iade/şikâyet,
+  // released = ödenebilir bakiyeye geçti.
+  escrowState?: "pending" | "frozen" | "released" | "refunded";
+  releaseAt?: string | null;
+}
+
+export interface VendorAdjustment {
+  id: number;
+  kind: "late_shipment_penalty" | "deception_penalty" | "ai_usage" | "refund_clawback" | "manual";
+  kindLabel: string;
+  amount: string;
+  settledAmount: string;
+  status: "open" | "settled" | "reversed";
+  reason: string;
+  orderItemId: number | null;
+  productName: string | null;
+  createdAt: string;
+  settledAt: string | null;
+  reversedAt: string | null;
+  reversalReason: string | null;
 }
 
 export interface VendorFinanceRefund {
@@ -614,6 +654,10 @@ export interface VendorPayout {
   processedAt: string | null;
   rejectionReason: string | null;
   transferReference: string | null;
+  // Dönemsel otomatik hakedişte "2026-12-A" gibi; satıcının elle talebinde null.
+  periodKey?: string | null;
+  // Talep oluşurken mahsup edilen kesinti toplamı.
+  deductedAmount?: string;
 }
 
 export interface AdminProfile {
@@ -676,6 +720,8 @@ export interface AdminPayoutRow {
   processedAt: string | null;
   rejectionReason: string | null;
   transferReference: string | null;
+  periodKey?: string | null;
+  deductedAmount?: string;
 }
 
 export interface AdminFinanceStats {
@@ -685,6 +731,10 @@ export interface AdminFinanceStats {
   pendingPayoutTotal: string;
   paidPayoutTotal: string;
   vendorBalanceTotal: string;
+  // Havuzda (escrow) tutulan, henüz ödenebilir olmayan net hakediş.
+  escrowHeldTotal?: string;
+  // Henüz mahsup edilmemiş satıcı kesintileri (ceza, AI bedeli...).
+  openAdjustmentsTotal?: string;
 }
 
 export interface AdminVendorFinanceSummary {

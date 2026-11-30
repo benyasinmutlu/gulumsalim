@@ -1,6 +1,6 @@
 import { desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { productReviews, productVariants, products, vendorEarnings, vendorPayouts, vendors } from "../../db/schema/index";
+import { productReviews, productVariants, products, vendorAdjustments, vendorEarnings, vendorPayouts, vendors } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
 
 // bkz. mağaza denetimi VU-23: iade tamamlanınca kazanç kaydı silinmez; kalem
@@ -13,7 +13,7 @@ export const earningNotRefundedSql = sql`NOT EXISTS (SELECT 1 FROM "order_items"
 // TEK satıcı özetinin (bkz. getVendorFinanceSummary) admin için TÜM
 // satıcılar üzerinden toplanmış ve satıcı bazında kırılmış hali.
 export async function getPlatformFinanceStats() {
-  const [[earnings], [pendingPayouts], [paidPayouts], [walletTotal]] = await Promise.all([
+  const [[earnings], [pendingPayouts], [paidPayouts], [walletTotal], [escrowHeld], [openAdjustments]] = await Promise.all([
     db.select({
       totalGross: sql<string>`COALESCE(SUM(${vendorEarnings.grossAmount}), 0)`,
       totalNet: sql<string>`COALESCE(SUM(${vendorEarnings.netAmount}), 0)`,
@@ -22,6 +22,14 @@ export async function getPlatformFinanceStats() {
     db.select({ total: sql<string>`COALESCE(SUM(${vendorPayouts.amount}), 0)` }).from(vendorPayouts).where(eq(vendorPayouts.status, "pending")),
     db.select({ total: sql<string>`COALESCE(SUM(${vendorPayouts.amount}), 0)` }).from(vendorPayouts).where(eq(vendorPayouts.status, "paid")),
     db.select({ total: sql<string>`COALESCE(SUM(${vendors.walletBalance}), 0)` }).from(vendors),
+    // Escrow: teslim edilmiş ama cayma süresi/uyuşmazlık nedeniyle henüz
+    // ödenebilir bakiyeye geçmemiş net hakediş (havuzda tutulan).
+    db.select({ total: sql<string>`COALESCE(SUM(${vendorEarnings.netAmount}), 0)` })
+      .from(vendorEarnings)
+      .where(sql`${vendorEarnings.releasedAt} IS NULL AND ${earningNotRefundedSql}`),
+    db.select({ total: sql<string>`COALESCE(SUM(${vendorAdjustments.amount} - ${vendorAdjustments.settledAmount}), 0)` })
+      .from(vendorAdjustments)
+      .where(eq(vendorAdjustments.status, "open")),
   ]);
 
   return {
@@ -31,6 +39,8 @@ export async function getPlatformFinanceStats() {
     pendingPayoutTotal: pendingPayouts?.total ?? "0",
     paidPayoutTotal: paidPayouts?.total ?? "0",
     vendorBalanceTotal: walletTotal?.total ?? "0",
+    escrowHeldTotal: escrowHeld?.total ?? "0",
+    openAdjustmentsTotal: openAdjustments?.total ?? "0",
   };
 }
 
