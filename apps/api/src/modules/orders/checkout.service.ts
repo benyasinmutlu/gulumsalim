@@ -402,17 +402,19 @@ export async function startCheckout(
   const productRows = await fetchProductsForCheckout(productIds);
   const productMap = new Map(productRows.map((p) => [p.id, p]));
 
-  const { subtotal, shippingFee, discountAmount, total, couponId, couponCode: appliedCouponCode, campaignId } =
+  const { subtotal, shippingFee, discountAmount, total, couponId, couponCode: appliedCouponCode, campaignId, vendorFundedItemDiscounts = [] } =
     await resolveCheckoutTotals(hydrated.items, productMap, couponCode, customerContext.customerIdForTotals, options);
   assertPayableTotal(total);
   const orderNumber = `GS${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
-  const items = hydrated.items.map((item) => {
+  const items = hydrated.items.map((item, index) => {
     const product = productMap.get(item.productId);
     if (!product) throw new UnavailableItemsError();
     return {
       vendorId: product.vendorId,
       productId: item.productId,
+      // Satıcı finansmanlı kampanyanın bu kaleme düşen payı (hakediş brütünden düşülür).
+      campaignDiscount: (vendorFundedItemDiscounts[index] ?? 0).toFixed(2),
       paymentItemRef: randomUUID(),
       variantId: item.variantId,
       productNameSnapshot: item.productName,

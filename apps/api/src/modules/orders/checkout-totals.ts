@@ -28,6 +28,10 @@ export interface ResolvedCheckoutTotals {
   campaignId: number | null;
   // Session kuponu bu küme için geçersiz olduğundan uygulanmadı (PF-18).
   couponIgnored?: boolean;
+  // Satıcı finansmanlı kampanya kazandıysa kalem bazlı indirim payı (girdi
+  // sırasıyla hizalı); kupon ya da platform finansmanlı kampanyada hepsi 0.
+  // order_items.campaign_discount'a yazılır ve hakediş brütünden düşülür.
+  vendorFundedItemDiscounts?: number[];
 }
 
 // Sepet, ödeme özeti, sözleşme ve gerçek sipariş aynı fiyat motorunu kullanır.
@@ -97,6 +101,9 @@ export async function resolveCheckoutTotals(
     { discount: campaigns.discountAmount, id: campaigns.appliedCampaignId },
   );
   const total = Math.round((subtotal - best.discountAmount + shipping.total + Number.EPSILON) * 100) / 100;
+  const vendorFundedItemDiscounts = best.campaignId !== null && campaigns.appliedCampaignFundedBy === "vendor"
+    ? campaigns.itemDiscounts
+    : items.map(() => 0);
 
   return {
     subtotal,
@@ -109,6 +116,7 @@ export async function resolveCheckoutTotals(
     freeShippingThreshold,
     total,
     couponIgnored,
+    vendorFundedItemDiscounts,
     ...best,
   };
 }

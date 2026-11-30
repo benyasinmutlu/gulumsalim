@@ -504,6 +504,8 @@ export interface AdminCampaign {
   startsAt: string | null;
   endsAt: string | null;
   isActive: boolean;
+  // İndirimi kim karşılar (satıcı: hakediş indirimli tutardan hesaplanır).
+  fundedBy?: "vendor" | "platform";
   createdAt: string;
 }
 

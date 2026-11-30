@@ -15,6 +15,7 @@ function toCampaign(row: typeof campaigns.$inferSelect): Campaign {
     startsAt: row.startsAt,
     endsAt: row.endsAt,
     isActive: row.isActive,
+    fundedBy: row.fundedBy === "platform" ? "platform" : "vendor",
   };
 }
 

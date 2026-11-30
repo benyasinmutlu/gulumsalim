@@ -15,6 +15,7 @@ import { findVendorOrderItem, ShipmentProviderRegisteredError, updateVendorOrder
 export const PTT_REGISTERED_CANCEL_MESSAGE = "Bu kalem için PTT kaydı oluşturuldu; iptal için destek ile iletişime geçin";
 import { DEFAULT_COMMISSION_RATE, resolveCommissionRate } from "./commission";
 import { orderItemDeliveredEvent } from "../accounting/accounting-events";
+import { formatKurus, toKurus } from "../accounting/accounting-money";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
 // bkz. kullanıcı isteği: "kargo ... gibi mailler gönderelim" - uygulama içi
@@ -56,6 +57,14 @@ export function calculateEarning(total: string, commissionRatePercent: number | 
     commissionAmount: (commissionCents / 100).toFixed(2),
     netAmount: (netCents / 100).toFixed(2),
   };
+}
+
+// Hakediş brütü = kalem toplamı - satıcı finansmanlı kampanya payı (>= 0).
+export function earningGrossBase(total: string, vendorFundedCampaignDiscount: string | null | undefined): string {
+  const totalKurus = toKurus(total) ?? 0n;
+  const discountKurus = toKurus(vendorFundedCampaignDiscount ?? "0") ?? 0n;
+  const base = totalKurus - discountKurus;
+  return formatKurus(base > 0n ? base : 0n);
 }
 
 export class OrderItemNotFoundError extends Error {}
@@ -199,7 +208,9 @@ async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: numb
       categorySlug: rateRow?.categorySlug,
       parentCategorySlug: rateRow?.parentCategorySlug,
     });
-    const earning = calculateEarning(total, rate);
+    // Satıcı finansmanlı kampanya payı hakediş brütünden düşülür; kupon
+    // indirimi platformundur ve burada yoktur (bkz. order_items.campaign_discount).
+    const earning = calculateEarning(earningGrossBase(total, updatedItem.campaignDiscount), rate);
 
     await tx.insert(vendorEarnings).values({ orderItemId, vendorId, ...earning, commissionRate: rate.toFixed(2) });
 
