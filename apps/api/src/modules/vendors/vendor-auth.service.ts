@@ -59,10 +59,6 @@ export class VendorNotFoundError extends Error {}
 export class VendorHasOpenOrdersError extends Error {}
 export class VendorHasOpenRefundsError extends Error {}
 export class VendorHasWithdrawableBalanceError extends Error {}
-// bkz. mağaza denetimi VU-16: askıya alma geçicidir; askıdaki satıcıya
-// "yasaklandı" demek yanıltıcıydı. Erişim politikası değişmedi
-// (requireVendor askıdaki satıcıyı yine engeller).
-export class VendorSuspendedError extends Error {}
 export class InvalidTcknError extends Error {}
 export class VendorLegalIdentityLockedError extends Error {
   constructor(readonly fields: LegalIdentityField[]) {
@@ -313,9 +309,8 @@ export async function verifyVendorCredentials(input: VendorLoginInput) {
   if (vendor.status === "closed") {
     throw new VendorClosedError();
   }
-  if (vendor.status === "suspended") {
-    throw new VendorSuspendedError();
-  }
+  // bkz. mağaza denetimi VU-16 (politika varsayılanı): askıdaki satıcı panele
+  // kısıtlı modda girer (bkz. plugins/vendor-access.ts); yasaklı/kapalı giremez.
   if (vendor.status === "banned") {
     throw new VendorBannedError();
   }

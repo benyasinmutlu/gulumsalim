@@ -74,6 +74,11 @@ const vendorOrdersRoutes: FastifyPluginAsync = async (app) => {
   app.patch("/vendor/orders/:id", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const { id } = orderItemIdParamsSchema.parse(request.params);
     const { status, trackingCarrier, trackingNumber } = updateOrderItemStatusSchema.parse(request.body);
+    // bkz. mağaza denetimi VU-16: askıdaki satıcı ödenmiş siparişi kargolayabilir
+    // ama iptal edemez (iptal/iade admin üzerinden yürür).
+    if (request.vendorAccessStatus === "suspended" && status === "cancelled") {
+      return reply.status(403).send({ error: { code: "vendor_suspended_readonly", message: "Mağazanız askıdayken sipariş iptali yapılamaz; iptal için destek ekibimizle iletişime geçin." } });
+    }
     try {
       const tracking = trackingCarrier && trackingNumber ? { carrier: trackingCarrier, number: trackingNumber } : undefined;
       const updated = await transitionOrderItemStatus(request.session.vendorId!, id, status, tracking);
