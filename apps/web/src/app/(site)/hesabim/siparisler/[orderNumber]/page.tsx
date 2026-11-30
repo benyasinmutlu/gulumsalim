@@ -110,6 +110,15 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
         </div>
       )}
 
+      {/* bkz. satın alma denetimi PF-8: onaylanan sözleşmenin alıcı kopyası. */}
+      {order.paymentStatus !== "pending" && order.paymentStatus !== "failed" && (
+        <p className="order-detail-contract-link">
+          <Link href={`/hesabim/siparisler/${encodeURIComponent(order.orderNumber)}/sozlesme`}>
+            <i className="fas fa-file-contract" /> Sözleşmeyi görüntüle
+          </Link>
+        </p>
+      )}
+
       <h4 className="order-detail-section-title">Ürünler</h4>
       <div>
         {order.items.map((item) => (

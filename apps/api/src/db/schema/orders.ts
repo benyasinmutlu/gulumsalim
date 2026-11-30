@@ -103,6 +103,11 @@ export const orders = pgTable("orders", {
   // startCheckout()'ta iyzico çağrısından ÖNCE, aynı transaction'da yazılır.
   contractAcceptedAt: timestamp("contract_accepted_at", { withTimezone: true, precision: 3 }),
   contractSnapshot: text("contract_snapshot"),
+  // bkz. satın alma denetimi PF-8 (kalıcı veri saklayıcısı): ALICIYA verilen
+  // kopya - aynı an, aynı içerik; yalnız bireysel satıcının TCKN'si maskeli
+  // ve ev adresi yerine il/ilçe (owner varsayılanı). E-postayla gönderilir ve
+  // "Sözleşmeyi görüntüle" sayfasında gösterilir. Tam metin contract_snapshot'ta.
+  contractBuyerCopy: text("contract_buyer_copy"),
   // bkz. satın alma denetimi PF-8: sözleşme kabulünün delili - kabulü yapan
   // isteğin IP'si (Fastify request.ip; nginx arkasında trustProxy loopback)
   // ve User-Agent'ı (en fazla 512 karakter). Müşteriye dönen sipariş

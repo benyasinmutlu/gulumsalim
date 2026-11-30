@@ -21,6 +21,7 @@ describe.runIf(Boolean(integrationDatabaseUrl))("customer rules integration", ()
   let refundRepo: typeof import("./customer-refunds.repository");
   let couponService: typeof import("./coupon.service");
   let reward: typeof import("./reward-coupon");
+  let contractCopy: typeof import("./contract-copy");
 
   const suffix = Date.now();
   let vendorId: number;
@@ -61,6 +62,7 @@ describe.runIf(Boolean(integrationDatabaseUrl))("customer rules integration", ()
     refundRepo = await import("./customer-refunds.repository");
     couponService = await import("./coupon.service");
     reward = await import("./reward-coupon");
+    contractCopy = await import("./contract-copy");
 
     const [category] = await db.insert(schema.categories).values({ name: "Kural test", slug: `kural-test-${suffix}` }).returning();
     let [kozmetik] = await db.select().from(schema.categories).where(eq(schema.categories.slug, "kozmetik"));
@@ -154,5 +156,19 @@ describe.runIf(Boolean(integrationDatabaseUrl))("customer rules integration", ()
     await expect(couponService.validateAndComputeDiscount(coupon!.code, memberId, 200)).rejects.toThrow(couponService.CouponNotFoundError);
     const [revoked] = await db.select().from(schema.coupons).where(eq(schema.coupons.id, coupon!.id));
     expect(revoked!.isActive).toBe(false);
+  });
+
+  it("PF-8: stores the buyer copy next to the full snapshot and serves the copy", async () => {
+    counter += 1;
+    const orderNumber = `RULE-${suffix}-${counter}`;
+    await orderRepo.createOrder({
+      customerId: memberId, orderNumber, subtotal: "100.00", shippingFee: "0.00", total: "100.00", shippingAddress: recipient,
+      items: [{ vendorId, productId, paymentItemRef: `${orderNumber}-1`, productNameSnapshot: "Kural ürün", unitPrice: "100.00", quantity: 1, total: "100.00" }],
+      contractSnapshot: "<p>Vergi No / MERSİS No: 10000000146</p>",
+      contractBuyerCopy: "<p>Vergi No / MERSİS No: 100******46</p>",
+    });
+    const copy = await contractCopy.findBuyerContractCopy(orderNumber);
+    expect(copy).toEqual({ customerId: memberId, html: "<p>Vergi No / MERSİS No: 100******46</p>" });
+    expect(await contractCopy.findBuyerContractCopy(`${orderNumber}-yok`)).toBeNull();
   });
 });

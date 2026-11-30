@@ -271,6 +271,8 @@ interface CreateOrderInput {
   orderNote?: string;
   items: CreateOrderItemInput[];
   contractSnapshot?: string;
+  // bkz. PF-8: alıcıya verilen (bireysel satıcı kimliği maskeli) kopya.
+  contractBuyerCopy?: string;
   contractAcceptedAt?: Date;
   // bkz. satın alma denetimi PF-8: sözleşme kabulünün delili.
   contractAcceptedIp?: string;
@@ -320,6 +322,7 @@ async function createOrderOnce(data: CreateOrderInput) {
         shippingAddress: data.shippingAddress,
         orderNote: data.orderNote,
         contractSnapshot: data.contractSnapshot,
+        contractBuyerCopy: data.contractBuyerCopy,
         contractAcceptedAt: data.contractAcceptedAt,
         contractAcceptedIp: data.contractAcceptedIp,
         contractAcceptedUserAgent: data.contractAcceptedUserAgent,

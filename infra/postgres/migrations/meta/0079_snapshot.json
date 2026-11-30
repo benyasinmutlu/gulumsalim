@@ -1,5 +1,5 @@
 {
-  "id": "8d0c92b2-80b1-4269-b648-86e2fb83a04c",
+  "id": "0c3665ae-f3a3-4908-892b-41d8bc1be7d4",
   "prevId": "430e2905-5775-486c-88bb-fb642b086e78",
   "version": "7",
   "dialect": "postgresql",
@@ -5302,6 +5302,12 @@
         },
         "contract_snapshot": {
           "name": "contract_snapshot",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "contract_buyer_copy": {
+          "name": "contract_buyer_copy",
           "type": "text",
           "primaryKey": false,
           "notNull": false

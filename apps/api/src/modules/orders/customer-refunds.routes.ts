@@ -11,6 +11,7 @@ import {
 } from "./customer-cancel.repository";
 import { notifyCustomerItemCancelled, notifyVendorItemCancelledByCustomer } from "./cancellation-notifications";
 import { listCustomerActiveCoupons } from "./reward-coupon";
+import { findBuyerContractCopy } from "./contract-copy";
 import { InvalidImageError, saveImage } from "../../lib/image-upload";
 import { deleteObject } from "../../lib/storage";
 import {
@@ -91,6 +92,21 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
       return reply.send({ item: { id: result.item.id, vendorStatus: result.item.vendorStatus, cancelledAt: result.item.cancelledAt } });
     },
   );
+
+  // bkz. satın alma denetimi PF-8: "Sözleşmeyi görüntüle" - siparişte saklanan
+  // alıcı kopyası (bireysel satıcı kimliği maskeli). Yetki: oturumdaki sipariş
+  // sahibi ya da imzalı sipariş erişim anahtarı; yetkisiz/var olmayan aynı 404.
+  app.get("/orders/:orderNumber/contract", async (request, reply) => {
+    const { orderNumber } = z.object({ orderNumber: z.string().trim().min(1).max(64) }).parse(request.params);
+    const { access } = z.object({ access: z.string().trim().max(128).optional() }).parse(request.query ?? {});
+    const copy = await findBuyerContractCopy(orderNumber);
+    const sessionOwns = Boolean(copy && request.session.customerId && copy.customerId === request.session.customerId);
+    if (!copy || !copy.html || (!sessionOwns && !verifyOrderAccessToken(orderNumber, access))) {
+      return reply.status(404).send({ error: { message: "Sözleşme bulunamadı" } });
+    }
+    reply.header("Cache-Control", "private, no-store");
+    return reply.send({ orderNumber, html: copy.html });
+  });
 
   // Hesabım > Kuponlarım: müşteriye özel, kullanılabilir kuponlar (ödül kuponları).
   app.get("/coupons/mine", { preHandler: app.requireCustomer }, async (request, reply) => {

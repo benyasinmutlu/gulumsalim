@@ -34,6 +34,7 @@ import {
 import { isVerifiedSuccessfulPayment, verifyPaymentItemTransactions } from "./order-security";
 import { recordCouponRedemption } from "./coupon.repository";
 import { findRewardCouponForOrder } from "./reward-coupon";
+import { absolutizeContractLinks, buyerContractCopy } from "./contract-copy";
 import { createOrderAccessToken } from "./order-access-token";
 import { resolveCheckoutTotals } from "./checkout-totals";
 import {
@@ -248,7 +249,7 @@ async function buildContractVendorBlocks(
       previewVendorBlocks.push({
         ...block,
         taxId: maskIdentityNumber(block.taxId),
-        legalAddress: `${location || "—"} (açık adres önizlemede gizlenmiştir)`,
+        legalAddress: `${location || "—"} (açık adres gizlilik nedeniyle gösterilmez; talep halinde Platform tarafından iletilir)`,
       });
     } else {
       previewVendorBlocks.push(block);
@@ -426,7 +427,7 @@ export async function startCheckout(
     };
   });
 
-  const { vendorBlocks } = await buildContractVendorBlocks(items);
+  const { vendorBlocks, previewVendorBlocks } = await buildContractVendorBlocks(items);
   const buyer = {
     fullName: shippingAddress.fullName,
     phone: shippingAddress.phone,
@@ -471,7 +472,7 @@ export async function startCheckout(
   // tekrar yukarıda döndüğü için sınıra takılmaz.
   if (reservePendingOrderSlot) await reservePendingOrderSlot(customerId, orderNumber);
 
-  const contractSnapshot = renderDistanceSalesContract({
+  const contractInput = {
     buyer: {
       fullName: shippingAddress.fullName,
       phone: shippingAddress.phone,
@@ -480,7 +481,6 @@ export async function startCheckout(
       district: shippingAddress.district,
       addressLine: shippingAddress.addressLine,
     },
-    vendorBlocks,
     subtotal: subtotal.toFixed(2),
     shippingFee: shippingFee.toFixed(2),
     couponCode: appliedCouponCode,
@@ -489,7 +489,12 @@ export async function startCheckout(
     total: total.toFixed(2),
     orderNumber,
     date: new Date(),
-  });
+  };
+  const contractSnapshot = renderDistanceSalesContract({ ...contractInput, vendorBlocks });
+  // bkz. PF-8: alıcıya e-postayla gönderilen ve "Sözleşmeyi görüntüle"de
+  // gösterilen kopya - aynı an ve içerik, bireysel satıcının TCKN'si maskeli
+  // ve ev adresi yerine il/ilçe (önizlemedeki bloklarla aynı).
+  const contractBuyerCopy = renderDistanceSalesContract({ ...contractInput, vendorBlocks: previewVendorBlocks });
 
   let createdOrder: Awaited<ReturnType<typeof createOrder>>;
   try {
@@ -506,6 +511,7 @@ export async function startCheckout(
       orderNote,
       items,
       contractSnapshot,
+      contractBuyerCopy,
       contractAcceptedAt: new Date(),
       // bkz. satın alma denetimi PF-8: kabul delili (müşteriye dönmez).
       contractAcceptedIp: buyerIp?.slice(0, 64),
@@ -701,6 +707,28 @@ async function sendOrderConfirmationEmail(order: PaidOrderRow) {
     rewardCouponEmailBlock(await findRewardCouponForOrder(order.id)) +
     emailButton(trackHref, "Siparişimi Takip Et");
   await sendMail(orderCustomer.email, `Siparişiniz Alındı - #${order.orderNumber}`, renderEmailLayout(`Siparişiniz onaylandı - #${order.orderNumber}`, body));
+  await sendContractCopyEmail(orderCustomer.email, order, orderCustomer.isGuest ? null : `${env.SITE_URL}/hesabim/siparisler/${order.orderNumber}/sozlesme`);
+}
+
+// bkz. satın alma denetimi PF-8: kabul edilen Mesafeli Satış Sözleşmesi ve Ön
+// Bilgilendirme Formu alıcıya kalıcı veri saklayıcısıyla (e-posta) iletilir.
+// Gövde, siparişte saklanan alıcı kopyasıdır (bireysel satıcı kimliği maskeli).
+export function contractCopyEmailBody(contractHtml: string, orderNumber: string, viewHref: string | null): string {
+  return emailHeading("Sözleşmeniz ve Ön Bilgilendirme Formunuz")
+    + `<p><strong>#${escapeHtml(orderNumber)}</strong> numaralı siparişiniz için onayladığınız Mesafeli Satış Sözleşmesi ve Ön Bilgilendirme Formu aşağıdadır. Lütfen bu e-postayı saklayın.</p>`
+    + emailDivider()
+    + absolutizeContractLinks(contractHtml, env.SITE_URL)
+    + (viewHref ? emailDivider() + emailButton(viewHref, "Sözleşmeyi Görüntüle") : "");
+}
+
+async function sendContractCopyEmail(to: string, order: PaidOrderRow, viewHref: string | null) {
+  const html = buyerContractCopy(order);
+  if (!html) return;
+  await sendMail(
+    to,
+    `Mesafeli Satış Sözleşmeniz - #${order.orderNumber}`,
+    renderEmailLayout(`Sözleşmeniz ve ön bilgilendirme formunuz - #${order.orderNumber}`, contractCopyEmailBody(html, order.orderNumber, viewHref)),
+  );
 }
 
 export async function handlePaymentCallback(
