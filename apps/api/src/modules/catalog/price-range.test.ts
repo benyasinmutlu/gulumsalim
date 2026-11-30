@@ -101,7 +101,8 @@ describe("minPriceExpr / maxPriceExpr", () => {
     );
     expect(max.startsWith("COALESCE((SELECT MAX(")).toBe(true);
     expect(max).toContain(`= "products"."id"`);
-  });
+    // catalog.repository'nin dinamik importu tam pakette yük altında 5 sn'yi aşabiliyor.
+  }, 30_000);
 });
 
 // Web tarafı (apps/web/src/lib/price-display.ts) aynı kuralı kartta uygular;
