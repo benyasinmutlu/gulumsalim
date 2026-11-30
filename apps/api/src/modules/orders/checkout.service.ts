@@ -33,6 +33,7 @@ import {
 } from "./order.repository";
 import { isVerifiedSuccessfulPayment, verifyPaymentItemTransactions } from "./order-security";
 import { recordCouponRedemption } from "./coupon.repository";
+import { findRewardCouponForOrder } from "./reward-coupon";
 import { createOrderAccessToken } from "./order-access-token";
 import { resolveCheckoutTotals } from "./checkout-totals";
 import {
@@ -642,6 +643,15 @@ export interface PaymentCallbackOptions {
 
 type PaidOrderRow = NonNullable<Awaited<ReturnType<typeof findOrderByPaymentRef>>>;
 
+// Owner kuralı: üyenin bir sonraki alışverişine özel %5 kuponu e-postada.
+export function rewardCouponEmailBlock(coupon: { code: string; value: string; usable: boolean } | null): string {
+  if (!coupon?.usable) return "";
+  return emailDivider()
+    + `<p style="font-size:15px;"><strong>Bir sonraki alışverişine özel %${Number(coupon.value)} kuponun:</strong></p>`
+    + `<p style="font-size:20px;font-weight:700;letter-spacing:2px;">${escapeHtml(coupon.code)}</p>`
+    + `<p style="font-size:13px;">Süresi yoktur, tek kullanımlıktır ve yalnız hesabınla kullanılabilir. Kampanyalı ürünlerde kampanya ile birleştirilmez; sepette en avantajlı indirim uygulanır.</p>`;
+}
+
 function formatTl(value: string): string {
   return `${Number(value).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺`;
 }
@@ -688,6 +698,7 @@ async function sendOrderConfirmationEmail(order: PaidOrderRow) {
     summaryRow("Kargo", shippingText) +
     summaryRow("Toplam", formatTl(order.total), true) +
     `</table>` +
+    rewardCouponEmailBlock(await findRewardCouponForOrder(order.id)) +
     emailButton(trackHref, "Siparişimi Takip Et");
   await sendMail(orderCustomer.email, `Siparişiniz Alındı - #${order.orderNumber}`, renderEmailLayout(`Siparişiniz onaylandı - #${order.orderNumber}`, body));
 }

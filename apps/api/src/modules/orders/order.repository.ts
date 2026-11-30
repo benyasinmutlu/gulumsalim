@@ -4,6 +4,7 @@ import { db } from "../../db/client";
 import { accountingOutbox, campaigns, categories, coupons, customers, orderItems, orders, productImages, productVariants, products, shipments, vendors } from "../../db/schema/index";
 import { withdrawalEligibility } from "./withdrawal-policy";
 import { isCustomerCancellable } from "./customer-cancel.repository";
+import { findRewardCouponForOrder, issueRewardCouponTx } from "./reward-coupon";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
 import { syncProductToIndex } from "../catalog/search-index.service";
 import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
@@ -556,6 +557,10 @@ export async function markOrderPaid(
     };
     await createShipmentsForOrder(tx, orderId, recipient);
 
+    // Owner kuralı: üye müşteri her ödenmiş alışverişten sonra bir sonraki
+    // alışverişine özel %5 kupon kazanır (savepoint içinde; hata ödemeyi bozmaz).
+    await issueRewardCouponTx(tx, orderId, paidOrder.customerId);
+
     // bkz. muhasebe denetim raporu §8.5: tahsilat olayı pending->paid geçişiyle
     // AYNI transaction'da outbox'a yazılır - ödeme kaydı varsa olay da vardır.
     // Tekrarlı callback'te koşullu geçiş zaten false döndüğü için buraya hiç
@@ -765,6 +770,8 @@ async function toCustomerOrderView(row: OrderRow) {
     createdAt: row.createdAt,
     paidAt: row.paidAt,
     contractAcceptedAt: row.contractAcceptedAt,
+    // Owner kuralı: bu siparişin kazandırdığı %5 ödül kuponu (yalnız üyeler).
+    rewardCoupon: row.paymentStatus === "paid" ? await findRewardCouponForOrder(row.id) : null,
     items,
   };
 }

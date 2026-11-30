@@ -31,7 +31,7 @@ import {
   UnavailableItemsError,
   ZeroTotalCheckoutError,
 } from "./checkout.service";
-import { CouponExpiredError, CouponMinOrderError, CouponNotFoundError, CouponUsageLimitError } from "./coupon.service";
+import { CouponExpiredError, CouponMembersOnlyError, CouponMinOrderError, CouponNotFoundError, CouponUsageLimitError } from "./coupon.service";
 import {
   findOrderByNumber,
   findOrderByNumberAndEmail,
@@ -54,6 +54,7 @@ const resumePendingPaymentSchema = z.object({
   orderNumber: z.string().trim().min(1).max(64),
 });
 
+export const COUPON_MEMBERS_ONLY_MESSAGE = "Kuponlar yalnız üyelerimize özeldir; kupon kullanmak için giriş yapın veya üye olun.";
 const ZERO_TOTAL_MESSAGE =
   "Ödenecek tutar 0 TL olduğu için online ödeme başlatılamıyor. Kuponu kaldırıp tekrar deneyin veya bizimle iletişime geçin.";
 const CART_TOO_LARGE_MESSAGE = `Sepetinizde en fazla ${MAX_CART_LINES} farklı ürünle ödeme yapılabilir; lütfen sepetinizi düzenleyin.`;
@@ -73,6 +74,10 @@ function couponErrorReply(reply: FastifyReply, err: unknown): boolean {
   }
   if (err instanceof CouponUsageLimitError) {
     reply.status(400).send({ error: { message: "Bu kuponun kullanım limitine ulaşıldı" } });
+    return true;
+  }
+  if (err instanceof CouponMembersOnlyError) {
+    reply.status(400).send({ error: { code: "coupon_members_only", message: COUPON_MEMBERS_ONLY_MESSAGE } });
     return true;
   }
   return false;

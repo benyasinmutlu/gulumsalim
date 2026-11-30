@@ -31,6 +31,13 @@ function sameBuyer(customerId: number, emailKey: string | null): SQL {
     : eq(customers.id, customerId);
 }
 
+// Owner kuralı + PF-13: kuponlar yalnız üye (misafir olmayan) müşterilere açıktır.
+export async function isMemberCustomer(customerId: number | undefined): Promise<boolean> {
+  if (!customerId) return false;
+  const [row] = await db.select({ isGuest: customers.isGuest }).from(customers).where(eq(customers.id, customerId)).limit(1);
+  return Boolean(row && !row.isGuest);
+}
+
 export async function findCouponByCode(code: string) {
   const [row] = await db
     .select()
@@ -106,8 +113,10 @@ export async function recordCouponRedemption(couponId: number, customerId: numbe
   await db.insert(couponRedemptions).values({ couponId, customerId, orderId });
 }
 
+// Admin kupon listesi: kişiye özel ödül kuponları (her ödenmiş siparişte bir
+// tane) listeyi boğmasın diye yalnız genel (admin) kuponlar döner.
 export async function listCoupons() {
-  return db.select().from(coupons).orderBy(desc(coupons.createdAt));
+  return db.select().from(coupons).where(isNull(coupons.customerId)).orderBy(desc(coupons.createdAt));
 }
 
 export async function createCoupon(data: {

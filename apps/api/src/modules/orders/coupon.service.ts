@@ -1,4 +1,5 @@
-import { countCustomerRedemptions, findCouponByCode } from "./coupon.repository";
+import { countCustomerRedemptions, findCouponByCode, isMemberCustomer } from "./coupon.repository";
+import { revokeRewardCouponIfSourceVoid } from "./reward-coupon";
 
 export class CouponNotFoundError extends Error {}
 export class CouponExpiredError extends Error {}
@@ -8,6 +9,10 @@ export class CouponMinOrderError extends Error {
   }
 }
 export class CouponUsageLimitError extends Error {}
+// Owner kuralı + satın alma denetimi PF-13: kuponlar yalnız üyelere özeldir
+// (misafir alışverişte kupon kullanılamaz/kazanılamaz). Böylece farklı
+// misafir e-postalarıyla kupon limitini sıfırlama yolu da kapanır.
+export class CouponMembersOnlyError extends Error {}
 
 export interface CouponRow {
   id: number;
@@ -21,6 +26,10 @@ export interface CouponRow {
   startsAt: Date | null;
   endsAt: Date | null;
   isActive: boolean;
+  // Kişiye özel kupon (ödül kuponu): yalnız bu müşteri kullanabilir.
+  customerId?: number | null;
+  // Ödül kuponunu doğuran sipariş; tamamen iptal/iade olursa kupon geçersiz.
+  sourceOrderId?: number | null;
 }
 
 // Sepet/checkout'un HER ikisi de (tam sepet ya da selectedLines ile
@@ -32,8 +41,14 @@ export async function validateAndComputeDiscount(
   customerId: number | undefined,
   subtotal: number,
 ): Promise<{ coupon: CouponRow; discountAmount: number }> {
+  if (!(await isMemberCustomer(customerId))) throw new CouponMembersOnlyError();
   const coupon = await findCouponByCode(code);
   if (!coupon || !coupon.isActive) throw new CouponNotFoundError();
+  // Başkasına özel kupon, varlığı da sızdırılmadan "geçersiz" sayılır.
+  if (coupon.customerId && coupon.customerId !== customerId) throw new CouponNotFoundError();
+  if (coupon.sourceOrderId && (await revokeRewardCouponIfSourceVoid(coupon.id, coupon.sourceOrderId))) {
+    throw new CouponNotFoundError();
+  }
 
   const now = new Date();
   if (coupon.startsAt && coupon.startsAt > now) throw new CouponExpiredError();

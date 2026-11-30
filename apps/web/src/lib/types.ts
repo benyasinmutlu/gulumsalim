@@ -47,6 +47,8 @@ export interface CustomerOrderDetail {
   shippingAddress: Record<string, unknown>;
   orderNote: string | null;
   createdAt: string;
+  // Bu siparişin kazandırdığı %5 ödül kuponu (yalnız üyeler).
+  rewardCoupon?: { code: string; value: string; usable: boolean } | null;
   items: {
     id: number;
     productNameSnapshot: string;
@@ -73,6 +75,16 @@ export interface CustomerOrderDetail {
       deadline: string | null;
     };
   }[];
+}
+
+// Owner kuralı: GET /coupons/mine (Hesabım > Kuponlarım).
+export interface CustomerCoupon {
+  code: string;
+  type: "percent" | "fixed";
+  value: string;
+  minOrderAmount: string | null;
+  sourceOrderNumber: string | null;
+  createdAt: string;
 }
 
 // bkz. satın alma denetimi PF-3: GET /checkout/pending-payment.

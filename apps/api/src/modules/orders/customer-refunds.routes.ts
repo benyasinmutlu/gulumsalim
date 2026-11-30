@@ -10,6 +10,7 @@ import {
   CustomerCancelNotAllowedError,
 } from "./customer-cancel.repository";
 import { notifyCustomerItemCancelled, notifyVendorItemCancelledByCustomer } from "./cancellation-notifications";
+import { listCustomerActiveCoupons } from "./reward-coupon";
 import { InvalidImageError, saveImage } from "../../lib/image-upload";
 import { deleteObject } from "../../lib/storage";
 import {
@@ -90,6 +91,11 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
       return reply.send({ item: { id: result.item.id, vendorStatus: result.item.vendorStatus, cancelledAt: result.item.cancelledAt } });
     },
   );
+
+  // Hesabım > Kuponlarım: müşteriye özel, kullanılabilir kuponlar (ödül kuponları).
+  app.get("/coupons/mine", { preHandler: app.requireCustomer }, async (request, reply) => {
+    return reply.send(await listCustomerActiveCoupons(request.session.customerId!));
+  });
 
   app.get("/refunds", { preHandler: app.requireCustomer }, async (request, reply) => {
     return reply.send(await listCustomerRefunds(request.session.customerId!));
