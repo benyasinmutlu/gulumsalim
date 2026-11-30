@@ -5,6 +5,7 @@ import {
   CouponExpiredError,
   CouponMinOrderError,
   CouponNotFoundError,
+  CouponMembersOnlyError,
   CouponUsageLimitError,
   validateAndComputeDiscount,
 } from "./coupon.service";
@@ -127,5 +128,6 @@ function isCouponValidationError(err: unknown): boolean {
     || err instanceof CouponExpiredError
     || err instanceof CouponMinOrderError
     || err instanceof CouponUsageLimitError
+    || err instanceof CouponMembersOnlyError
   );
 }

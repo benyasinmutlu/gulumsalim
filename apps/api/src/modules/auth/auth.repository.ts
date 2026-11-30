@@ -22,6 +22,7 @@ import {
   vendors,
 } from "../../db/schema/index";
 import type { SizePrefs } from "../../db/schema/customers";
+import { deactivateCustomerCouponsTx } from "../orders/reward-coupon";
 
 // bkz. satın alma denetimi PF-14: yeni satırlar küçük harfle yazılır (giriş
 // şemaları ve aşağıdaki create* fonksiyonları), ama eski satırlarda karışık
@@ -271,6 +272,8 @@ export async function deleteCustomerAccountData(id: number): Promise<DeleteCusto
     await tx.delete(productFavorites).where(eq(productFavorites.customerId, id));
     await tx.delete(vendorFollowers).where(eq(vendorFollowers.customerId, id));
     await tx.delete(customerNotifications).where(eq(customerNotifications.customerId, id));
+    // Kişiye özel (ödül) kuponlar hesapla birlikte geçersizleşir.
+    await deactivateCustomerCouponsTx(tx, id);
     await tx.delete(discoverFeedback).where(eq(discoverFeedback.customerId, id));
     await tx.update(discoverEvents).set({ customerId: null }).where(eq(discoverEvents.customerId, id));
     await tx.update(fitFeedback).set({ customerId: null }).where(eq(fitFeedback.customerId, id));

@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import { apiFetchJson, ApiError } from "@/lib/api";
 import type { CustomerOrderDetail, CustomerRefund } from "@/lib/types";
 import RefundSection from "./refund-section";
+import CancelItemButton from "./cancel-item-button";
 
 interface Props {
   params: Promise<{ orderNumber: string }>;
@@ -45,6 +46,10 @@ async function getOrder(orderNumber: string): Promise<CustomerOrderDetail | null
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
   }
+}
+
+function formatDeadline(iso: string): string {
+  return new Date(iso).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 async function getRefunds(): Promise<CustomerRefund[]> {
@@ -105,6 +110,15 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
         </div>
       )}
 
+      {/* bkz. satın alma denetimi PF-8: onaylanan sözleşmenin alıcı kopyası. */}
+      {order.paymentStatus !== "pending" && order.paymentStatus !== "failed" && (
+        <p className="order-detail-contract-link">
+          <Link href={`/hesabim/siparisler/${encodeURIComponent(order.orderNumber)}/sozlesme`}>
+            <i className="fas fa-file-contract" /> Sözleşmeyi görüntüle
+          </Link>
+        </p>
+      )}
+
       <h4 className="order-detail-section-title">Ürünler</h4>
       <div>
         {order.items.map((item) => (
@@ -134,6 +148,9 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
                   <i className="fas fa-truck" /> {item.trackingCarrier} — {item.trackingNumber}
                 </div>
               )}
+              {item.customerCancellable && (
+                <CancelItemButton orderNumber={order.orderNumber} orderItemId={item.id} productName={item.productNameSnapshot} />
+              )}
             </div>
             <div className="order-item-price">{Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</div>
           </div>
@@ -146,12 +163,31 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
           <div className="order-detail-refunds-list">
             {order.items
               .filter((item) => item.vendorStatus === "delivered")
-              .map((item) => (
-                <div key={item.id}>
-                  <p className="order-detail-refund-item-name">{item.productNameSnapshot}</p>
-                  <RefundSection orderItemId={item.id} initialRefund={refunds.find((r) => r.orderItemId === item.id) ?? null} />
-                </div>
-              ))}
+              .map((item) => {
+                const existingRefund = refunds.find((r) => r.orderItemId === item.id) ?? null;
+                // bkz. PF-10: süre dolduysa / kategori cayma hakkı tanımıyorsa yeni talep açılamaz.
+                const withdrawal = item.withdrawal;
+                const canRequest = existingRefund !== null || !withdrawal || withdrawal.eligible;
+                return (
+                  <div key={item.id}>
+                    <p className="order-detail-refund-item-name">{item.productNameSnapshot}</p>
+                    {withdrawal?.eligible && withdrawal.deadline && !existingRefund && (
+                      <p className="order-detail-refund-deadline">
+                        İade talebi için son gün: {formatDeadline(withdrawal.deadline)}
+                      </p>
+                    )}
+                    {canRequest ? (
+                      <RefundSection orderItemId={item.id} initialRefund={existingRefund} />
+                    ) : (
+                      <p className="order-detail-refund-deadline">
+                        {withdrawal?.reason === "exempt_category"
+                          ? "Bu ürün kategorisinde sağlık ve hijyen gerekçesiyle cayma (iade) hakkı bulunmamaktadır."
+                          : "Teslimattan itibaren 14 günlük cayma (iade) süresi doldu."}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
           </div>
         </div>
       )}

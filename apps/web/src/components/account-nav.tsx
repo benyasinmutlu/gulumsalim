@@ -13,6 +13,7 @@ const BASE_LINKS = [
   { href: "/hesabim/magazalarim", label: "Takip Ettiğim Mağazalar", icon: "fa-store" },
   { href: "/hesabim/mesajlarim", label: "Mesajlarım", icon: "fa-envelope" },
   { href: "/hesabim/favoriler", label: "Favorilerim", icon: "fa-heart" },
+  { href: "/hesabim/kuponlarim", label: "Kuponlarım", icon: "fa-ticket" },
   { href: "/hesabim/degerlendirmelerim", label: "Değerlendirmelerim", icon: "fa-star" },
   { href: "/hesabim/adresler", label: "Adreslerim", icon: "fa-map-marker-alt" },
   { href: "/sepet", label: "Sepetim", icon: "fa-shopping-bag" },

@@ -47,6 +47,8 @@ export interface CustomerOrderDetail {
   shippingAddress: Record<string, unknown>;
   orderNote: string | null;
   createdAt: string;
+  // Bu siparişin kazandırdığı %5 ödül kuponu (yalnız üyeler).
+  rewardCoupon?: { code: string; value: string; usable: boolean } | null;
   items: {
     id: number;
     productNameSnapshot: string;
@@ -63,7 +65,26 @@ export interface CustomerOrderDetail {
     trackingCarrier: string | null;
     trackingNumber: string | null;
     shippedAt: string | null;
+    deliveredAt?: string | null;
+    // bkz. PF-9: kargoya verilmeden önce müşteri iptal edebilir mi.
+    customerCancellable?: boolean;
+    // bkz. PF-10: 14 günlük cayma (iade) hakkı ve son günü.
+    withdrawal?: {
+      eligible: boolean;
+      reason: "not_delivered" | "expired" | "exempt_category" | null;
+      deadline: string | null;
+    };
   }[];
+}
+
+// Owner kuralı: GET /coupons/mine (Hesabım > Kuponlarım).
+export interface CustomerCoupon {
+  code: string;
+  type: "percent" | "fixed";
+  value: string;
+  minOrderAmount: string | null;
+  sourceOrderNumber: string | null;
+  createdAt: string;
 }
 
 // bkz. satın alma denetimi PF-3: GET /checkout/pending-payment.
@@ -1424,7 +1445,7 @@ export interface AdminContentAnalyticsData {
 
 // customer: müşteri iade talebi; vendor_cancel: satıcının ödenmiş kalemi
 // kargolamadan iptal etmesiyle açılan iade yükümlülüğü (iade kargosu yok).
-export type RefundSource = "customer" | "vendor_cancel" | "admin";
+export type RefundSource = "customer" | "vendor_cancel" | "admin" | "customer_cancel";
 
 export interface AdminRefundRow {
   id: number;

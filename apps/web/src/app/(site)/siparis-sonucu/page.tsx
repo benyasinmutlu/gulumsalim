@@ -21,6 +21,7 @@ interface OrderSummary {
   total: string;
   status: string;
   paymentStatus?: "pending" | "paid" | "failed" | "refunded";
+  rewardCoupon?: { code: string; value: string; usable: boolean } | null;
 }
 
 type OrderLookup =
@@ -92,6 +93,17 @@ export default async function OrderResultPage({ searchParams }: Props) {
                   </>
                 )}
                 <p>Sipariş onayı e-posta adresinize gönderilir. Siparişinizi Hesabım veya Sipariş Takip sayfasından izleyebilirsiniz.</p>
+                {lookup.state === "found" && lookup.order.rewardCoupon?.usable && (
+                  <div className="reward-coupon-box">
+                    <p>
+                      <strong>Bir sonraki alışverişine özel %{Number(lookup.order.rewardCoupon.value)} kuponun:</strong>
+                    </p>
+                    <p className="reward-coupon-code">{lookup.order.rewardCoupon.code}</p>
+                    <p>
+                      Süresi yoktur, tek kullanımlıktır. <Link href="/hesabim/kuponlarim">Kuponlarım</Link> sayfasından da görebilirsin.
+                    </p>
+                  </div>
+                )}
               </>
             ) : view === "pending" ? (
               <>

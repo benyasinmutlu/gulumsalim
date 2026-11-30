@@ -224,6 +224,8 @@ function couponErrorMessage(err: unknown): string {
         return "Bu kupon için minimum sepet tutarına ulaşılmadı";
       case "CouponUsageLimitError":
         return "Bu kuponun kullanım limitine ulaşıldı";
+      case "CouponMembersOnlyError":
+        return "Kuponlar yalnız üyelerimize özeldir; kupon kullanmak için giriş yapın veya üye olun.";
     }
   }
   return "Kupon uygulanamadı";

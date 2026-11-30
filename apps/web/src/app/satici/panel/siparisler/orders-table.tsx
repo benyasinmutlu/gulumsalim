@@ -562,7 +562,7 @@ export default function OrdersTable() {
                         {refund && (
                           <div style={{ marginTop: 4 }}>
                             <span className={`st st-${refundStatusBadge(refund.status).cls}`}>
-                              {refund.source === "vendor_cancel" && refund.status === "item_received"
+                              {(refund.source === "vendor_cancel" || refund.source === "customer_cancel" || refund.source === "admin") && refund.status === "item_received"
                                 ? "İptal: Para İadesi Bekleniyor"
                                 : refundStatusBadge(refund.status).label}
                             </span>
@@ -788,7 +788,11 @@ export default function OrdersTable() {
                                 <p style={{ marginTop: 8 }}>
                                   {refund.source === "vendor_cancel"
                                     ? "Kalemi iptal ettiniz; müşteriye para iadesi admin onayıyla yapılacak."
-                                    : "Ürün teslim alındı, admin para iadesini bekliyor."}
+                                    : refund.source === "customer_cancel"
+                                      ? "Müşteri kalemi kargodan önce iptal etti; ürünü kargolamayın. Para iadesi admin onayıyla yapılacak."
+                                      : refund.source === "admin"
+                                        ? "Kalem yönetici tarafından iptal edildi; ürünü kargolamayın."
+                                        : "Ürün teslim alındı, admin para iadesini bekliyor."}
                                 </p>
                               )}
                               {refund.status === "refunded" && <p style={{ marginTop: 8 }}>Müşteriye para iadesi tamamlandı.</p>}

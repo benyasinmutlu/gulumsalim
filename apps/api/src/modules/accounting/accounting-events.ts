@@ -61,7 +61,8 @@ export interface OrderItemCancelledAfterPaymentPayload {
   paidAmount: string | null;
   cancelledAt: string;
   // bkz. satıcı denetimi VB-1: admin de ödenmiş kalemi iptal edebilir.
-  cancelledBy: "vendor" | "admin";
+  // bkz. PF-9: müşteri kargodan önce iptal edebilir.
+  cancelledBy: "vendor" | "admin" | "customer";
   // Aynı transaction'da açılan iade yükümlülüğü (order_refunds.source=
   // 'vendor_cancel'). Para iadesi admin onayıyla ayrıca yapılır.
   refundId: number | null;
@@ -350,7 +351,7 @@ export function orderItemCancelledAfterPaymentEvent(input: {
   paidAmount: string | null;
   cancelledAt: Date;
   refundId: number | null;
-  cancelledBy?: "vendor" | "admin";
+  cancelledBy?: "vendor" | "admin" | "customer";
 }): AccountingEventInput<"order_item.cancelled_after_payment"> {
   return {
     eventType: "order_item.cancelled_after_payment",

@@ -1,6 +1,10 @@
 import { and, desc, eq, gt, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/client";
-import { accountingOutbox, campaigns, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
+import { accountingOutbox, campaigns, categories, coupons, customers, orderItems, orders, productImages, productVariants, products, shipments, vendors } from "../../db/schema/index";
+import { withdrawalEligibility } from "./withdrawal-policy";
+import { isCustomerCancellable } from "./customer-cancel.repository";
+import { findRewardCouponForOrder, issueRewardCouponTx } from "./reward-coupon";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
 import { syncProductToIndex } from "../catalog/search-index.service";
 import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
@@ -269,6 +273,8 @@ interface CreateOrderInput {
   orderNote?: string;
   items: CreateOrderItemInput[];
   contractSnapshot?: string;
+  // bkz. PF-8: alıcıya verilen (bireysel satıcı kimliği maskeli) kopya.
+  contractBuyerCopy?: string;
   contractAcceptedAt?: Date;
   // bkz. satın alma denetimi PF-8: sözleşme kabulünün delili.
   contractAcceptedIp?: string;
@@ -318,6 +324,7 @@ async function createOrderOnce(data: CreateOrderInput) {
         shippingAddress: data.shippingAddress,
         orderNote: data.orderNote,
         contractSnapshot: data.contractSnapshot,
+        contractBuyerCopy: data.contractBuyerCopy,
         contractAcceptedAt: data.contractAcceptedAt,
         contractAcceptedIp: data.contractAcceptedIp,
         contractAcceptedUserAgent: data.contractAcceptedUserAgent,
@@ -555,6 +562,10 @@ export async function markOrderPaid(
     };
     await createShipmentsForOrder(tx, orderId, recipient);
 
+    // Owner kuralı: üye müşteri her ödenmiş alışverişten sonra bir sonraki
+    // alışverişine özel %5 kupon kazanır (savepoint içinde; hata ödemeyi bozmaz).
+    await issueRewardCouponTx(tx, orderId, paidOrder.customerId);
+
     // bkz. muhasebe denetim raporu §8.5: tahsilat olayı pending->paid geçişiyle
     // AYNI transaction'da outbox'a yazılır - ödeme kaydı varsa olay da vardır.
     // Tekrarlı callback'te koşullu geçiş zaten false döndüğü için buraya hiç
@@ -680,18 +691,40 @@ export async function findOrderItemsForDetail(orderId: number) {
       trackingCarrier: orderItems.trackingCarrier,
       trackingNumber: orderItems.trackingNumber,
       shippedAt: orderItems.shippedAt,
+      deliveredAt: orderItems.deliveredAt,
+      categorySlug: categories.slug,
+      parentCategorySlug: detailParentCategories.slug,
+      // bkz. PF-9: PTT ön kabulü oluşmuş kalem müşteri tarafından iptal edilemez.
+      shipmentProviderStatus: shipments.providerStatus,
     })
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
     .innerJoin(products, eq(orderItems.productId, products.id))
     .leftJoin(productVariants, eq(productVariants.id, orderItems.variantId))
     .leftJoin(productImages, and(eq(productImages.productId, products.id), eq(productImages.isPrimary, true)))
+    .leftJoin(categories, eq(products.categoryId, categories.id))
+    .leftJoin(detailParentCategories, eq(categories.parentId, detailParentCategories.id))
+    .leftJoin(shipments, eq(shipments.id, orderItems.shipmentId))
     .where(eq(orderItems.orderId, orderId));
-  return rows.map(({ variantLabelSnapshot, variantSize, variantColor, ...row }) => ({
-    ...row,
-    variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
-  }));
+  const now = new Date();
+  return rows.map(({ variantLabelSnapshot, variantSize, variantColor, categorySlug, parentCategorySlug, ...row }) => {
+    // bkz. PF-10: müşteri sipariş detayında cayma (iade) hakkı ve son günü.
+    const withdrawal = withdrawalEligibility({
+      vendorStatus: row.vendorStatus,
+      deliveredAt: row.deliveredAt,
+      categorySlug,
+      parentCategorySlug,
+      now,
+    });
+    return {
+      ...row,
+      variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
+      withdrawal: { eligible: withdrawal.eligible, reason: withdrawal.reason, deadline: withdrawal.deadline?.toISOString() ?? null },
+    };
+  });
 }
+
+const detailParentCategories = alias(categories, "detail_parent_categories");
 
 type OrderRow = typeof orders.$inferSelect;
 
@@ -716,7 +749,16 @@ async function discountLabelFor(row: Pick<OrderRow, "couponId" | "campaignId" | 
 // bir alan listesidir. paymentRef, iyzico form içeriği, idempotency
 // anahtarı/özeti ve sözleşme snapshot'ı (satıcı TCKN/adresi içerir) dönmez.
 async function toCustomerOrderView(row: OrderRow) {
-  const [items, discountLabel] = await Promise.all([findOrderItemsForDetail(row.id), discountLabelFor(row)]);
+  const [detailItems, discountLabel] = await Promise.all([findOrderItemsForDetail(row.id), discountLabelFor(row)]);
+  const items = detailItems.map(({ shipmentProviderStatus, ...item }) => ({
+    ...item,
+    // bkz. PF-9: kargoya verilmeden önce müşteri iptali.
+    customerCancellable: isCustomerCancellable({
+      paymentStatus: row.paymentStatus,
+      vendorStatus: item.vendorStatus,
+      shipmentProviderStatus,
+    }),
+  }));
   return {
     id: row.id,
     orderNumber: row.orderNumber,
@@ -733,6 +775,8 @@ async function toCustomerOrderView(row: OrderRow) {
     createdAt: row.createdAt,
     paidAt: row.paidAt,
     contractAcceptedAt: row.contractAcceptedAt,
+    // Owner kuralı: bu siparişin kazandırdığı %5 ödül kuponu (yalnız üyeler).
+    rewardCoupon: row.paymentStatus === "paid" ? await findRewardCouponForOrder(row.id) : null,
     items,
   };
 }
