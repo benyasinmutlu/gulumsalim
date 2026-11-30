@@ -728,6 +728,14 @@ export interface SiteStats {
   activeProducts: number;
   customers: number;
   defaultCommissionRate: number;
+  // Kategoriye göre platform komisyonu (slug null = diğer tüm kategoriler).
+  commissionTable?: CommissionTableRow[];
+}
+
+export interface CommissionTableRow {
+  slug: string | null;
+  label: string;
+  rate: number;
 }
 
 export interface SiteSettings {

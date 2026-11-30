@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/client";
-import { orderItems, vendorEarnings, vendors } from "../../db/schema/index";
+import { categories, orderItems, products, vendorEarnings, vendors } from "../../db/schema/index";
 import { env } from "../../config/env";
 import { emailButton, emailHeading, emailProductRow, renderEmailLayout, sendMail } from "../../lib/mailer";
 import { escapeHtml } from "../../lib/escape-html";
@@ -12,7 +13,7 @@ import { findVendorOrderItem, ShipmentProviderRegisteredError, updateVendorOrder
 
 // bkz. satıcı denetimi VB-5.
 export const PTT_REGISTERED_CANCEL_MESSAGE = "Bu kalem için PTT kaydı oluşturuldu; iptal için destek ile iletişime geçin";
-import { DEFAULT_COMMISSION_RATE } from "./commission";
+import { DEFAULT_COMMISSION_RATE, resolveCommissionRate } from "./commission";
 import { orderItemDeliveredEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
@@ -177,17 +178,30 @@ async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: numb
       .returning();
     if (!updatedItem) throw new InvalidStatusTransitionError("Sipariş kalemi başka bir işlem tarafından güncellendi");
 
-    const [vendor] = await tx
-      .select({ commissionRate: vendors.commissionRate })
+    // Komisyon: satıcıya özel oran, yoksa ürünün (ya da üst) kategorisine
+    // göre tablo (bkz. commission.ts). Ürün sonradan silinmiş olabilir: o
+    // zaman varsayılan oran.
+    const parentCategories = alias(categories, "parent_categories");
+    const [rateRow] = await tx
+      .select({
+        vendorOverride: vendors.commissionRate,
+        categorySlug: categories.slug,
+        parentCategorySlug: parentCategories.slug,
+      })
       .from(vendors)
+      .leftJoin(products, eq(products.id, updatedItem.productId))
+      .leftJoin(categories, eq(categories.id, products.categoryId))
+      .leftJoin(parentCategories, eq(parentCategories.id, categories.parentId))
       .where(eq(vendors.id, vendorId))
       .limit(1);
-    const rate = vendor?.commissionRate !== null && vendor?.commissionRate !== undefined
-      ? Number(vendor.commissionRate)
-      : null;
+    const { rate } = resolveCommissionRate({
+      vendorOverride: rateRow?.vendorOverride,
+      categorySlug: rateRow?.categorySlug,
+      parentCategorySlug: rateRow?.parentCategorySlug,
+    });
     const earning = calculateEarning(total, rate);
 
-    await tx.insert(vendorEarnings).values({ orderItemId, vendorId, ...earning });
+    await tx.insert(vendorEarnings).values({ orderItemId, vendorId, ...earning, commissionRate: rate.toFixed(2) });
 
     // bkz. muhasebe denetim raporu §8.5: teslim + komisyon tahakkuku, kazanç
     // kaydıyla AYNI transaction'da outbox'a yazılır (komisyon faturası ve
@@ -199,7 +213,7 @@ async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: numb
       deliveredAt,
       total,
       paidAmount: updatedItem.paidAmount,
-      commissionRatePercent: vendor?.commissionRate ?? DEFAULT_COMMISSION_RATE,
+      commissionRatePercent: rate,
       ...earning,
     }));
 
