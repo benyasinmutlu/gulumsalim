@@ -107,8 +107,6 @@ const vendorBulkImportRoutes: FastifyPluginAsync = async (app) => {
       if (rows.length === 0) return reply.status(400).send({ error: { message: "Dosyada satır bulunamadı" } });
       if (rows.length > MAX_ASYNC_IMPORT_ROWS)
         return reply.status(400).send({ error: { message: `En fazla ${MAX_ASYNC_IMPORT_ROWS} satır yüklenebilir (dosyada ${rows.length}).` } });
-      if (enrichMissing && rows.length > 100)
-        return reply.status(400).send({ error: { message: "AI ile tamamlama tek yüklemede en fazla 100 ürün için kullanılabilir." } });
       const serializedRows = JSON.stringify(rows);
       const payloadBytes = Buffer.byteLength(serializedRows, "utf8");
       if (payloadBytes > 5 * 1024 * 1024) {

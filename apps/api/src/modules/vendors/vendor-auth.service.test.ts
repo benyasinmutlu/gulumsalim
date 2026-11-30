@@ -36,12 +36,15 @@ vi.mock("../../lib/mailer", () => ({
 import { findCustomerById } from "../auth/auth.repository";
 import { findVendorById, updateVendorProfile } from "./vendor.repository";
 import {
+  bankChangeAuthMethod,
+  BankOtpNotApplicableError,
+  InvalidBankOtpError,
+  sendBankChangeOtp,
   InvalidTcknError,
   lockedLegalIdentityFields,
   updateVendorAccount,
   VendorBannedError,
   VendorLegalIdentityLockedError,
-  VendorSuspendedError,
   verifyVendorCredentials,
   WrongCurrentPasswordError,
 } from "./vendor-auth.service";
@@ -108,11 +111,47 @@ describe("updateVendorAccount bank change re-auth", () => {
   });
 });
 
+// Google ile kayıtlı (şifresiz) bireysel satıcı: banka değişikliği e-posta koduyla.
+describe("updateVendorAccount bank change via e-mail OTP", () => {
+  beforeEach(() => {
+    vi.mocked(findCustomerById).mockResolvedValue({ id: 9, email: "ayse@gmail.com", passwordHash: null, deletedAt: null } as never);
+    vi.mocked(findVendorById).mockResolvedValue(vendor({}) as never);
+  });
+
+  it("uses e-mail OTP for a password-less linked customer", async () => {
+    await expect(bankChangeAuthMethod(vendor({}) as never)).resolves.toBe("email_otp");
+    await expect(bankChangeAuthMethod(vendor({ vendorType: "business" }) as never)).resolves.toBe("password");
+  });
+
+  it("accepts a valid code and rejects a missing or wrong one", async () => {
+    const verifyEmailOtp = vi.fn(async (code: string) => code === "123456");
+    await expect(updateVendorAccount(5, { ...bankChange, emailOtp: "123456" }, { verifyEmailOtp })).resolves.toBeTruthy();
+    await expect(updateVendorAccount(5, { ...bankChange, emailOtp: "000000" }, { verifyEmailOtp })).rejects.toBeInstanceOf(InvalidBankOtpError);
+    await expect(updateVendorAccount(5, { ...bankChange, currentPassword: "eski-kopya-sifre" }, { verifyEmailOtp })).rejects.toBeInstanceOf(InvalidBankOtpError);
+    expect(updateVendorProfile).toHaveBeenCalledOnce();
+  });
+
+  it("does not let a code replace the password for accounts that have one", async () => {
+    vi.mocked(findCustomerById).mockResolvedValue({ id: 9, passwordHash: customerHash, deletedAt: null } as never);
+    const verifyEmailOtp = vi.fn(async () => true);
+    await expect(updateVendorAccount(5, { ...bankChange, emailOtp: "123456" }, { verifyEmailOtp })).rejects.toBeInstanceOf(WrongCurrentPasswordError);
+    expect(verifyEmailOtp).not.toHaveBeenCalled();
+  });
+
+  it("sends the code to the linked customer e-mail and refuses for password accounts", async () => {
+    const issue = vi.fn(async () => "123456");
+    await expect(sendBankChangeOtp(5, issue)).resolves.toBe("ay***@gmail.com");
+    vi.mocked(findCustomerById).mockResolvedValue({ id: 9, passwordHash: customerHash, deletedAt: null } as never);
+    await expect(sendBankChangeOtp(5, issue)).rejects.toBeInstanceOf(BankOtpNotApplicableError);
+    expect(issue).toHaveBeenCalledOnce();
+  });
+});
+
 // bkz. mağaza denetimi VU-16.
 describe("verifyVendorCredentials account status", () => {
-  it("reports a suspended vendor as suspended, not banned", async () => {
+  it("lets a suspended vendor into the restricted panel but keeps banned vendors out", async () => {
     vi.mocked(findVendorByEmail).mockResolvedValue(vendor({ status: "suspended", passwordHash: vendorHash, emailVerifiedAt: new Date() }) as never);
-    await expect(verifyVendorCredentials({ email: "a@example.com", password: "eski-kopya-sifre" })).rejects.toBeInstanceOf(VendorSuspendedError);
+    await expect(verifyVendorCredentials({ email: "a@example.com", password: "eski-kopya-sifre" })).resolves.toMatchObject({ status: "suspended" });
 
     vi.mocked(findVendorByEmail).mockResolvedValue(vendor({ status: "banned", passwordHash: vendorHash, emailVerifiedAt: new Date() }) as never);
     await expect(verifyVendorCredentials({ email: "a@example.com", password: "eski-kopya-sifre" })).rejects.toBeInstanceOf(VendorBannedError);
@@ -120,7 +159,7 @@ describe("verifyVendorCredentials account status", () => {
 
   it("still hides the status behind invalid credentials for a wrong password", async () => {
     vi.mocked(findVendorByEmail).mockResolvedValue(vendor({ status: "suspended", passwordHash: vendorHash }) as never);
-    await expect(verifyVendorCredentials({ email: "a@example.com", password: "yanlis" })).rejects.not.toBeInstanceOf(VendorSuspendedError);
+    await expect(verifyVendorCredentials({ email: "a@example.com", password: "yanlis" })).rejects.toThrow();
   });
 });
 

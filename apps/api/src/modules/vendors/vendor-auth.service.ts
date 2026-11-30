@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import { randomBytes, createHash } from "node:crypto";
 import { env } from "../../config/env";
 import { emailButton, emailHeading, emailMuted, escapeHtml, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { maskEmail } from "./vendor-bank-otp";
 import { deleteObject } from "../../lib/storage";
 import { slugify } from "../../lib/slugify";
 import { findCustomerById } from "../auth/auth.repository";
@@ -48,6 +49,8 @@ export class VendorBannedError extends Error {}
 // satıcıya "hesabınız yasaklandı" demek yanıltıcı/rahatsız edici olurdu.
 export class VendorClosedError extends Error {}
 export class WrongCurrentPasswordError extends Error {}
+export class InvalidBankOtpError extends Error {}
+export class BankOtpNotApplicableError extends Error {}
 export class BankAccountOwnerMismatchError extends Error {}
 export class BankAccountConfirmationError extends Error {}
 export class InvalidResetTokenError extends Error {}
@@ -56,10 +59,6 @@ export class VendorNotFoundError extends Error {}
 export class VendorHasOpenOrdersError extends Error {}
 export class VendorHasOpenRefundsError extends Error {}
 export class VendorHasWithdrawableBalanceError extends Error {}
-// bkz. mağaza denetimi VU-16: askıya alma geçicidir; askıdaki satıcıya
-// "yasaklandı" demek yanıltıcıydı. Erişim politikası değişmedi
-// (requireVendor askıdaki satıcıyı yine engeller).
-export class VendorSuspendedError extends Error {}
 export class InvalidTcknError extends Error {}
 export class VendorLegalIdentityLockedError extends Error {
   constructor(readonly fields: LegalIdentityField[]) {
@@ -310,9 +309,8 @@ export async function verifyVendorCredentials(input: VendorLoginInput) {
   if (vendor.status === "closed") {
     throw new VendorClosedError();
   }
-  if (vendor.status === "suspended") {
-    throw new VendorSuspendedError();
-  }
+  // bkz. mağaza denetimi VU-16 (politika varsayılanı): askıdaki satıcı panele
+  // kısıtlı modda girer (bkz. plugins/vendor-access.ts); yasaklı/kapalı giremez.
   if (vendor.status === "banned") {
     throw new VendorBannedError();
   }
@@ -355,8 +353,47 @@ async function verifyBankChangePassword(
   return bcrypt.compare(candidate, vendor.passwordHash);
 }
 
-export async function updateVendorAccount(vendorId: number, input: UpdateVendorProfileInput) {
-  const { currentPassword, newPassword, bankOwnershipConfirmed, ...rest } = input;
+// Banka değişikliği yeniden doğrulaması: şifresi olmayan (Google ile kayıtlı)
+// bireysel satıcıda şifre yerine e-posta kodu kullanılır.
+export type BankChangeAuthMethod = "password" | "email_otp";
+
+export async function bankChangeAuthMethod(
+  vendor: Pick<NonNullable<Awaited<ReturnType<typeof findVendorById>>>, "vendorType" | "customerId">,
+): Promise<BankChangeAuthMethod> {
+  if (vendor.vendorType !== "individual" || !vendor.customerId) return "password";
+  const customer = await findCustomerById(vendor.customerId);
+  return customer && !customer.deletedAt && !customer.passwordHash ? "email_otp" : "password";
+}
+
+// Kodu bağlı MÜŞTERİ e-postasına gönderir (bireysel satıcının kendi e-postası
+// namespaced'dir, gerçek bir kutu değildir). Maskeli adresi döndürür.
+export async function sendBankChangeOtp(vendorId: number, issue: (vendorId: number) => Promise<string>): Promise<string> {
+  const vendor = await findVendorById(vendorId);
+  if (!vendor || (await bankChangeAuthMethod(vendor)) !== "email_otp" || !vendor.customerId) throw new BankOtpNotApplicableError();
+  const customer = await findCustomerById(vendor.customerId);
+  if (!customer) throw new BankOtpNotApplicableError();
+  const code = await issue(vendorId);
+  await sendMail(
+    customer.email,
+    "Banka Hesabı Doğrulama Kodu - Gülüm Şalım",
+    renderEmailLayout(
+      "Banka hesabı değişikliği doğrulama kodunuz",
+      emailHeading("Doğrulama Kodunuz")
+        + `<p>Satıcı hesabınızdaki banka/IBAN değişikliği için doğrulama kodunuz:</p>`
+        + `<p style="font-size:1.6rem;letter-spacing:6px"><strong>${escapeHtml(code)}</strong></p>`
+        + `<p>Kod 10 dakika geçerlidir ve tek kullanımlıktır.</p>`
+        + emailMuted("Bu işlemi siz başlatmadıysanız kodu kimseyle paylaşmayın ve destek ekibimize ulaşın."),
+    ),
+  );
+  return maskEmail(customer.email);
+}
+
+export interface UpdateVendorAccountOptions {
+  verifyEmailOtp?: (code: string) => Promise<boolean>;
+}
+
+export async function updateVendorAccount(vendorId: number, input: UpdateVendorProfileInput, options: UpdateVendorAccountOptions = {}) {
+  const { currentPassword, newPassword, bankOwnershipConfirmed, emailOtp, ...rest } = input;
   const data: Record<string, unknown> = { ...rest };
 
   const vendor = await findVendorById(vendorId);
@@ -379,8 +416,13 @@ export async function updateVendorAccount(vendorId: number, input: UpdateVendorP
   );
 
   if (bankChanged) {
-    const valid = await verifyBankChangePassword(vendor, currentPassword);
-    if (!valid) throw new WrongCurrentPasswordError();
+    if ((await bankChangeAuthMethod(vendor)) === "email_otp") {
+      const valid = emailOtp ? ((await options.verifyEmailOtp?.(emailOtp)) ?? false) : false;
+      if (!valid) throw new InvalidBankOtpError();
+    } else {
+      const valid = await verifyBankChangePassword(vendor, currentPassword);
+      if (!valid) throw new WrongCurrentPasswordError();
+    }
     if (bankOwnershipConfirmed !== true) throw new BankAccountConfirmationError();
 
     if (vendor.vendorType === "individual" && rest.bankAccountHolder) {

@@ -406,6 +406,9 @@ export interface VendorProfile {
   // bkz. mağaza denetimi VB-6: onaydan sonra panelden değiştirilemeyen
   // yasal kimlik alanları (API PATCH'te 409 legal_identity_locked döner).
   lockedLegalFields?: ("storeName" | "fullName" | "taxId" | "legalAddress")[];
+  // Banka değişikliği yeniden doğrulaması: şifre ya da (Google ile kayıtlı,
+  // şifresiz bireysel satıcıda) e-posta kodu.
+  bankChangeAuth?: "password" | "email_otp";
 }
 
 export interface VendorProduct {

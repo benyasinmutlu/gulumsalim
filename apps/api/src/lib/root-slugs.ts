@@ -62,6 +62,8 @@ const LEGACY_CATEGORY_KEYS = [
   "etekler",
   "ceketler",
   "aksesuarlar",
+  // RETIRED_CATEGORY_SLUGS: kaldırılan kategoriler (anasayfaya yönlenir).
+  "ev-yasam",
 ] as const;
 
 export const RESERVED_ROOT_SLUGS: ReadonlySet<string> = new Set<string>([

@@ -16,7 +16,7 @@ import ScrollReveal from "@/components/scroll-reveal";
 import TitleBackgroundIcons from "@/components/title-background-icons";
 import { sectionIcon } from "@/lib/title-icon";
 import LegalPagePrintButton from "@/components/legal-page-print-button";
-import { resolveLegacyCategorySlug } from "@/lib/category-redirects";
+import { legacyCategoryRedirectPath } from "@/lib/category-redirects";
 
 interface CmsPage {
   id: number;
@@ -123,8 +123,8 @@ async function getSectionBySlug(slug: string): Promise<ResolvedHomepageSection |
 // değişirse/aynı içeriğe iki path'ten erişilirse diye açıkça belirtiliyor.
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
-  const redirectedSlug = resolveLegacyCategorySlug(slug);
-  if (redirectedSlug) permanentRedirect(`/${redirectedSlug}`);
+  const redirectPath = legacyCategoryRedirectPath(slug);
+  if (redirectPath) permanentRedirect(redirectPath);
   const canonical = `${SITE_ORIGIN}/${slug}`;
   const page = await getPage(slug);
   if (page) {
@@ -263,8 +263,8 @@ async function SectionPage({ section }: { section: ResolvedHomepageSection }) {
 // şeklinde olmasın direkt /elbiseler olsun") - hiçbiri yoksa 404.
 export default async function CatchAllRoute({ params, searchParams }: Props) {
   const { slug } = await params;
-  const redirectedSlug = resolveLegacyCategorySlug(slug);
-  if (redirectedSlug) permanentRedirect(`/${redirectedSlug}`);
+  const redirectPath = legacyCategoryRedirectPath(slug);
+  if (redirectPath) permanentRedirect(redirectPath);
   const page = await getPage(slug);
 
   if (!page) {

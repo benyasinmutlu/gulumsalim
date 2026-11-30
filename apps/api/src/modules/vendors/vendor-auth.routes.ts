@@ -39,9 +39,13 @@ import {
   InvalidTaxIdFormatError,
   lockedLegalIdentityFields,
   VendorLegalIdentityLockedError,
-  VendorSuspendedError,
   type LegalIdentityField,
+  bankChangeAuthMethod,
+  BankOtpNotApplicableError,
+  InvalidBankOtpError,
+  sendBankChangeOtp,
 } from "./vendor-auth.service";
+import { BankOtpRateLimitedError, issueBankOtp, verifyBankOtp, type BankOtpRedis } from "./vendor-bank-otp";
 
 const LEGAL_IDENTITY_LABELS: Record<LegalIdentityField, string> = {
   storeName: "mağaza (ticari) adı",
@@ -131,15 +135,6 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof VendorBannedError) {
         return reply.status(403).send({ error: { message: "Bu satıcı hesabı yasaklanmış" } });
-      }
-      // bkz. mağaza denetimi VU-16.
-      if (err instanceof VendorSuspendedError) {
-        return reply.status(403).send({
-          error: {
-            code: "vendor_suspended",
-            message: "Satıcı hesabınız geçici olarak askıya alınmış. Ayrıntılar ve bekleyen siparişleriniz için destek ekibimizle iletişime geçin.",
-          },
-        });
       }
       if (err instanceof VendorClosedError) {
         return reply.status(403).send({ error: { message: "Bu satıcı hesabı kapatılmış" } });
@@ -245,7 +240,26 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Satıcı bulunamadı" } });
     }
-    return reply.send(publicVendor(vendor));
+    return reply.send({ ...publicVendor(vendor), bankChangeAuth: await bankChangeAuthMethod(vendor) });
+  });
+
+  // Google ile kayıtlı (şifresiz) bireysel satıcının banka değişikliği için
+  // e-posta doğrulama kodu (bkz. vendor-bank-otp.ts).
+  app.post("/vendor/auth/bank-otp", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
+    const vendorId = request.session.vendorId!;
+    const redis = app.redis as unknown as BankOtpRedis;
+    try {
+      const sentTo = await sendBankChangeOtp(vendorId, (id) => issueBankOtp(redis, id));
+      return reply.send({ sent: true, sentTo });
+    } catch (err) {
+      if (err instanceof BankOtpRateLimitedError) {
+        return reply.status(429).send({ error: { code: "otp_rate_limited", message: "Çok fazla kod istediniz, lütfen 15 dakika sonra tekrar deneyin" } });
+      }
+      if (err instanceof BankOtpNotApplicableError) {
+        return reply.status(400).send({ error: { code: "otp_not_applicable", message: "Banka değişikliğini hesap şifrenizle doğrulayın" } });
+      }
+      throw err;
+    }
   });
 
   // vendor/store.php (Mağaza Profili) + vendor/settings.php (Ayarlar) formlarının
@@ -254,9 +268,15 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
   app.patch("/vendor/auth/me", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const input = updateVendorProfileSchema.parse(request.body);
     try {
-      const vendor = await updateVendorAccount(request.session.vendorId!, input);
-      return reply.send(publicVendor(vendor));
+      const vendorId = request.session.vendorId!;
+      const vendor = await updateVendorAccount(vendorId, input, {
+        verifyEmailOtp: (code) => verifyBankOtp(app.redis as unknown as BankOtpRedis, vendorId, code),
+      });
+      return reply.send({ ...publicVendor(vendor), bankChangeAuth: await bankChangeAuthMethod(vendor) });
     } catch (err) {
+      if (err instanceof InvalidBankOtpError) {
+        return reply.status(400).send({ error: { code: "invalid_email_otp", message: "E-posta doğrulama kodu hatalı veya süresi dolmuş. Yeni kod isteyip tekrar deneyin." } });
+      }
       if (err instanceof WrongCurrentPasswordError) {
         return reply.status(400).send({ error: { code: "reauth_required", message: "Banka veya şifre değişikliği için mevcut şifrenizi doğru girmelisiniz" } });
       }

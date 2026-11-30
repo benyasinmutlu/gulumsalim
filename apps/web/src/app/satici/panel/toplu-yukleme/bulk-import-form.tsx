@@ -183,9 +183,6 @@ export default function BulkImportForm() {
     setError(null);
     try {
       const mq = encodeURIComponent(JSON.stringify(mapping));
-      if (!dryRun && enrichMissing && rowCount > 100) {
-        throw new Error("AI ile tamamlama tek yüklemede en fazla 100 ürün için kullanılabilir.");
-      }
       // AI işlemleri birkaç saniye sürebilir; HTTP isteğini açık tutmak yerine
       // küçük dosyalarda da güvenilir arka plan kuyruğuna bırakılır.
       if (!dryRun && (enrichMissing || rowCount > 1000)) {
@@ -276,7 +273,7 @@ export default function BulkImportForm() {
             <input type="checkbox" checked={enrichMissing} onChange={(event) => setEnrichMissing(event.target.checked)} />
             <span>
               <strong>Eksik alanları AI ile tamamla</strong>
-              <small>Açıklama ve tanınmayan kategori önerileri, onaylı yükleme sırasında en fazla 100 ürün için hazırlanır. Önizleme ek AI çağrısı yapmaz.</small>
+              <small>Açıklama ve tanınmayan kategori önerileri onaylı yükleme sırasında hazırlanır: yüklemedeki ilk 50 ürün (günde en fazla 200) AI ile, kalanı kural tabanlı tamamlanır. Önizleme ek AI çağrısı yapmaz.</small>
             </span>
           </label>
 
