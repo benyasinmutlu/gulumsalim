@@ -63,6 +63,13 @@ export interface CustomerOrderDetail {
     trackingCarrier: string | null;
     trackingNumber: string | null;
     shippedAt: string | null;
+    deliveredAt?: string | null;
+    // bkz. PF-10: 14 günlük cayma (iade) hakkı ve son günü.
+    withdrawal?: {
+      eligible: boolean;
+      reason: "not_delivered" | "expired" | "exempt_category" | null;
+      deadline: string | null;
+    };
   }[];
 }
 

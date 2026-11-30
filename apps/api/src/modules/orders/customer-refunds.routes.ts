@@ -14,7 +14,9 @@ import {
   RefundNotFoundError,
   RefundPhotoLimitError,
   submitReturnTracking,
+  WithdrawalNotAllowedError,
 } from "./customer-refunds.repository";
+import { WITHDRAWAL_REASON_MESSAGE } from "./withdrawal-policy";
 import { createRefundRequestSchema, orderItemIdParamsSchema, refundIdParamsSchema, submitTrackingSchema } from "./customer-refunds.schemas";
 
 // bkz. kullanıcı isteği: "iade süreçlerinde ürün iade edildiğinde satıcıya
@@ -45,6 +47,9 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
         }
         if (err instanceof DuplicateRefundRequestError) {
           return reply.status(409).send({ error: { message: "Bu ürün için zaten bir iade talebiniz var" } });
+        }
+        if (err instanceof WithdrawalNotAllowedError) {
+          return reply.status(409).send({ error: { code: `withdrawal_${err.reason}`, message: WITHDRAWAL_REASON_MESSAGE[err.reason] } });
         }
         throw err;
       }

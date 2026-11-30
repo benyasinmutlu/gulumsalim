@@ -1,6 +1,8 @@
 import { and, desc, eq, gt, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/client";
-import { accountingOutbox, campaigns, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
+import { accountingOutbox, campaigns, categories, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
+import { withdrawalEligibility } from "./withdrawal-policy";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
 import { syncProductToIndex } from "../catalog/search-index.service";
 import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
@@ -678,18 +680,37 @@ export async function findOrderItemsForDetail(orderId: number) {
       trackingCarrier: orderItems.trackingCarrier,
       trackingNumber: orderItems.trackingNumber,
       shippedAt: orderItems.shippedAt,
+      deliveredAt: orderItems.deliveredAt,
+      categorySlug: categories.slug,
+      parentCategorySlug: detailParentCategories.slug,
     })
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
     .innerJoin(products, eq(orderItems.productId, products.id))
     .leftJoin(productVariants, eq(productVariants.id, orderItems.variantId))
     .leftJoin(productImages, and(eq(productImages.productId, products.id), eq(productImages.isPrimary, true)))
+    .leftJoin(categories, eq(products.categoryId, categories.id))
+    .leftJoin(detailParentCategories, eq(categories.parentId, detailParentCategories.id))
     .where(eq(orderItems.orderId, orderId));
-  return rows.map(({ variantLabelSnapshot, variantSize, variantColor, ...row }) => ({
-    ...row,
-    variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
-  }));
+  const now = new Date();
+  return rows.map(({ variantLabelSnapshot, variantSize, variantColor, categorySlug, parentCategorySlug, ...row }) => {
+    // bkz. PF-10: müşteri sipariş detayında cayma (iade) hakkı ve son günü.
+    const withdrawal = withdrawalEligibility({
+      vendorStatus: row.vendorStatus,
+      deliveredAt: row.deliveredAt,
+      categorySlug,
+      parentCategorySlug,
+      now,
+    });
+    return {
+      ...row,
+      variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
+      withdrawal: { eligible: withdrawal.eligible, reason: withdrawal.reason, deadline: withdrawal.deadline?.toISOString() ?? null },
+    };
+  });
 }
+
+const detailParentCategories = alias(categories, "detail_parent_categories");
 
 type OrderRow = typeof orders.$inferSelect;
 
