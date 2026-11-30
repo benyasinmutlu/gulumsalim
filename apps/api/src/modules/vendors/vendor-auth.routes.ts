@@ -36,6 +36,7 @@ import {
   BankAccountOwnerMismatchError,
   BankAccountConfirmationError,
   InvalidTcknError,
+  InvalidTaxIdFormatError,
   lockedLegalIdentityFields,
   VendorLegalIdentityLockedError,
   VendorSuspendedError,
@@ -275,6 +276,9 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
             fields: err.fields,
           },
         });
+      }
+      if (err instanceof InvalidTaxIdFormatError) {
+        return reply.status(400).send({ error: { code: "invalid_tax_id", message: "10 haneli VKN, 11 haneli TCKN veya 16 haneli MERSİS No giriniz" } });
       }
       if (err instanceof InvalidTcknError) {
         return reply.status(400).send({ error: { code: "invalid_tckn", message: "Geçerli bir TC Kimlik No giriniz (bireysel satıcılar için 11 hane)" } });

@@ -26,7 +26,9 @@ describe("vendor auth schemas", () => {
 
   it("keeps profile updates format-only so a legacy stored value can be resent", () => {
     expect(updateVendorProfileSchema.safeParse({ taxId: "12345678901" }).success).toBe(true);
-    expect(updateVendorProfileSchema.safeParse({ taxId: "abc" }).success).toBe(false);
+    // Canlıda 9 haneli eski kayıtlar var; biçim artık yalnız DEĞİŞEN değerde
+    // servis katmanında kontrol edilir (bkz. vendor-taxid-format.test.ts).
+    expect(updateVendorProfileSchema.safeParse({ taxId: "123456789" }).success).toBe(true);
   });
 });
 

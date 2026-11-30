@@ -101,7 +101,9 @@ export const updateVendorProfileSchema = z.object({
     .refine((value) => value === "" || isValidTurkishIban(value), "Geçerli bir Türkiye IBAN'ı giriniz")
     .optional(),
   bankAccountHolder: z.string().trim().max(120).optional(),
-  taxId: taxIdFormatSchema.optional(),
+  // Biçim yalnız DEĞİŞEN değerde kontrol edilir (assertValidChangedTaxId):
+  // form kayıtlı değeri hep yeniden gönderir, eski biçimsiz kayıt kaydetmeyi kilitlemesin.
+  taxId: z.string().trim().max(32).optional(),
   legalAddress: z.string().trim().min(10, "Açık adres giriniz").max(500).optional(),
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10): legalAddress'ten
   // AYRI operasyonel kargo çıkış adresi - customerAddresses (customers.ts)

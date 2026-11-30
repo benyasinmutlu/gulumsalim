@@ -127,7 +127,13 @@ export function classifyLegalIdentityChanges(
 }
 
 // Değişen bir vergi/kimlik numarasının içerik kontrolü (bkz. lib/tckn.ts).
+// Biçim kontrolü de burada: ayarlar formu kayıtlı değeri her kaydetmede
+// yeniden gönderir; canlıda biçime uymayan eski kayıtlar (ör. 9 hane) var
+// ve DEĞİŞMEYEN değer şemada reddedilirse satıcı ayarlarını hiç kaydedemez.
+export class InvalidTaxIdFormatError extends Error {}
+const TAX_ID_FORMAT = /^(?:\d{10}|\d{11}|\d{16})$/;
 export function assertValidChangedTaxId(vendorType: string, taxId: string) {
+  if (!TAX_ID_FORMAT.test(taxId)) throw new InvalidTaxIdFormatError();
   if (!isAcceptableVendorTaxId(vendorType, taxId)) throw new InvalidTcknError();
 }
 
