@@ -1,4 +1,15 @@
 import { FastifyPluginAsync } from "fastify";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "../../db/client";
+import { orders } from "../../db/schema/index";
+import { verifyOrderAccessToken } from "./order-access-token";
+import {
+  cancelOrderItemByCustomer,
+  CustomerCancelItemNotFoundError,
+  CustomerCancelNotAllowedError,
+} from "./customer-cancel.repository";
+import { notifyCustomerItemCancelled, notifyVendorItemCancelledByCustomer } from "./cancellation-notifications";
 import { InvalidImageError, saveImage } from "../../lib/image-upload";
 import { deleteObject } from "../../lib/storage";
 import {
@@ -24,7 +35,62 @@ import { createRefundRequestSchema, orderItemIdParamsSchema, refundIdParamsSchem
 // panelinden olacak" - müşteri talebi açar+fotoğraf ekler, satıcı panelinde
 // onaylanır/reddedilir (bkz. vendor-orders.routes.ts), onaylanınca müşteri
 // kargo takip kodunu buradan girer.
+const customerCancelParamsSchema = z.object({
+  orderNumber: z.string().trim().min(1).max(64),
+  orderItemId: z.coerce.number().int().positive(),
+});
+const customerCancelBodySchema = z.object({ access: z.string().trim().max(128).optional() }).strict();
+
 const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
+  // bkz. satın alma denetimi PF-9: kargoya verilmeden önce müşteri iptali.
+  // Yetki: oturumdaki müşterinin kendi siparişi ya da (misafir) ödeme
+  // dönüşünde verilen imzalı sipariş erişim anahtarı. Yalnız e-posta ile
+  // sipariş sorgulamak iptal yetkisi VERMEZ.
+  app.post(
+    "/orders/:orderNumber/items/:orderItemId/cancel",
+    { preHandler: [app.csrfProtection] },
+    async (request, reply) => {
+      const { orderNumber, orderItemId } = customerCancelParamsSchema.parse(request.params);
+      const { access } = customerCancelBodySchema.parse(request.body ?? {});
+      const [order] = await db
+        .select({ customerId: orders.customerId })
+        .from(orders)
+        .where(eq(orders.orderNumber, orderNumber))
+        .limit(1);
+      const sessionOwns = Boolean(order && request.session.customerId && order.customerId === request.session.customerId);
+      if (!order || (!sessionOwns && !verifyOrderAccessToken(orderNumber, access))) {
+        return reply.status(404).send({ error: { message: "Sipariş bulunamadı" } });
+      }
+      let result: Awaited<ReturnType<typeof cancelOrderItemByCustomer>>;
+      try {
+        result = await cancelOrderItemByCustomer(orderNumber, orderItemId);
+      } catch (err) {
+        if (err instanceof CustomerCancelItemNotFoundError) {
+          return reply.status(404).send({ error: { message: "Sipariş kalemi bulunamadı" } });
+        }
+        if (err instanceof CustomerCancelNotAllowedError) {
+          return reply.status(409).send({ error: { message: err.message } });
+        }
+        throw err;
+      }
+      const info = {
+        vendorId: result.item.vendorId,
+        customerId: result.customerId,
+        orderNumber: result.orderNumber,
+        productNameSnapshot: result.item.productNameSnapshot,
+        quantity: result.item.quantity,
+        total: result.item.total,
+        paidAmount: result.item.paidAmount,
+      };
+      void Promise.allSettled([notifyCustomerItemCancelled(info, "customer"), notifyVendorItemCancelledByCustomer(info)]).then((results) => {
+        for (const failed of results.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {
+          request.log.warn({ err: failed.reason, orderItemId }, "Müşteri iptali bildirimi gönderilemedi");
+        }
+      });
+      return reply.send({ item: { id: result.item.id, vendorStatus: result.item.vendorStatus, cancelledAt: result.item.cancelledAt } });
+    },
+  );
+
   app.get("/refunds", { preHandler: app.requireCustomer }, async (request, reply) => {
     return reply.send(await listCustomerRefunds(request.session.customerId!));
   });

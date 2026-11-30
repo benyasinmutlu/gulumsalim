@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { campaignScopeEnum, campaignTypeEnum, couponTypeEnum, orderRefundStatusEnum, orderStatusEnum, paymentStatusEnum, shipmentDirectionEnum, shipmentStatusEnum } from "./enums";
 import { customers } from "./customers";
 import { products, productVariants } from "./catalog";
@@ -26,8 +26,17 @@ export const coupons = pgTable("coupons", {
   // göstereceğini admin seçer - birden fazla aktif kupon olabilir, kartta
   // hepsini listelemek yerine admin'in öne çıkardığı TEK kupon gösterilir.
   isFeatured: boolean("is_featured").notNull().default(false),
+  // Kişiye özel kupon (ör. alışveriş sonrası %5 ödül kuponu): doluysa
+  // yalnız bu müşteri kullanabilir. Admin kuponlarında null.
+  customerId: bigint("customer_id", { mode: "number" }).references(() => customers.id),
+  // Ödül kuponunu doğuran sipariş. UNIQUE: aynı sipariş için ikinci ödül
+  // kuponu üretilemez (ödeme geçişi tekrarlansa bile). Kaynak sipariş
+  // tamamen iptal/iade olursa kupon kullanılamaz.
+  sourceOrderId: bigint("source_order_id", { mode: "number" }).references((): AnyPgColumn => orders.id),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
+  sourceOrderUnique: uniqueIndex("uniq_coupons_source_order").on(table.sourceOrderId),
+  customerIdx: index("idx_coupons_customer").on(table.customerId),
   valueCheck: check("coupon_value_check", sql`(${table.type} = 'percent' AND ${table.value} > 0 AND ${table.value} <= 100) OR (${table.type} = 'fixed' AND ${table.value} > 0)`),
   minimumCheck: check("coupon_minimum_check", sql`${table.minOrderAmount} IS NULL OR ${table.minOrderAmount} > 0`),
   usageCheck: check("coupon_usage_check", sql`${table.maxUsesPerCustomer} > 0 AND ${table.usedCount} >= 0 AND (${table.maxUsesTotal} IS NULL OR (${table.maxUsesTotal} > 0 AND ${table.usedCount} <= ${table.maxUsesTotal}))`),
@@ -294,7 +303,8 @@ export const orderRefunds = pgTable("order_refunds", {
   // talebi; vendor_cancel = satıcının ÖDENMİŞ bir kalemi iptal etmesiyle
   // doğan iade yükümlülüğü (iade kargosu yok, doğrudan admin para iadesi
   // kuyruğuna "item_received" olarak düşer); admin = ileride admin kaynaklı
-  // iadeler için ayrıldı.
+  // iadeler için ayrıldı; customer_cancel = müşterinin kargodan önce ödenmiş
+  // kalemi iptal etmesi (bkz. PF-9, vendor_cancel ile aynı akış).
   source: text("source").notNull().default("customer"),
   // "refunding" sırasında iyzico'ya İSTENEN tutar ve bu isteğe ait
   // conversationId; "refunded" olunca imzalı sağlayıcı yanıtıyla doğrulanmış
@@ -308,7 +318,7 @@ export const orderRefunds = pgTable("order_refunds", {
   activeRequestUnique: uniqueIndex("uniq_active_refund_per_order_item")
     .on(table.orderItemId)
     .where(sql`${table.status} <> 'rejected'`),
-  sourceCheck: check("order_refund_source_check", sql`${table.source} IN ('customer', 'vendor_cancel', 'admin')`),
+  sourceCheck: check("order_refund_source_check", sql`${table.source} IN ('customer', 'vendor_cancel', 'admin', 'customer_cancel')`),
   refundedAmountCheck: check("order_refund_amount_check", sql`${table.refundedAmount} IS NULL OR ${table.refundedAmount} > 0`),
 }));
 

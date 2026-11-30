@@ -257,9 +257,16 @@ const VENDOR_CANCEL_REFUND_REASON = "Satıcı, ödemesi alınmış kalemi kargoy
 // (tutar tavanı ve belirsiz-sonuç korumasıyla) tetikler.
 // bkz. satıcı denetimi VB-1: admin iptali de aynı yükümlülüğü açar; kaynak
 // ('admin') ve gerekçe çağırana göre değişir.
+// bkz. PF-9: müşteri de kargodan önce iptal edebilir ('customer_cancel').
 export interface ItemCancellationRefund {
-  source: "vendor_cancel" | "admin";
+  source: "vendor_cancel" | "admin" | "customer_cancel";
   reason: string;
+}
+
+export function cancelledByForRefundSource(source: ItemCancellationRefund["source"]): "vendor" | "admin" | "customer" {
+  if (source === "admin") return "admin";
+  if (source === "customer_cancel") return "customer";
+  return "vendor";
 }
 
 const VENDOR_CANCEL_REFUND: ItemCancellationRefund = { source: "vendor_cancel", reason: VENDOR_CANCEL_REFUND_REASON };
@@ -300,7 +307,7 @@ async function recordPaidItemCancellation(
     paidAmount: item.paidAmount,
     cancelledAt,
     refundId: refund?.id ?? null,
-    cancelledBy: refundInfo.source === "admin" ? "admin" : "vendor",
+    cancelledBy: cancelledByForRefundSource(refundInfo.source),
   }));
 }
 

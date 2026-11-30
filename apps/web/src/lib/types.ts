@@ -64,6 +64,8 @@ export interface CustomerOrderDetail {
     trackingNumber: string | null;
     shippedAt: string | null;
     deliveredAt?: string | null;
+    // bkz. PF-9: kargoya verilmeden önce müşteri iptal edebilir mi.
+    customerCancellable?: boolean;
     // bkz. PF-10: 14 günlük cayma (iade) hakkı ve son günü.
     withdrawal?: {
       eligible: boolean;
@@ -1343,7 +1345,7 @@ export interface AdminContentAnalyticsData {
 
 // customer: müşteri iade talebi; vendor_cancel: satıcının ödenmiş kalemi
 // kargolamadan iptal etmesiyle açılan iade yükümlülüğü (iade kargosu yok).
-export type RefundSource = "customer" | "vendor_cancel" | "admin";
+export type RefundSource = "customer" | "vendor_cancel" | "admin" | "customer_cancel";
 
 export interface AdminRefundRow {
   id: number;

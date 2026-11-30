@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import { apiFetchJson, ApiError } from "@/lib/api";
 import type { CustomerOrderDetail, CustomerRefund } from "@/lib/types";
 import RefundSection from "./refund-section";
+import CancelItemButton from "./cancel-item-button";
 
 interface Props {
   params: Promise<{ orderNumber: string }>;
@@ -137,6 +138,9 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
                 <div className="order-item-tracking">
                   <i className="fas fa-truck" /> {item.trackingCarrier} — {item.trackingNumber}
                 </div>
+              )}
+              {item.customerCancellable && (
+                <CancelItemButton orderNumber={order.orderNumber} orderItemId={item.id} productName={item.productNameSnapshot} />
               )}
             </div>
             <div className="order-item-price">{Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</div>

@@ -1,8 +1,9 @@
 import { and, desc, eq, gt, gte, inArray, isNotNull, lt, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/client";
-import { accountingOutbox, campaigns, categories, coupons, customers, orderItems, orders, productImages, productVariants, products, vendors } from "../../db/schema/index";
+import { accountingOutbox, campaigns, categories, coupons, customers, orderItems, orders, productImages, productVariants, products, shipments, vendors } from "../../db/schema/index";
 import { withdrawalEligibility } from "./withdrawal-policy";
+import { isCustomerCancellable } from "./customer-cancel.repository";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
 import { syncProductToIndex } from "../catalog/search-index.service";
 import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
@@ -683,6 +684,8 @@ export async function findOrderItemsForDetail(orderId: number) {
       deliveredAt: orderItems.deliveredAt,
       categorySlug: categories.slug,
       parentCategorySlug: detailParentCategories.slug,
+      // bkz. PF-9: PTT ön kabulü oluşmuş kalem müşteri tarafından iptal edilemez.
+      shipmentProviderStatus: shipments.providerStatus,
     })
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
@@ -691,6 +694,7 @@ export async function findOrderItemsForDetail(orderId: number) {
     .leftJoin(productImages, and(eq(productImages.productId, products.id), eq(productImages.isPrimary, true)))
     .leftJoin(categories, eq(products.categoryId, categories.id))
     .leftJoin(detailParentCategories, eq(categories.parentId, detailParentCategories.id))
+    .leftJoin(shipments, eq(shipments.id, orderItems.shipmentId))
     .where(eq(orderItems.orderId, orderId));
   const now = new Date();
   return rows.map(({ variantLabelSnapshot, variantSize, variantColor, categorySlug, parentCategorySlug, ...row }) => {
@@ -735,7 +739,16 @@ async function discountLabelFor(row: Pick<OrderRow, "couponId" | "campaignId" | 
 // bir alan listesidir. paymentRef, iyzico form içeriği, idempotency
 // anahtarı/özeti ve sözleşme snapshot'ı (satıcı TCKN/adresi içerir) dönmez.
 async function toCustomerOrderView(row: OrderRow) {
-  const [items, discountLabel] = await Promise.all([findOrderItemsForDetail(row.id), discountLabelFor(row)]);
+  const [detailItems, discountLabel] = await Promise.all([findOrderItemsForDetail(row.id), discountLabelFor(row)]);
+  const items = detailItems.map(({ shipmentProviderStatus, ...item }) => ({
+    ...item,
+    // bkz. PF-9: kargoya verilmeden önce müşteri iptali.
+    customerCancellable: isCustomerCancellable({
+      paymentStatus: row.paymentStatus,
+      vendorStatus: item.vendorStatus,
+      shipmentProviderStatus,
+    }),
+  }));
   return {
     id: row.id,
     orderNumber: row.orderNumber,
