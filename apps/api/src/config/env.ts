@@ -100,6 +100,24 @@ const envSchema = z.object({
   // Geç kargo cezasının yürürlük anı (bu andan önce ödenen siparişlere ceza
   // yazılmaz). Boşsa vendors/late-shipment-penalty.ts varsayılanı (2026-12-01).
   LATE_SHIPMENT_PENALTY_EFFECTIVE_FROM: z.preprocess((value) => (value === "" ? undefined : value), z.coerce.date().optional()),
+
+  // Satıcıya kullandıkça öde yapay zekâ video üretimi (fal.ai, bkz.
+  // modules/ai-media). FAL_KEY ve FAL_MAGI_PRICE_USD_PER_SECOND birlikte
+  // tanımlı değilse özellik kapalıdır. Anahtar ASLA loglanmaz.
+  FAL_KEY: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(10).optional()),
+  FAL_MAGI_ENDPOINT: z.string().trim().regex(/^[a-z0-9-]+\/[a-z0-9._\/-]+$/).default("fal-ai/magi-2/image-to-video"),
+  // fal fiyatı (USD / saniye video). fal yanıtı maliyet döndürmediği için
+  // satıcıdan alınan tutar bu değerden hesaplanır; fal faturasıyla düzenli
+  // karşılaştırılmalı (admin "Yapay Zekâ" ekranı maliyet/tahsilat gösterir).
+  FAL_MAGI_PRICE_USD_PER_SECOND: z.preprocess((value) => (value === "" ? undefined : value), z.coerce.number().positive().max(10).optional()),
+  FAL_MAGI_DURATION_SECONDS: z.coerce.number().int().min(1).max(30).default(5),
+  // Model girdisine eklenecek ek alanlar (JSON nesnesi), ör. {"resolution":"720p"}.
+  FAL_MAGI_EXTRA_INPUT: z.preprocess((value) => (value === "" ? undefined : value), z.string().max(2000).optional()),
+  FX_USD_TRY_FALLBACK: z.preprocess((value) => (value === "" ? undefined : value), z.coerce.number().positive().max(10_000).optional()),
+  AI_CHARGE_MARKUP: z.coerce.number().min(1).max(10).default(1.5),
+  AI_VENDOR_MONTHLY_CAP_TRY: z.coerce.number().min(0).max(1_000_000).default(300),
+  AI_VENDOR_MAX_ACTIVE_JOBS: z.coerce.number().int().min(1).max(10).default(2),
+  AI_PLATFORM_DAILY_JOB_CAP: z.coerce.number().int().min(0).max(100_000).default(100),
 }).superRefine((value, ctx) => {
   if (value.NODE_ENV === "production" && !value.MFA_ENC_KEY) {
     ctx.addIssue({

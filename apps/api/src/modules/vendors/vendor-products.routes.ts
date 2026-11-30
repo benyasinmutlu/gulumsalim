@@ -752,7 +752,8 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       const buffer = await file.toBuffer();
       const url = await saveVideo(`videos/${request.session.vendorId}`, buffer, file.mimetype);
       storedUrl = url;
-      const updated = await updateVendorProduct(request.session.vendorId!, id, { videoUrl: url });
+      // Elle yüklenen video yapay zekâ etiketi taşımaz (bkz. products.video_ai_generated).
+      const updated = await updateVendorProduct(request.session.vendorId!, id, { videoUrl: url, videoAiGenerated: false });
       if (previousVideo && previousVideo !== url) deleteObject(previousVideo).catch(() => {}); // eski videoyu temizle
       return reply.status(201).send(updated);
     } catch (err) {
@@ -773,7 +774,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     if (!product) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }
-    await updateVendorProduct(request.session.vendorId!, id, { videoUrl: null });
+    await updateVendorProduct(request.session.vendorId!, id, { videoUrl: null, videoAiGenerated: false });
     if (product.videoUrl) deleteObject(product.videoUrl).catch(() => {}); // videoyu depodan da sil
     return reply.send({ ok: true });
   });

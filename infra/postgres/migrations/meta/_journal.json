@@ -568,6 +568,13 @@
       "when": 1796037718104,
       "tag": "0080_customer_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1796037788830,
+      "tag": "0081_ai_generation_jobs",
+      "breakpoints": true
     }
   ]
 }

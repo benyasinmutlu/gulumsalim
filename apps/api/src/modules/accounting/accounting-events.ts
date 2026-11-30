@@ -166,6 +166,22 @@ export interface VendorAdjustmentReversedPayload {
   currency: Currency;
 }
 
+// Satıcıya kesilen kullandıkça öde yapay zekâ ücreti (bkz. modules/ai-media).
+// chargeTry satıcının ödemesinden düşülür; costTry platformun fal.ai maliyeti
+// (TL karşılığı), fark platform hizmet geliridir.
+export interface AiUsageChargedPayload {
+  jobId: number;
+  vendorId: number;
+  productId: number | null;
+  model: string;
+  costUsd: string;
+  fxRate: string;
+  costTry: string;
+  chargeTry: string;
+  chargedAt: string;
+  currency: Currency;
+}
+
 export interface AccountingEventPayloadMap {
   "order.paid": OrderPaidPayload;
   "order_item.cancelled_after_payment": OrderItemCancelledAfterPaymentPayload;
@@ -175,6 +191,7 @@ export interface AccountingEventPayloadMap {
   "payment.orphaned": PaymentOrphanedPayload;
   "vendor_adjustment.recorded": VendorAdjustmentRecordedPayload;
   "vendor_adjustment.reversed": VendorAdjustmentReversedPayload;
+  "ai_usage.charged": AiUsageChargedPayload;
 }
 
 export interface AccountingEventInput<T extends AccountingEventType = AccountingEventType> {
@@ -198,6 +215,7 @@ export const accountingIdempotencyKey = {
   paymentOrphaned: (orderId: number, paymentId: string | null) => `payment.orphaned:${orderId}:${paymentId ?? "unknown"}`,
   vendorAdjustmentRecorded: (adjustmentId: number) => `vendor_adjustment.recorded:${adjustmentId}`,
   vendorAdjustmentReversed: (adjustmentId: number) => `vendor_adjustment.reversed:${adjustmentId}`,
+  aiUsageCharged: (jobId: number) => `ai_usage.charged:${jobId}`,
 };
 
 export function vendorAdjustmentRecordedEvent(input: {
@@ -265,6 +283,40 @@ export function vendorAdjustmentReversedEvent(input: {
       reversedByAdminId: input.reversedByAdminId,
       reason: input.reason,
       reversedAt: iso(input.reversedAt),
+      currency: "TRY",
+    },
+  };
+}
+
+export function aiUsageChargedEvent(input: {
+  jobId: number;
+  vendorId: number;
+  productId: number | null;
+  model: string;
+  costUsd: string;
+  fxRate: string;
+  costTry: string;
+  chargeTry: string;
+  chargedAt: Date;
+}): AccountingEventInput<"ai_usage.charged"> {
+  return {
+    eventType: "ai_usage.charged",
+    aggregateType: "ai_generation_job",
+    aggregateId: input.jobId,
+    orderId: null,
+    vendorId: input.vendorId,
+    idempotencyKey: accountingIdempotencyKey.aiUsageCharged(input.jobId),
+    initialStatus: "pending",
+    payload: {
+      jobId: input.jobId,
+      vendorId: input.vendorId,
+      productId: input.productId,
+      model: input.model,
+      costUsd: input.costUsd,
+      fxRate: input.fxRate,
+      costTry: exactMoney(input.costTry),
+      chargeTry: exactMoney(input.chargeTry),
+      chargedAt: input.chargedAt.toISOString(),
       currency: "TRY",
     },
   };

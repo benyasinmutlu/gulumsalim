@@ -63,6 +63,10 @@ export const products = pgTable("products", {
   // Ürün tanıtım videosu (opsiyonel) - satıcı panelinden yüklenir, S3'e gider,
   // ürün detay sayfasında oynatılır. Nullable: çoğu üründe olmayacak.
   videoUrl: text("video_url"),
+  // Video platformun yapay zekâ üretimiyle (fal.ai) mi oluşturuldu? Ürün
+  // sayfasında "Yapay zekâ ile üretildi" etiketi bu bayrakla gösterilir
+  // (yanıltıcı ürün sunumu kuralı). Elle yüklenen video bayrağı sıfırlar.
+  videoAiGenerated: boolean("video_ai_generated").notNull().default(false),
   // bkz. kullanıcı isteği: "admin paneli ve satıcı paneli üzerinden her
   // ürüne ... kargo ... düzenleyeceğimiz alanlar olsun". Site genelinde tek
   // bir kargo ücreti/ücretsiz kargo eşiği zaten settings'te var (bkz.

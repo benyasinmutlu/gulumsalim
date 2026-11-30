@@ -36,6 +36,7 @@ export async function listVendorProducts(vendorId: number) {
       basePrice: products.basePrice,
       compareAtPrice: products.compareAtPrice,
       videoUrl: products.videoUrl,
+      videoAiGenerated: products.videoAiGenerated,
       freeShipping: products.freeShipping,
       isSecondHand: products.isSecondHand,
       condition: products.condition,
@@ -121,6 +122,7 @@ interface ProductWriteInput {
   hasDefect?: boolean;
   defectDescription?: string;
   videoUrl?: string | null;
+  videoAiGenerated?: boolean;
   stock?: number;
   sizeChart?: ProductSizeChartInput;
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10) - bkz. catalog.ts yorumu.

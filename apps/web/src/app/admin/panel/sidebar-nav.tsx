@@ -79,6 +79,10 @@ export default function AdminSidebarNav() {
           <span>Ödemeler</span>
           <AdminUnreadBadge kind="pendingPayouts" />
         </Link>
+        <Link href="/admin/panel/yapay-zeka" className={cls("/admin/panel/yapay-zeka")}>
+          <i className="fas fa-magic" />
+          <span>Yapay Zekâ Kullanımı</span>
+        </Link>
         <Link href="/admin/panel/satici-mesajlari" className={cls("/admin/panel/satici-mesajlari")}>
           <i className="fas fa-comments" />
           <span>Satıcı Mesajları</span>

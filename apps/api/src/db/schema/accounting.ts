@@ -21,8 +21,10 @@ export const ACCOUNTING_EVENT_TYPES = [
   // borç kaydı; iptalinde ters kayıt.
   "vendor_adjustment.recorded",
   "vendor_adjustment.reversed",
+  // Satıcıya kullandıkça öde yapay zekâ ücreti (bkz. modules/ai-media).
+  "ai_usage.charged",
 ] as const;
-export const ACCOUNTING_AGGREGATE_TYPES = ["order", "order_item", "refund", "payout", "vendor_adjustment"] as const;
+export const ACCOUNTING_AGGREGATE_TYPES = ["order", "order_item", "refund", "payout", "vendor_adjustment", "ai_generation_job"] as const;
 // pending: işlenmeyi bekliyor | processing: bir worker lease ile işliyor |
 // done: sağlayıcıya yansıdı | failed: kalıcı hata, admin incelemeli |
 // unknown_outcome: dış çağrının sonucu belirsiz, tekrar göndermeden ÖNCE
