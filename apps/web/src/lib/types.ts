@@ -1206,8 +1206,36 @@ export interface AdminOrderDetail extends AdminOrderRow {
     shippedAt: string | null;
     // bkz. satıcı denetimi VB-1/VB-5: PTT kayıt durumu (shipment yoksa null).
     shipmentProviderStatus: string | null;
+    paidAmount?: string | null;
+    campaignDiscount?: string;
+    // Bu kaleme yazılmış satıcı kesintileri (geç kargo / aldatıcı satış cezası).
+    adjustments?: AdminItemAdjustment[];
   }[];
 }
+
+export interface AdminItemAdjustment {
+  id: number;
+  orderItemId: number | null;
+  kind: "late_shipment_penalty" | "deception_penalty" | "ai_usage" | "refund_clawback" | "manual";
+  amount: string;
+  status: "open" | "settled" | "reversed";
+  reason: string;
+  createdAt: string;
+}
+
+export const VENDOR_ADJUSTMENT_KIND_LABEL: Record<AdminItemAdjustment["kind"], string> = {
+  late_shipment_penalty: "Geç kargo cezası",
+  deception_penalty: "Aldatıcı satış cezası",
+  ai_usage: "Yapay zekâ kullanım bedeli",
+  refund_clawback: "İade geri alımı",
+  manual: "Elle kesinti",
+};
+
+export const VENDOR_ADJUSTMENT_STATUS_LABEL: Record<AdminItemAdjustment["status"], string> = {
+  open: "Mahsup bekliyor",
+  settled: "Hakedişten düşüldü",
+  reversed: "İptal edildi",
+};
 
 // POST /admin/order-items/:id/cancel yanıtı.
 export interface AdminCancelOrderItemResult {

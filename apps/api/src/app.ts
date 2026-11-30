@@ -49,6 +49,7 @@ import adminCategoriesRoutes from "./modules/admin/admin-categories.routes";
 import adminProductsRoutes from "./modules/admin/admin-products.routes";
 import adminCustomersRoutes from "./modules/admin/admin-customers.routes";
 import adminOrdersRoutes from "./modules/admin/admin-orders.routes";
+import adminVendorAdjustmentsRoutes from "./modules/admin/admin-vendor-adjustments.routes";
 import adminRefundsRoutes from "./modules/admin/admin-refunds.routes";
 import adminContactMessagesRoutes from "./modules/admin/admin-contact-messages.routes";
 import messagingRoutes from "./modules/messaging/messaging.routes";
@@ -158,6 +159,7 @@ export function buildApp() {
   app.register(adminProductsRoutes);
   app.register(adminCustomersRoutes);
   app.register(adminOrdersRoutes);
+  app.register(adminVendorAdjustmentsRoutes);
   app.register(adminRefundsRoutes);
   app.register(adminContactMessagesRoutes);
   app.register(messagingRoutes);

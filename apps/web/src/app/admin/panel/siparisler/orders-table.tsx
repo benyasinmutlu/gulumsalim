@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
-import type { AdminCancelOrderItemResult, AdminOrderDetail, AdminOrderRow } from "@/lib/types";
+import { VENDOR_ADJUSTMENT_KIND_LABEL, VENDOR_ADJUSTMENT_STATUS_LABEL, type AdminCancelOrderItemResult, type AdminItemAdjustment, type AdminOrderDetail, type AdminOrderRow } from "@/lib/types";
 
 const STATUS_LABEL: Record<string, string> = {
   pending: "Beklemede",
@@ -131,6 +131,49 @@ export default function OrdersTable() {
       setCancelNotice({ kind: "error", text: err instanceof ClientApiError ? err.message : "Kalem iptal edilemedi" });
     } finally {
       setCancellingItemId(null);
+    }
+  }
+
+  // Satıcı sözleşmesi §9: müşteriyi aldatma odaklı satışta kalemin ödenen
+  // tutarının %100'ü ceza olarak satıcının hakedişinden düşülür.
+  async function applyDeceptionPenalty(item: AdminOrderDetail["items"][number]) {
+    if (!selected) return;
+    const amount = item.paidAmount ?? item.total;
+    const reason = window.prompt(`"${item.productNameSnapshot}" için aldatıcı satış cezası gerekçesi (satıcıya bildirilir, işlem loguna yazılır):`);
+    if (reason === null) return;
+    if (reason.trim().length < 10) {
+      setCancelNotice({ kind: "error", text: "Ceza gerekçesi en az 10 karakter olmalıdır." });
+      return;
+    }
+    if (!window.confirm(`Satıcının hakedişinden ${formatMoney(amount)} (kalem tutarının %100'ü) aldatıcı satış cezası düşülecek. Devam edilsin mi?`)) return;
+    setCancellingItemId(item.id);
+    setCancelNotice(null);
+    try {
+      await mutateJson(`/admin/order-items/${item.id}/deception-penalty`, "POST", { reason: reason.trim() });
+      setCancelNotice({ kind: "success", text: "Aldatıcı satış cezası kaydedildi; bir sonraki hakedişten düşülecek." });
+      setSelected(await fetchJson<AdminOrderDetail>(`/admin/orders/${selected.id}`));
+    } catch (err) {
+      setCancelNotice({ kind: "error", text: err instanceof ClientApiError ? err.message : "Ceza kaydedilemedi" });
+    } finally {
+      setCancellingItemId(null);
+    }
+  }
+
+  async function reverseAdjustment(adjustment: AdminItemAdjustment) {
+    if (!selected) return;
+    const reason = window.prompt(`${VENDOR_ADJUSTMENT_KIND_LABEL[adjustment.kind]} (${formatMoney(adjustment.amount)}) iptal gerekçesi:`);
+    if (reason === null) return;
+    if (reason.trim().length < 10) {
+      setCancelNotice({ kind: "error", text: "İptal gerekçesi en az 10 karakter olmalıdır." });
+      return;
+    }
+    setCancelNotice(null);
+    try {
+      await mutateJson(`/admin/vendor-adjustments/${adjustment.id}/reverse`, "POST", { reason: reason.trim() });
+      setCancelNotice({ kind: "success", text: "Kesinti iptal edildi; mahsup edilen tutar satıcının bakiyesine geri yazıldı." });
+      setSelected(await fetchJson<AdminOrderDetail>(`/admin/orders/${selected.id}`));
+    } catch (err) {
+      setCancelNotice({ kind: "error", text: err instanceof ClientApiError ? err.message : "Kesinti iptal edilemedi" });
     }
   }
 
@@ -458,6 +501,16 @@ export default function OrdersTable() {
                             {item.shipmentProviderStatus && PTT_REGISTERED_STATUSES.has(item.shipmentProviderStatus) && (
                               <div style={{ color: "var(--admin-text-muted)" }}>PTT kaydı var</div>
                             )}
+                            {(item.adjustments ?? []).map((adjustment) => (
+                              <div key={adjustment.id} style={{ marginTop: 4, color: adjustment.status === "reversed" ? "var(--admin-text-muted)" : "var(--admin-error)" }}>
+                                {VENDOR_ADJUSTMENT_KIND_LABEL[adjustment.kind]}: {formatMoney(adjustment.amount)} ({VENDOR_ADJUSTMENT_STATUS_LABEL[adjustment.status]})
+                                {adjustment.status !== "reversed" && (
+                                  <button type="button" className="admin-btn admin-btn-secondary admin-btn-sm" style={{ marginLeft: 6 }} onClick={() => reverseAdjustment(adjustment)}>
+                                    İptal Et
+                                  </button>
+                                )}
+                              </div>
+                            ))}
                           </td>
                           <td style={{ textAlign: "right" }}>
                             {selected.paymentStatus === "paid" && CANCELLABLE_ITEM_STATUSES.has(item.vendorStatus) && (
@@ -468,6 +521,19 @@ export default function OrdersTable() {
                                 onClick={() => cancelItem(item)}
                               >
                                 {cancellingItemId === item.id ? "İptal ediliyor..." : "Kalemi İptal Et"}
+                              </button>
+                            )}
+                            {selected.paymentStatus === "paid"
+                              && !(item.adjustments ?? []).some((adjustment) => adjustment.kind === "deception_penalty" && adjustment.status !== "reversed") && (
+                              <button
+                                type="button"
+                                className="admin-btn admin-btn-secondary admin-btn-sm"
+                                style={{ marginLeft: 6 }}
+                                disabled={cancellingItemId !== null}
+                                title="Müşteriyi aldatma odaklı satış: kalem tutarının %100'ü satıcının hakedişinden düşülür"
+                                onClick={() => applyDeceptionPenalty(item)}
+                              >
+                                Aldatıcı Satış Cezası
                               </button>
                             )}
                           </td>
