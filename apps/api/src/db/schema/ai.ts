@@ -20,7 +20,8 @@ export const aiGenerationJobs = pgTable(
   {
     id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
     vendorId: bigint("vendor_id", { mode: "number" }).notNull().references(() => vendors.id),
-    productId: bigint("product_id", { mode: "number" }).notNull().references(() => products.id),
+    // Ürün silinirse ücret kaydı kalır (muhasebe izi); bağ boşa düşer.
+    productId: bigint("product_id", { mode: "number" }).references(() => products.id, { onDelete: "set null" }),
     kind: text("kind").notNull().default("product_video"),
     model: text("model").notNull(),
     status: text("status").notNull().default("pending"),

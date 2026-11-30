@@ -9,6 +9,7 @@ import { startOrderReconciliationJob } from "./modules/orders/order-reconciliati
 import { startPaymentPostmortemJob } from "./modules/orders/payment-postmortem.scheduler";
 import { startPttTrackingScheduler, stopPttTrackingScheduler } from "./modules/shipping/ptt-tracking.scheduler";
 import { startAccountingDrainer, stopAccountingDrainer } from "./modules/accounting/accounting-drainer";
+import { startAiMediaJob } from "./modules/ai-media/ai-media.scheduler";
 
 const app = buildApp();
 
@@ -38,6 +39,7 @@ const host = process.env.API_HOST ?? "127.0.0.1";
 
 let orderReconcileJob: { stop: () => void } | null = null;
 let paymentPostmortemJob: { stop: () => void } | null = null;
+let aiMediaJob: { stop: () => void } | null = null;
 
 app
   .listen({ port: env.PORT, host })
@@ -50,6 +52,9 @@ app
     // Muhasebe outbox worker'ı: ACCOUNTING_ENABLED=true ve kayıtlı bir
     // sağlayıcı yoksa no-op (olaylar yine de iş transaction'larında yazılır).
     startAccountingDrainer(app.log);
+    // Satıcı yapay zekâ video üretimlerini (fal.ai kuyruğu) yoklar; özellik
+    // kapalıyken yalnız eski devam eden işleri ücretsiz kapatır.
+    aiMediaJob = startAiMediaJob(app);
   })
   .catch((err) => {
     app.log.error(err);
@@ -72,6 +77,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
     stopAccountingDrainer();
     orderReconcileJob?.stop();
     paymentPostmortemJob?.stop();
+    aiMediaJob?.stop();
     Promise.all([app.close(), stopBulkImportWorker()])
       .then(() => {
         clearTimeout(timer);

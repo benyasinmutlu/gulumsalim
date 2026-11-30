@@ -1,5 +1,5 @@
 {
-  "id": "5d9e3646-97ca-4445-b35d-1e4053eaf807",
+  "id": "29ebe341-d0fa-4f65-b75f-70839b4717af",
   "prevId": "430e2905-5775-486c-88bb-fb642b086e78",
   "version": "7",
   "dialect": "postgresql",
@@ -8544,7 +8544,7 @@
           "name": "product_id",
           "type": "bigint",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "kind": {
           "name": "kind",
@@ -8790,7 +8790,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "no action",
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },

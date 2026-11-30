@@ -142,7 +142,7 @@ export interface PaymentOrphanedPayload {
 export interface AiUsageChargedPayload {
   jobId: number;
   vendorId: number;
-  productId: number;
+  productId: number | null;
   model: string;
   costUsd: string;
   fxRate: string;
@@ -187,7 +187,7 @@ export const accountingIdempotencyKey = {
 export function aiUsageChargedEvent(input: {
   jobId: number;
   vendorId: number;
-  productId: number;
+  productId: number | null;
   model: string;
   costUsd: string;
   fxRate: string;

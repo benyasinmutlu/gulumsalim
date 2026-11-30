@@ -1,7 +1,7 @@
 CREATE TABLE "ai_generation_jobs" (
 	"id" bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "ai_generation_jobs_id_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"vendor_id" bigint NOT NULL,
-	"product_id" bigint NOT NULL,
+	"product_id" bigint,
 	"kind" text DEFAULT 'product_video' NOT NULL,
 	"model" text NOT NULL,
 	"status" text DEFAULT 'pending' NOT NULL,
@@ -39,7 +39,7 @@ ALTER TABLE "accounting_outbox" DROP CONSTRAINT "accounting_outbox_event_type_ch
 ALTER TABLE "accounting_outbox" DROP CONSTRAINT "accounting_outbox_aggregate_type_check";--> statement-breakpoint
 ALTER TABLE "products" ADD COLUMN "video_ai_generated" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "ai_generation_jobs" ADD CONSTRAINT "ai_generation_jobs_vendor_id_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ai_generation_jobs" ADD CONSTRAINT "ai_generation_jobs_product_id_products_id_fk" FOREIGN KEY ("product_id") REFERENCES "public"."products"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "ai_generation_jobs" ADD CONSTRAINT "ai_generation_jobs_product_id_products_id_fk" FOREIGN KEY ("product_id") REFERENCES "public"."products"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "idx_ai_jobs_vendor_created" ON "ai_generation_jobs" USING btree ("vendor_id","created_at");--> statement-breakpoint
 CREATE INDEX "idx_ai_jobs_status_poll" ON "ai_generation_jobs" USING btree ("status","next_poll_at");--> statement-breakpoint
 CREATE INDEX "idx_ai_jobs_product" ON "ai_generation_jobs" USING btree ("product_id");--> statement-breakpoint
