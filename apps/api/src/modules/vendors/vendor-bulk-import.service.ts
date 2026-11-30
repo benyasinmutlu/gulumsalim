@@ -4,13 +4,20 @@ import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
 import { slugify } from "../../lib/slugify";
 import { normalizeProductInput } from "../product-intelligence/normalize/index";
 import type { RawProductInput } from "../product-intelligence/types";
-import { enrichProduct } from "../product-intelligence/enrichment/pipeline";
+import { defaultProviders, enrichProduct } from "../product-intelligence/enrichment/pipeline";
+import type { EnrichmentProvider } from "../product-intelligence/enrichment/providers/provider";
+import { AI_BUDGET_FALLBACK_WARNING, bulkAiBudgetRedis, reserveBulkAiBudget } from "./bulk-import-ai-budget";
 import { bulkProductNameProblem, resolveBulkPricing } from "./vendor-bulk-import.pricing";
 import { productSlugBase, withSlugSuffix } from "./vendor-products.rules";
 
 // Tek seferde işlenecek azami satır (timeout/aşırı yük koruması).
 const MAX_IMPORT_ROWS = 5000;
-export const MAX_AI_ENRICH_ROWS = 100;
+// Kota ayırıcı test için değiştirilebilir (varsayılan: Redis günlük sayaç).
+export type AiBudgetReserver = (vendorId: number, requested: number) => Promise<number>;
+let reserveAiBudget: AiBudgetReserver = (vendorId, requested) => reserveBulkAiBudget(bulkAiBudgetRedis(), vendorId, requested);
+export function setBulkAiBudgetReserverForTests(fn: AiBudgetReserver | null) {
+  reserveAiBudget = fn ?? ((vendorId, requested) => reserveBulkAiBudget(bulkAiBudgetRedis(), vendorId, requested));
+}
 
 // UTF-8 BOM'u (ör. Excel'in kaydettiği CSV) at - aksi halde ilk başlık
 // "﻿name" gibi görünüp eşleme kaçar, Türkçe karakterler bozulur.
@@ -398,9 +405,13 @@ async function importNormalizedRows(
   dryRun: boolean,
   enrichMissing: boolean,
 ): Promise<BulkImportRowResult[]> {
-  if (enrichMissing && rows.length > MAX_AI_ENRICH_ROWS) {
-    throw new Error(`Akıllı tamamlama tek işlemde en fazla ${MAX_AI_ENRICH_ROWS} ürün için kullanılabilir.`);
-  }
+  // Akıllı tamamlama kotası: AI yalnız yapılandırılmışsa ve yalnız ilk
+  // "granted" satır için çağrılır; kalan satırlar AI'sız (ML/kural) katmanlarla
+  // tamamlanır ve satırda uyarı gösterilir.
+  const providers = defaultProviders();
+  const aiConfigured = providers.some((provider) => provider.name === "ai" && provider.isEnabled());
+  const nonAiProviders: EnrichmentProvider[] = providers.filter((provider) => provider.name !== "ai");
+  const aiGranted = enrichMissing && aiConfigured && !dryRun ? await reserveAiBudget(vendorId, rows.length) : 0;
   const results: BulkImportRowResult[] = [];
   // Kategori aramalarını önbelleğe al - aynı kategoriden yüzlerce ürün
   // olan dosyalarda satır başına DB sorgusu yapmamak için (perf).
@@ -439,8 +450,10 @@ async function importNormalizedRows(
       sizes: r.sizes,
     };
     const norm = await normalizeProductInput(raw, { resolveCategory: resolveCategoryCached, defaultStock: 0 });
+    const aiAllowedForRow = i < aiGranted;
+    const aiCapped = enrichMissing && aiConfigured && !dryRun && !aiAllowedForRow;
     const enrichment = enrichMissing
-      ? await enrichProduct(norm, { vendorId, resolveCategory: resolveCategoryCached })
+      ? await enrichProduct(norm, { vendorId, resolveCategory: resolveCategoryCached }, aiAllowedForRow ? {} : { providers: nonAiProviders })
       : null;
 
     // Bloklayan hata (ad/fiyat/kategori) -> satırı atla (ilk hata mesajıyla).
@@ -472,6 +485,7 @@ async function importNormalizedRows(
     const warnings = [
       ...pricing.warnings,
       ...norm.issues.filter((issue) => issue.level === "warn" && issue.field !== "stock").map((issue) => issue.message),
+      ...(aiCapped ? [AI_BUDGET_FALLBACK_WARNING] : []),
     ];
     const rowWarnings = warnings.length > 0 ? { warnings } : {};
     const basePrice = norm.basePrice.value!;
