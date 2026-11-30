@@ -136,6 +136,22 @@ export interface PaymentOrphanedPayload {
   verified?: boolean;
 }
 
+// Satıcıya kesilen kullandıkça öde yapay zekâ ücreti (bkz. modules/ai-media).
+// chargeTry satıcının ödemesinden düşülür; costTry platformun fal.ai maliyeti
+// (TL karşılığı), fark platform hizmet geliridir.
+export interface AiUsageChargedPayload {
+  jobId: number;
+  vendorId: number;
+  productId: number;
+  model: string;
+  costUsd: string;
+  fxRate: string;
+  costTry: string;
+  chargeTry: string;
+  chargedAt: string;
+  currency: Currency;
+}
+
 export interface AccountingEventPayloadMap {
   "order.paid": OrderPaidPayload;
   "order_item.cancelled_after_payment": OrderItemCancelledAfterPaymentPayload;
@@ -143,6 +159,7 @@ export interface AccountingEventPayloadMap {
   "refund.completed": RefundCompletedPayload;
   "payout.paid": PayoutPaidPayload;
   "payment.orphaned": PaymentOrphanedPayload;
+  "ai_usage.charged": AiUsageChargedPayload;
 }
 
 export interface AccountingEventInput<T extends AccountingEventType = AccountingEventType> {
@@ -164,7 +181,42 @@ export const accountingIdempotencyKey = {
   refundCompleted: (refundId: number) => `refund.completed:${refundId}`,
   payoutPaid: (payoutId: number) => `payout.paid:${payoutId}`,
   paymentOrphaned: (orderId: number, paymentId: string | null) => `payment.orphaned:${orderId}:${paymentId ?? "unknown"}`,
+  aiUsageCharged: (jobId: number) => `ai_usage.charged:${jobId}`,
 };
+
+export function aiUsageChargedEvent(input: {
+  jobId: number;
+  vendorId: number;
+  productId: number;
+  model: string;
+  costUsd: string;
+  fxRate: string;
+  costTry: string;
+  chargeTry: string;
+  chargedAt: Date;
+}): AccountingEventInput<"ai_usage.charged"> {
+  return {
+    eventType: "ai_usage.charged",
+    aggregateType: "ai_generation_job",
+    aggregateId: input.jobId,
+    orderId: null,
+    vendorId: input.vendorId,
+    idempotencyKey: accountingIdempotencyKey.aiUsageCharged(input.jobId),
+    initialStatus: "pending",
+    payload: {
+      jobId: input.jobId,
+      vendorId: input.vendorId,
+      productId: input.productId,
+      model: input.model,
+      costUsd: input.costUsd,
+      fxRate: input.fxRate,
+      costTry: exactMoney(input.costTry),
+      chargeTry: exactMoney(input.chargeTry),
+      chargedAt: input.chargedAt.toISOString(),
+      currency: "TRY",
+    },
+  };
+}
 
 function iso(value: Date): string {
   return value.toISOString();
