@@ -27,6 +27,9 @@ export default function SettingsForm() {
   const [bankAccountHolder, setBankAccountHolder] = useState("");
   const [bankCurrentPassword, setBankCurrentPassword] = useState("");
   const [bankOwnershipConfirmed, setBankOwnershipConfirmed] = useState(false);
+  const [bankEmailOtp, setBankEmailOtp] = useState("");
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpInfo, setOtpInfo] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [taxId, setTaxId] = useState("");
   const [legalAddress, setLegalAddress] = useState("");
   const [savingBank, setSavingBank] = useState(false);
@@ -89,17 +92,36 @@ export default function SettingsForm() {
         taxId,
         legalAddress,
         ...(bankDetailsChanged
-          ? { currentPassword: bankCurrentPassword, bankOwnershipConfirmed }
+          ? usesEmailOtp
+            ? { emailOtp: bankEmailOtp.trim(), bankOwnershipConfirmed }
+            : { currentPassword: bankCurrentPassword, bankOwnershipConfirmed }
           : {}),
       });
       setVendor(updated);
       setBankMessage({ type: "ok", text: "Hesap bilgileri kaydedildi. Banka hesabı değiştiyse güvenlik için ödemeler 24 saat sonra açılır." });
       setBankCurrentPassword("");
+      setBankEmailOtp("");
+      setOtpInfo(null);
       setBankOwnershipConfirmed(false);
     } catch (err) {
       setBankMessage({ type: "err", text: handleVendorApiError(err, "Kaydedilemedi") });
     } finally {
       setSavingBank(false);
+    }
+  }
+
+  // Google ile kayıtlı (şifresiz) bireysel satıcı: banka değişikliği kodu
+  // bağlı müşteri e-postasına gönderilir.
+  async function requestBankOtp() {
+    setOtpSending(true);
+    setOtpInfo(null);
+    try {
+      const res = await mutateJson<{ sent: boolean; sentTo: string }>("/vendor/auth/bank-otp", "POST", {});
+      setOtpInfo({ type: "ok", text: `Doğrulama kodu ${res.sentTo} adresine gönderildi (10 dakika geçerli).` });
+    } catch (err) {
+      setOtpInfo({ type: "err", text: handleVendorApiError(err, "Kod gönderilemedi") });
+    } finally {
+      setOtpSending(false);
     }
   }
 
@@ -185,6 +207,7 @@ export default function SettingsForm() {
   // satıcı "Şifre Değiştir" kartı bireysel satıcıda gösterilmez.
   const isIndividual = vendor.vendorType === "individual";
   const lockedLegal = new Set(vendor.lockedLegalFields ?? []);
+  const usesEmailOtp = vendor.bankChangeAuth === "email_otp";
 
   const bankDetailsChanged =
     bankName.trim() !== (vendor.bankName ?? "").trim()
@@ -233,6 +256,24 @@ export default function SettingsForm() {
               <label>Hesap Sahibi</label>
               <input className="fi" value={bankAccountHolder} onChange={(e) => setBankAccountHolder(e.target.value)} />
             </div>
+            {usesEmailOtp ? (
+              <div className="fg">
+                <label htmlFor="bank-email-otp">
+                  E-posta Doğrulama Kodu <span className="req">*</span>
+                </label>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input id="bank-email-otp" className="fi" inputMode="numeric" maxLength={6} pattern="d{6}" required={bankDetailsChanged} value={bankEmailOtp} onChange={(e) => setBankEmailOtp(e.target.value.replace(/D/g, ""))} autoComplete="one-time-code" />
+                  <button type="button" className="btn" onClick={requestBankOtp} disabled={otpSending}>
+                    {otpSending ? "Gönderiliyor..." : "Kod Gönder"}
+                  </button>
+                </div>
+                <small>
+                  Hesabınız Google ile açıldığı için şifre yerine e-posta adresinize gönderilen 6 haneli kod istenir.
+                  {bankDetailsChanged ? " Banka hesabı değişikliği için yeniden doğrulama zorunludur." : ""}
+                </small>
+                {otpInfo && <small style={{ color: otpInfo.type === "ok" ? "var(--ok)" : "var(--er)" }}>{otpInfo.text}</small>}
+              </div>
+            ) : (
             <div className="fg">
               <label htmlFor="bank-current-password">
                 {isIndividual ? "Gülüm Şalım Hesap Şifreniz" : "Mevcut Şifre"} <span className="req">*</span>
@@ -245,6 +286,7 @@ export default function SettingsForm() {
                 {bankDetailsChanged ? "Banka hesabı değişikliği için yeniden doğrulama zorunludur." : "Yalnız banka hesabını değiştirirken gereklidir."}
               </small>
             </div>
+            )}
             <label className="ga-consent">
               <input type="checkbox" required={bankDetailsChanged} checked={bankOwnershipConfirmed} onChange={(e) => setBankOwnershipConfirmed(e.target.checked)} />
               Bu banka hesabının bana veya işletmeme ait olduğunu onaylıyorum.

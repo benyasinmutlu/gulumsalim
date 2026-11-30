@@ -114,6 +114,9 @@ export const updateVendorProfileSchema = z.object({
   shippingDistrict: z.string().trim().min(2).max(120).optional(),
   shippingAddressLine: z.string().trim().min(5).max(500).optional(),
   currentPassword: z.string().max(72).optional(),
+  // Şifresi olmayan (Google ile kayıtlı) bireysel satıcının banka değişikliği
+  // için e-postasına gönderilen tek kullanımlık kod (bkz. vendor-bank-otp.ts).
+  emailOtp: z.string().trim().regex(/^d{6}$/, "6 haneli doğrulama kodunu giriniz").optional(),
   bankOwnershipConfirmed: z.boolean().optional(),
   newPassword: passwordSchema.optional(),
 }).superRefine((data, ctx) => {
