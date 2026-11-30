@@ -14,7 +14,7 @@ import {
   vendors,
 } from "../../db/schema/index";
 import { resolveCollectionLink } from "../content/content.repository";
-import { DEFAULT_COMMISSION_RATE } from "../vendors/commission";
+import { commissionTable, DEFAULT_COMMISSION_RATE } from "../vendors/commission";
 
 // bkz. denetim raporu madde 4: "Yüzlerce satıcı/binlerce ürün/milyonlarca
 // müşteri" gibi anasayfa/satıcı-kayıt metinleri sabit kodluydu, gerçek
@@ -35,6 +35,8 @@ export async function getPublicSiteStats() {
     // hiç gösterilmiyordu - platform varsayılan oranı (satıcıya özel bir
     // oran atanmışsa o, kayıt öncesi bilinemeyeceği için varsayılan gösterilir).
     defaultCommissionRate: DEFAULT_COMMISSION_RATE,
+    // Kategoriye göre komisyon tablosu (bkz. vendors/commission.ts).
+    commissionTable: commissionTable(),
   };
 }
 

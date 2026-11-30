@@ -84,9 +84,29 @@ export default function PayoutsTable() {
             <div className="admin-fin-stat-body">
               <div className="lbl">Satıcı Bakiyeleri</div>
               <div className="val">{tl(overview.stats.vendorBalanceTotal)}</div>
-              <div className="sub">Henüz talep edilmemiş</div>
+              <div className="sub">Ödenebilir, henüz talep edilmemiş</div>
             </div>
           </div>
+          {overview.stats.escrowHeldTotal !== undefined && (
+            <div className="admin-fin-stat">
+              <div className="admin-fin-stat-icon" style={{ background: "rgba(255,170,0,.1)", color: "var(--admin-warning)" }}><i className="fas fa-hourglass-half" /></div>
+              <div className="admin-fin-stat-body">
+                <div className="lbl">Havuzda Tutulan</div>
+                <div className="val">{tl(overview.stats.escrowHeldTotal)}</div>
+                <div className="sub">Cayma süresinde / dondurulmuş</div>
+              </div>
+            </div>
+          )}
+          {overview.stats.openAdjustmentsTotal !== undefined && (
+            <div className="admin-fin-stat">
+              <div className="admin-fin-stat-icon" style={{ background: "rgba(255,61,113,.1)", color: "var(--admin-error)" }}><i className="fas fa-gavel" /></div>
+              <div className="admin-fin-stat-body">
+                <div className="lbl">Açık Kesintiler</div>
+                <div className="val">{tl(overview.stats.openAdjustmentsTotal)}</div>
+                <div className="sub">Ceza / AI bedeli, hakedişten düşülecek</div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -122,7 +142,11 @@ export default function PayoutsTable() {
                   <td>{tl(p.amount)}</td>
                   <td style={{ fontFamily: "monospace", fontSize: "0.8rem" }}>{p.iban}</td>
                   <td>{p.accountHolder || "—"}</td>
-                  <td style={{ fontSize: "0.85rem", color: "var(--admin-text-muted)" }}>{p.note || "—"}</td>
+                  <td style={{ fontSize: "0.85rem", color: "var(--admin-text-muted)" }}>
+                    {p.note || "—"}
+                    {p.periodKey && <div><span className="admin-badge admin-badge-pending">Dönemsel ({p.periodKey})</span></div>}
+                    {p.deductedAmount && Number(p.deductedAmount) > 0 && <div>Mahsup edilen kesinti: {tl(p.deductedAmount)}</div>}
+                  </td>
                   <td>
                     <input
                       className="admin-form-control"

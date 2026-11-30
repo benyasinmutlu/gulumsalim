@@ -6,6 +6,8 @@ import {
   orderItemDeliveredEvent,
   orderPaidEvent,
   paymentOrphanedEvent,
+  vendorAdjustmentRecordedEvent,
+  vendorAdjustmentReversedEvent,
   payoutPaidEvent,
   refundCompletedEvent,
 } from "./accounting-events";
@@ -96,6 +98,8 @@ describe("accounting event builders", () => {
       refundCompletedEvent({ refundId: 1, orderItemId: 1, orderId: 1, vendorId: 1, customerId: 1, source: "customer", refundedAmount: "1.00", amountSource: "requested_amount", providerRefundRef: null, providerPaymentId: null, confirmation: "manual_provider_check", refundedAt: paidAt, vendorWalletDebit: "0.90" }).eventType,
       payoutPaidEvent({ payoutId: 1, vendorId: 1, amount: "50.00", transferReference: null, requestedAt: paidAt, paidAt, processedBy: null }).eventType,
       paymentOrphanedEvent({ orderId: 1, orderNumber: "x", paymentId: null, paidPrice: null, price: null, orderPaymentStatus: "failed", detectedAt: paidAt }).eventType,
+      vendorAdjustmentRecordedEvent({ adjustmentId: 1, vendorId: 1, kind: "late_shipment_penalty", amount: "25.00", orderItemId: 1, orderId: 1, refType: null, refId: null, reason: "x", createdByAdminId: null, recordedAt: paidAt }).eventType,
+      vendorAdjustmentReversedEvent({ adjustmentId: 1, vendorId: 1, kind: "late_shipment_penalty", amount: "25.00", settledAmountRefunded: "0.00", orderId: 1, reversedByAdminId: 1, reason: "x", reversedAt: paidAt }).eventType,
     ];
     expect([...builtTypes].sort()).toEqual([...ACCOUNTING_EVENT_TYPES].sort());
   });

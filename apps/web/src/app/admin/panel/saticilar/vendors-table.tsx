@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
 import type { AdminVendorRow, AdminVendorsResponse } from "@/lib/types";
+import { DEFAULT_COMMISSION_TABLE, formatCommissionTable } from "@/lib/commission-table";
 
 const STATUS_LABEL: Record<AdminVendorRow["status"], string> = {
   pending: "Onay Bekliyor",
@@ -34,10 +35,6 @@ const TYPE_LABEL: Record<AdminVendorRow["vendorType"], string> = {
   individual: "Bireysel",
 };
 
-// apps/api/src/modules/vendors/commission.ts'deki DEFAULT_COMMISSION_RATE
-// ile senkron tutulmalı - satıcıya özel bir oran atanmamışsa (bkz.
-// admin-vendors.repository.ts updateVendorCommission) bu değer kullanılır.
-const DEFAULT_COMMISSION_RATE = 10;
 
 export default function VendorsTable() {
   const [data, setData] = useState<AdminVendorsResponse | null>(null);
@@ -88,7 +85,8 @@ export default function VendorsTable() {
 
   function startEditCommission(v: AdminVendorRow) {
     setEditingCommissionId(v.id);
-    setCommissionDraft(v.commissionRate ?? String(DEFAULT_COMMISSION_RATE));
+    // Boş taslak = özel oran yok, kategori tablosu uygulanır.
+    setCommissionDraft(v.commissionRate ?? "");
   }
 
   // bkz. kullanıcı isteği: "her satıcıya admin üzerinden farklı komisyon
@@ -257,7 +255,7 @@ export default function VendorsTable() {
                           style={{ width: 70, fontSize: "0.8rem", padding: "4px 6px" }}
                           value={commissionDraft}
                           onChange={(e) => setCommissionDraft(e.target.value)}
-                          placeholder={String(DEFAULT_COMMISSION_RATE)}
+                          placeholder="Kategori"
                         />
                         <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === v.id} onClick={() => saveCommission(v.id)}>
                           <i className="fas fa-check" />
@@ -270,10 +268,9 @@ export default function VendorsTable() {
                       <a
                         href="#"
                         onClick={(e) => { e.preventDefault(); startEditCommission(v); }}
-                        title="Komisyon oranını değiştir"
+                        title={`Satıcıya özel komisyon oranı (boş = kategori tablosu: ${formatCommissionTable(DEFAULT_COMMISSION_TABLE)})`}
                       >
-                        %{v.commissionRate ?? DEFAULT_COMMISSION_RATE}
-                        {v.commissionRate === null && <span style={{ color: "var(--admin-text-muted)" }}> (varsayılan)</span>}
+                        {v.commissionRate !== null ? `%${v.commissionRate} (özel)` : "Kategori tablosu"}
                       </a>
                     )}
                   </td>

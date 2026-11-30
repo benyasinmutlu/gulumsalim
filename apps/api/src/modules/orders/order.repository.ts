@@ -252,6 +252,8 @@ interface CreateOrderItemInput {
   unitPrice: string;
   quantity: number;
   total: string;
+  // Satıcı finansmanlı kampanya payı (bkz. order_items.campaign_discount).
+  campaignDiscount?: string;
 }
 
 interface CreateOrderInput {

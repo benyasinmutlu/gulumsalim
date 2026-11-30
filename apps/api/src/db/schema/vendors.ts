@@ -227,8 +227,16 @@ export const vendorPayouts = pgTable("vendor_payouts", {
   // Manuel banka transferi gerçekten yapıldıktan sonra bankanın dekont/işlem
   // referansı girilir. Aynı transfer iki talebi ödenmiş gösteremez.
   transferReference: text("transfer_reference"),
+  // Satıcı ödeme politikası §3: 15 günlük dönemsel hakediş (ayın 1'i ve
+  // 16'sı, Europe/Istanbul). Otomatik oluşturulan talepte dönem anahtarı
+  // ("2026-12-A" / "2026-12-B"); satıcının elle talebinde null. Satıcı başına
+  // dönemde tek otomatik talep (bkz. vendor-payout-cycle.ts).
+  periodKey: text("period_key"),
+  // Bu talep oluşturulurken mahsup edilen kesinti toplamı (bilgi amaçlı).
+  deductedAmount: numeric("deducted_amount", { precision: 10, scale: 2 }).notNull().default("0.00"),
 }, (table) => ({
   vendorIdx: index("idx_payouts_vendor").on(table.vendorId),
   transferReferenceUnique: uniqueIndex("uniq_vendor_payout_transfer_reference").on(table.transferReference),
+  vendorPeriodUnique: uniqueIndex("uniq_vendor_payout_period").on(table.vendorId, table.periodKey),
   amountCheck: check("vendor_payout_amount_check", sql`${table.amount} > 0`),
 }));

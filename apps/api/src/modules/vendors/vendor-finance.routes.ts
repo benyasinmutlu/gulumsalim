@@ -6,6 +6,7 @@ import {
   listVendorRefundsWithOrder,
 } from "./vendor-finance.repository";
 import { requestPayoutSchema } from "./vendor-finance.schemas";
+import { listVendorAdjustments, VENDOR_ADJUSTMENT_KIND_LABEL, type VendorAdjustmentKind } from "./vendor-adjustments";
 import {
   BankAccountCoolingOffError,
   BankAccountMismatchError,
@@ -25,6 +26,12 @@ const vendorFinanceRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/vendor/payouts", { preHandler: app.requireVendor }, async (request, reply) => {
     return reply.send(await listVendorPayouts(request.session.vendorId!));
+  });
+
+  // Kesinti defteri: geç kargo / aldatıcı satış cezası, AI bedeli, iade geri alımı.
+  app.get("/vendor/adjustments", { preHandler: app.requireVendor }, async (request, reply) => {
+    const rows = await listVendorAdjustments(request.session.vendorId!);
+    return reply.send(rows.map((row) => ({ ...row, kindLabel: VENDOR_ADJUSTMENT_KIND_LABEL[row.kind as VendorAdjustmentKind] ?? row.kind })));
   });
 
   app.get("/vendor/finance-refunds", { preHandler: app.requireVendor }, async (request, reply) => {

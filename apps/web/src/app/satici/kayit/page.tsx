@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import VendorRegisterForm from "./register-form";
 import { getSiteStats } from "@/lib/site-stats";
 import { formatStatCount } from "@/lib/format-stat-count";
+import { DEFAULT_COMMISSION_TABLE, formatCommissionTable } from "@/lib/commission-table";
 
 export const metadata: Metadata = { title: "Kurumsal Üyelik Başvurusu | Gülüm Şalım" };
 
@@ -73,8 +74,9 @@ export default async function VendorRegisterPage() {
               <h3>Nasıl Çalışır?</h3>
               <ul>
                 <li>
-                  <strong>Komisyon oranı:</strong> Platform her satıştan %{stats.defaultCommissionRate} komisyon alır
-                  (bazı satıcılarla farklı oran için ayrıca anlaşılabilir).
+                  <strong>Komisyon oranı:</strong> Platform her satıştan kategoriye göre komisyon alır:{" "}
+                  {formatCommissionTable(stats.commissionTable ?? DEFAULT_COMMISSION_TABLE)}
+                  {" "}(bazı satıcılarla farklı oran için ayrıca anlaşılabilir).
                 </li>
                 <li>
                   <strong>Ödeme:</strong> Ürün teslim edildikten ve 14 günlük yasal cayma süresi geçtikten sonra net

@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../../db/client";
-import { customers, orderItems, orders, products, productVariants, shipments, vendors } from "../../db/schema/index";
+import { customers, orderItems, orders, products, productVariants, shipments, vendorAdjustments, vendors } from "../../db/schema/index";
 import { lockOrderRowForItem, resolveOrderItemVariantLabel, syncProductsToIndexAfterCommit } from "../orders/order.repository";
 import { finalizeOrderItemCancellationTx, findShipmentProviderStatus, isPttLocked } from "../vendors/vendor-orders.repository";
 
@@ -141,6 +141,8 @@ export async function findOrderDetail(id: number) {
       variantSize: productVariants.size,
       variantColor: productVariants.color,
       shipmentProviderStatus: shipments.providerStatus,
+      paidAmount: orderItems.paidAmount,
+      campaignDiscount: orderItems.campaignDiscount,
     })
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
@@ -149,9 +151,24 @@ export async function findOrderDetail(id: number) {
     .leftJoin(shipments, eq(shipments.id, orderItems.shipmentId))
     .where(eq(orderItems.orderId, id));
 
+  // Kalemlere yazılmış satıcı kesintileri (ceza vb.) - admin iptal edebilir.
+  const itemIds = rows.map((row) => row.id);
+  const adjustmentRows = itemIds.length === 0 ? [] : await db
+    .select({
+      id: vendorAdjustments.id,
+      orderItemId: vendorAdjustments.orderItemId,
+      kind: vendorAdjustments.kind,
+      amount: vendorAdjustments.amount,
+      status: vendorAdjustments.status,
+      reason: vendorAdjustments.reason,
+      createdAt: vendorAdjustments.createdAt,
+    })
+    .from(vendorAdjustments)
+    .where(inArray(vendorAdjustments.orderItemId, itemIds));
   const items = rows.map(({ variantLabelSnapshot, variantSize, variantColor, ...item }) => ({
     ...item,
     variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
+    adjustments: adjustmentRows.filter((adjustment) => adjustment.orderItemId === item.id),
   }));
   return { ...order, items };
 }

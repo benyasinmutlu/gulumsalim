@@ -1,4 +1,4 @@
-import { and, asc, desc, count, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, count, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, orderItems, orderRefunds, orders, productImages, products, productVariants, shipments } from "../../db/schema/index";
 import {
@@ -12,6 +12,7 @@ import { createCustomerNotification } from "../notifications/customer-notificati
 import { orderItemCancelledAfterPaymentEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 import { redactClosedOrderContact } from "./vendor-orders.privacy";
+import { shipByDeadline } from "./late-shipment-penalty";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -69,6 +70,9 @@ export async function listVendorOrderItems(vendorId: number) {
       shipmentProviderLastError: shipments.providerLastError,
       shipmentProviderEvents: shipments.providerEvents,
       orderCreatedAt: orders.createdAt,
+      paidAt: orders.paidAt,
+      // Geç kargo cezası yazıldıysa (iptal edilmemiş) tutarı.
+      latePenaltyAmount: sql<string | null>`(SELECT va.amount FROM "vendor_adjustments" va WHERE va.order_item_id = "order_items"."id" AND va.kind = 'late_shipment_penalty' AND va.status <> 'reversed' LIMIT 1)`,
       // bkz. mağaza denetimi VB-11: adres/telefon/not yalnız açık kalemlerde
       // döner (redactClosedOrderContact); müşteri e-postası satıcıya hiç
       // gönderilmez (kargo için gerekmez, PTT'ye sunucu tarafında gider).
@@ -93,7 +97,12 @@ export async function listVendorOrderItems(vendorId: number) {
   for (const img of images) {
     if (!imageByProductId.has(img.productId)) imageByProductId.set(img.productId, img.url);
   }
-  return rows.map((row) => ({ ...redactClosedOrderContact(row), productImageUrl: imageByProductId.get(row.productId) ?? null }));
+  return rows.map((row) => ({
+    ...redactClosedOrderContact(row),
+    productImageUrl: imageByProductId.get(row.productId) ?? null,
+    // 48 iş saati son kargolama tarihi (bkz. late-shipment-penalty.ts).
+    shipByDeadline: shipByDeadline(row.paidAt),
+  }));
 }
 
 // listVendorOrderItems ile AYNI paymentStatus='paid' şartı - önceki

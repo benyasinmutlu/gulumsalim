@@ -22,6 +22,8 @@ export async function listPayouts(status?: PayoutStatus) {
       processedAt: vendorPayouts.processedAt,
       rejectionReason: vendorPayouts.rejectionReason,
       transferReference: vendorPayouts.transferReference,
+      periodKey: vendorPayouts.periodKey,
+      deductedAmount: vendorPayouts.deductedAmount,
     })
     .from(vendorPayouts)
     .innerJoin(vendors, eq(vendorPayouts.vendorId, vendors.id))

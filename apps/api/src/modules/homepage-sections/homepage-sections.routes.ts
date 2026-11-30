@@ -1,6 +1,6 @@
 import { FastifyPluginAsync } from "fastify";
 import { getPublicSiteStats } from "./homepage-sections.repository";
-import { DEFAULT_COMMISSION_RATE } from "../vendors/commission";
+import { commissionTable, DEFAULT_COMMISSION_RATE } from "../vendors/commission";
 import { resolveHomepageSections, resolveSectionBySlug } from "./homepage-sections.service";
 
 const homepageSectionsRoutes: FastifyPluginAsync = async (app) => {
@@ -13,7 +13,7 @@ const homepageSectionsRoutes: FastifyPluginAsync = async (app) => {
       return reply.send(stats);
     } catch (err) {
       request.log.warn({ err }, "site istatistikleri alınamadı");
-      return reply.send({ activeVendors: 0, activeProducts: 0, customers: 0, defaultCommissionRate: DEFAULT_COMMISSION_RATE });
+      return reply.send({ activeVendors: 0, activeProducts: 0, customers: 0, defaultCommissionRate: DEFAULT_COMMISSION_RATE, commissionTable: commissionTable() });
     }
   });
 

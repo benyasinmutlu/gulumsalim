@@ -109,6 +109,14 @@ function hoursSince(iso: string): number {
 function orderUrgency(item: VendorOrderItem): "overdue" | "warning" | "ok" {
   const sla = SLA_HOURS[item.vendorStatus];
   if (!sla) return "ok";
+  // Geç kargo cezası: ödemeden itibaren 48 iş saati (hafta sonu/resmi tatil
+  // hariç). Sunucunun hesapladığı son tarih varsa ona göre uyarılır.
+  if (item.shipByDeadline) {
+    const left = (new Date(item.shipByDeadline).getTime() - Date.now()) / 36e5;
+    if (left <= 0) return "overdue";
+    if (left <= 12) return "warning";
+    return "ok";
+  }
   const h = hoursSince(item.orderCreatedAt);
   if (h >= sla.over) return "overdue";
   if (h >= sla.warn) return "warning";
@@ -532,6 +540,18 @@ export default function OrdersTable() {
                       <td>
                         <span className={`st st-${STATUS_CLASS[item.vendorStatus] ?? "muted"}`}>{STATUS_LABEL[item.vendorStatus] ?? item.vendorStatus}</span>
                         <div style={{ fontSize: 11, color: "var(--tx3)", marginTop: 4 }}>{ageLabel(item.orderCreatedAt)}</div>
+                        {item.shipByDeadline && (item.vendorStatus === "pending" || item.vendorStatus === "processing") && (
+                          <div style={{ fontSize: 11, color: "var(--tx2)", marginTop: 2 }} title="Ödemeden itibaren 48 iş saati (hafta sonu ve resmi tatiller hariç). Geçerse ürün tutarının %25'i ceza olarak hakedişten düşülür.">
+                            Son kargolama: {new Date(item.shipByDeadline).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", dateStyle: "short", timeStyle: "short" })}
+                          </div>
+                        )}
+                        {item.latePenaltyAmount && (
+                          <div style={{ marginTop: 2 }}>
+                            <span className="st st-danger">
+                              <i className="fas fa-gavel" /> Geç kargo cezası {Number(item.latePenaltyAmount).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
+                            </span>
+                          </div>
+                        )}
                         {orderUrgency(item) !== "ok" && (
                           <div style={{ marginTop: 2 }}>
                             <span className={`st ${orderUrgency(item) === "overdue" ? "st-danger" : "st-warn"}`}>

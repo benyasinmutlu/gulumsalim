@@ -473,6 +473,10 @@ export interface VendorOrderItem {
   shipmentProviderLastError: string | null;
   shipmentProviderEvents: Array<{ sequence: number | null; statusId: string | null; description: string; location: string | null; date: string | null }>;
   orderCreatedAt: string;
+  paidAt?: string | null;
+  // 48 iş saatlik son kargolama tarihi (geç kargo cezası) ve yazılmış ceza.
+  shipByDeadline?: string | null;
+  latePenaltyAmount?: string | null;
   // bkz. VB-11: tamamlanan kalemlerde teslimat adresi/telefon/not null gelir,
   // müşteri e-postası satıcıya artık döndürülmeyebilir.
   shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string } | null;
@@ -480,13 +484,27 @@ export interface VendorOrderItem {
   customerEmail?: string | null;
 }
 
-export interface VendorWallet {
+export interface VendorBalanceBreakdown {
+  payable: string;
   walletBalance: string;
+  pendingWithdrawalPeriod: string;
+  frozen: string;
+  openDeductions: string;
+  inTransit: string;
+  nextReleaseAt: string | null;
+}
+
+export interface VendorWallet {
+  // Ödenebilir bakiye (açık kesintiler düşülmüş).
+  walletBalance: string;
+  balance?: VendorBalanceBreakdown;
   totalGross: string;
   totalNet: string;
   totalPaidOut: string;
   pendingEarnings: string;
   commissionRate: number;
+  commissionOverride?: number | null;
+  commissionTable?: CommissionTableRow[];
   bankName: string | null;
   bankIban: string | null;
   bankAccountHolder: string | null;
@@ -504,6 +522,8 @@ export interface AdminCampaign {
   startsAt: string | null;
   endsAt: string | null;
   isActive: boolean;
+  // İndirimi kim karşılar (satıcı: hakediş indirimli tutardan hesaplanır).
+  fundedBy?: "vendor" | "platform";
   createdAt: string;
 }
 
@@ -538,6 +558,28 @@ export interface VendorEarning {
   createdAt: string;
   // bkz. mağaza denetimi VU-23: iade edildi, tutar bakiyeden düşüldü.
   refunded?: boolean;
+  grossAmount?: string;
+  commissionRate?: string | null;
+  // Escrow: pending = 14 günlük cayma süresinde, frozen = açık iade/şikâyet,
+  // released = ödenebilir bakiyeye geçti.
+  escrowState?: "pending" | "frozen" | "released" | "refunded";
+  releaseAt?: string | null;
+}
+
+export interface VendorAdjustment {
+  id: number;
+  kind: "late_shipment_penalty" | "deception_penalty" | "ai_usage" | "refund_clawback" | "manual";
+  kindLabel: string;
+  amount: string;
+  settledAmount: string;
+  status: "open" | "settled" | "reversed";
+  reason: string;
+  orderItemId: number | null;
+  productName: string | null;
+  createdAt: string;
+  settledAt: string | null;
+  reversedAt: string | null;
+  reversalReason: string | null;
 }
 
 export interface VendorFinanceRefund {
@@ -612,6 +654,10 @@ export interface VendorPayout {
   processedAt: string | null;
   rejectionReason: string | null;
   transferReference: string | null;
+  // Dönemsel otomatik hakedişte "2026-12-A" gibi; satıcının elle talebinde null.
+  periodKey?: string | null;
+  // Talep oluşurken mahsup edilen kesinti toplamı.
+  deductedAmount?: string;
 }
 
 export interface AdminProfile {
@@ -674,6 +720,8 @@ export interface AdminPayoutRow {
   processedAt: string | null;
   rejectionReason: string | null;
   transferReference: string | null;
+  periodKey?: string | null;
+  deductedAmount?: string;
 }
 
 export interface AdminFinanceStats {
@@ -683,6 +731,10 @@ export interface AdminFinanceStats {
   pendingPayoutTotal: string;
   paidPayoutTotal: string;
   vendorBalanceTotal: string;
+  // Havuzda (escrow) tutulan, henüz ödenebilir olmayan net hakediş.
+  escrowHeldTotal?: string;
+  // Henüz mahsup edilmemiş satıcı kesintileri (ceza, AI bedeli...).
+  openAdjustmentsTotal?: string;
 }
 
 export interface AdminVendorFinanceSummary {
@@ -728,6 +780,14 @@ export interface SiteStats {
   activeProducts: number;
   customers: number;
   defaultCommissionRate: number;
+  // Kategoriye göre platform komisyonu (slug null = diğer tüm kategoriler).
+  commissionTable?: CommissionTableRow[];
+}
+
+export interface CommissionTableRow {
+  slug: string | null;
+  label: string;
+  rate: number;
 }
 
 export interface SiteSettings {
@@ -1196,8 +1256,36 @@ export interface AdminOrderDetail extends AdminOrderRow {
     shippedAt: string | null;
     // bkz. satıcı denetimi VB-1/VB-5: PTT kayıt durumu (shipment yoksa null).
     shipmentProviderStatus: string | null;
+    paidAmount?: string | null;
+    campaignDiscount?: string;
+    // Bu kaleme yazılmış satıcı kesintileri (geç kargo / aldatıcı satış cezası).
+    adjustments?: AdminItemAdjustment[];
   }[];
 }
+
+export interface AdminItemAdjustment {
+  id: number;
+  orderItemId: number | null;
+  kind: "late_shipment_penalty" | "deception_penalty" | "ai_usage" | "refund_clawback" | "manual";
+  amount: string;
+  status: "open" | "settled" | "reversed";
+  reason: string;
+  createdAt: string;
+}
+
+export const VENDOR_ADJUSTMENT_KIND_LABEL: Record<AdminItemAdjustment["kind"], string> = {
+  late_shipment_penalty: "Geç kargo cezası",
+  deception_penalty: "Aldatıcı satış cezası",
+  ai_usage: "Yapay zekâ kullanım bedeli",
+  refund_clawback: "İade geri alımı",
+  manual: "Elle kesinti",
+};
+
+export const VENDOR_ADJUSTMENT_STATUS_LABEL: Record<AdminItemAdjustment["status"], string> = {
+  open: "Mahsup bekliyor",
+  settled: "Hakedişten düşüldü",
+  reversed: "İptal edildi",
+};
 
 // POST /admin/order-items/:id/cancel yanıtı.
 export interface AdminCancelOrderItemResult {

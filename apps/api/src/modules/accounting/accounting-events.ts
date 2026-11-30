@@ -136,6 +136,35 @@ export interface PaymentOrphanedPayload {
   verified?: boolean;
 }
 
+// Satıcı kesinti defteri kaydı (bkz. vendor-adjustments.ts). Satıcı carisine
+// borç: geç kargo/aldatıcı satış cezası, AI kullanım bedeli, iade geri alımı.
+export interface VendorAdjustmentRecordedPayload {
+  adjustmentId: number;
+  vendorId: number;
+  kind: string;
+  amount: string;
+  orderItemId: number | null;
+  refType: string | null;
+  refId: string | null;
+  reason: string;
+  createdByAdminId: number | null;
+  recordedAt: string;
+  currency: Currency;
+}
+
+export interface VendorAdjustmentReversedPayload {
+  adjustmentId: number;
+  vendorId: number;
+  kind: string;
+  amount: string;
+  // İptal anında zaten mahsup edilmiş (satıcıya geri yazılan) tutar.
+  settledAmountRefunded: string;
+  reversedByAdminId: number | null;
+  reason: string;
+  reversedAt: string;
+  currency: Currency;
+}
+
 export interface AccountingEventPayloadMap {
   "order.paid": OrderPaidPayload;
   "order_item.cancelled_after_payment": OrderItemCancelledAfterPaymentPayload;
@@ -143,6 +172,8 @@ export interface AccountingEventPayloadMap {
   "refund.completed": RefundCompletedPayload;
   "payout.paid": PayoutPaidPayload;
   "payment.orphaned": PaymentOrphanedPayload;
+  "vendor_adjustment.recorded": VendorAdjustmentRecordedPayload;
+  "vendor_adjustment.reversed": VendorAdjustmentReversedPayload;
 }
 
 export interface AccountingEventInput<T extends AccountingEventType = AccountingEventType> {
@@ -164,7 +195,79 @@ export const accountingIdempotencyKey = {
   refundCompleted: (refundId: number) => `refund.completed:${refundId}`,
   payoutPaid: (payoutId: number) => `payout.paid:${payoutId}`,
   paymentOrphaned: (orderId: number, paymentId: string | null) => `payment.orphaned:${orderId}:${paymentId ?? "unknown"}`,
+  vendorAdjustmentRecorded: (adjustmentId: number) => `vendor_adjustment.recorded:${adjustmentId}`,
+  vendorAdjustmentReversed: (adjustmentId: number) => `vendor_adjustment.reversed:${adjustmentId}`,
 };
+
+export function vendorAdjustmentRecordedEvent(input: {
+  adjustmentId: number;
+  vendorId: number;
+  kind: string;
+  amount: string;
+  orderItemId: number | null;
+  orderId: number | null;
+  refType: string | null;
+  refId: string | null;
+  reason: string;
+  createdByAdminId: number | null;
+  recordedAt: Date;
+}): AccountingEventInput<"vendor_adjustment.recorded"> {
+  return {
+    eventType: "vendor_adjustment.recorded",
+    aggregateType: "vendor_adjustment",
+    aggregateId: input.adjustmentId,
+    orderId: input.orderId,
+    vendorId: input.vendorId,
+    idempotencyKey: accountingIdempotencyKey.vendorAdjustmentRecorded(input.adjustmentId),
+    initialStatus: "pending",
+    payload: {
+      adjustmentId: input.adjustmentId,
+      vendorId: input.vendorId,
+      kind: input.kind,
+      amount: exactMoney(input.amount),
+      orderItemId: input.orderItemId,
+      refType: input.refType,
+      refId: input.refId,
+      reason: input.reason,
+      createdByAdminId: input.createdByAdminId,
+      recordedAt: iso(input.recordedAt),
+      currency: "TRY",
+    },
+  };
+}
+
+export function vendorAdjustmentReversedEvent(input: {
+  adjustmentId: number;
+  vendorId: number;
+  kind: string;
+  amount: string;
+  settledAmountRefunded: string;
+  orderId: number | null;
+  reversedByAdminId: number | null;
+  reason: string;
+  reversedAt: Date;
+}): AccountingEventInput<"vendor_adjustment.reversed"> {
+  return {
+    eventType: "vendor_adjustment.reversed",
+    aggregateType: "vendor_adjustment",
+    aggregateId: input.adjustmentId,
+    orderId: input.orderId,
+    vendorId: input.vendorId,
+    idempotencyKey: accountingIdempotencyKey.vendorAdjustmentReversed(input.adjustmentId),
+    initialStatus: "pending",
+    payload: {
+      adjustmentId: input.adjustmentId,
+      vendorId: input.vendorId,
+      kind: input.kind,
+      amount: exactMoney(input.amount),
+      settledAmountRefunded: exactMoney(input.settledAmountRefunded),
+      reversedByAdminId: input.reversedByAdminId,
+      reason: input.reason,
+      reversedAt: iso(input.reversedAt),
+      currency: "TRY",
+    },
+  };
+}
 
 function iso(value: Date): string {
   return value.toISOString();

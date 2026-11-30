@@ -5,6 +5,7 @@ import { customers, orderItems, orderRefunds, orders, vendorEarnings, vendors } 
 import { refundCompletedEvent, type RefundAmountSource } from "../accounting/accounting-events";
 import { resolveRefundAmount } from "../accounting/accounting-money";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
+import { debitRefundedEarningTx } from "../vendors/vendor-adjustments";
 
 export class RefundNotFoundError extends Error {}
 export class InvalidRefundStateError extends Error {}
@@ -178,12 +179,12 @@ export async function commitRefundRelease(
       .returning({ orderId: orderItems.orderId });
     if (!item) throw new Error("Sipariş kalemi bulunamadı");
 
-    if (netEarningToDeduct) {
-      await tx
-        .update(vendors)
-        .set({ walletBalance: sql`GREATEST(0, ${vendors.walletBalance} - ${netEarningToDeduct})` })
-        .where(eq(vendors.id, vendorId));
-    }
+    // Escrow: kazanç serbest bırakılmadıysa bakiyede yoktur (düşülecek bir şey
+    // yok); bırakılmışsa bakiyeden düşülür, yetmeyen kısım refund_clawback
+    // kesintisine yazılır (bkz. vendors/vendor-adjustments.ts).
+    const debit = netEarningToDeduct
+      ? await debitRefundedEarningTx(tx, { vendorId, orderItemId, refundId: refund.id })
+      : null;
 
     // bkz. muhasebe denetim raporu §8.5: iade olayı, iade kaydıyla AYNI
     // transaction'da outbox'a yazılır (iade faturası / cari düzeltme için).
@@ -200,7 +201,7 @@ export async function commitRefundRelease(
       providerPaymentId: confirmation.providerPaymentId,
       confirmation: "provider_response",
       refundedAt,
-      vendorWalletDebit: netEarningToDeduct,
+      vendorWalletDebit: debit?.walletDebit ?? null,
     }));
 
     return refund;
@@ -255,12 +256,9 @@ export async function confirmRefundReleaseAfterProviderCheck(refundId: number) {
       .returning();
     if (!updated) throw new InvalidRefundStateError();
     await tx.update(orderItems).set({ vendorStatus: "refunded" }).where(eq(orderItems.id, refund.orderItemId));
-    if (earning?.netAmount) {
-      await tx
-        .update(vendors)
-        .set({ walletBalance: sql`GREATEST(0, ${vendors.walletBalance} - ${earning.netAmount})` })
-        .where(eq(vendors.id, refund.vendorId));
-    }
+    const debit = earning?.netAmount
+      ? await debitRefundedEarningTx(tx, { vendorId: refund.vendorId, orderItemId: refund.orderItemId, refundId })
+      : null;
     await enqueueAccountingEventTx(tx, refundCompletedEvent({
       refundId,
       orderItemId: refund.orderItemId,
@@ -274,7 +272,7 @@ export async function confirmRefundReleaseAfterProviderCheck(refundId: number) {
       providerPaymentId: null,
       confirmation: "manual_provider_check",
       refundedAt,
-      vendorWalletDebit: earning?.netAmount ?? null,
+      vendorWalletDebit: debit?.walletDebit ?? null,
     }));
     return updated;
   });

@@ -1,6 +1,7 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { vendorPayouts, vendors } from "../../db/schema/index";
+import { linkSettledAdjustmentsToPayoutTx, settleOpenAdjustmentsTx } from "./vendor-adjustments";
 
 export class InsufficientBalanceError extends Error {}
 export class MissingBankAccountError extends Error {}
@@ -38,6 +39,10 @@ export async function requestPayout(vendorId: number, amount: number, iban: stri
       if (availableAt.getTime() > Date.now()) throw new BankAccountCoolingOffError(availableAt);
     }
 
+    // Satıcı ödeme politikası §4: açık kesintiler (ceza, AI bedeli, iade geri
+    // alımı) talepten önce ödenebilir bakiyeden mahsup edilir.
+    const settlement = await settleOpenAdjustmentsTx(tx, vendorId);
+
     const [debitedVendor] = await tx
       .update(vendors)
       .set({
@@ -52,9 +57,10 @@ export async function requestPayout(vendorId: number, amount: number, iban: stri
 
     const [payout] = await tx
       .insert(vendorPayouts)
-      .values({ vendorId, amount: normalizedAmount, iban: vendor.bankIban, accountHolder: vendor.bankAccountHolder, note, status: "pending" })
+      .values({ vendorId, amount: normalizedAmount, iban: vendor.bankIban, accountHolder: vendor.bankAccountHolder, note, status: "pending", deductedAmount: settlement.deducted })
       .returning();
     if (!payout) throw new Error("Ödeme talebi oluşturulamadı");
+    await linkSettledAdjustmentsToPayoutTx(tx, settlement.settledIds, payout.id);
 
     return payout;
   });
