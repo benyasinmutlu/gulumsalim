@@ -16,7 +16,7 @@ function staticRouteSegments(dir: string): string[] {
 
 describe("isRootSlugReserved (bkz. mağaza denetimi VB-2)", () => {
   it("reserves static Next routes, infra paths and legacy category keys", () => {
-    for (const slug of ["sepet", "satici", "admin", "magazalar", "api", "uploads", "_next", "robots", "elbiseler", "aksesuarlar"]) {
+    for (const slug of ["sepet", "satici", "admin", "magazalar", "api", "uploads", "_next", "robots", "elbiseler", "aksesuarlar", "ev-yasam"]) {
       expect(isRootSlugReserved(slug)).toBe(true);
     }
   });

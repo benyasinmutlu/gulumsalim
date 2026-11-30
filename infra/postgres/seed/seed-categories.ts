@@ -20,7 +20,6 @@ const CATEGORIES: CategorySeed[] = [
   { name: "Çantalar", slug: "cantalar", icon: "fas fa-bag-shopping", image: "/category-images/category-cantalar.jpg", sortOrder: 6 },
   { name: "Ayakkabılar", slug: "ayakkabilar", icon: "fas fa-shoe-prints", image: "/category-images/category-ayakkabilar.jpg", sortOrder: 7 },
   { name: "Kozmetik", slug: "kozmetik", icon: "fas fa-spray-can-sparkles", image: "/uploads/migrated/stock_cosmetics_wikimedia.jpg", sortOrder: 8 },
-  { name: "Ev & Yaşam", slug: "ev-yasam", icon: "fas fa-house", image: "/uploads/migrated/stock_living_room_wikimedia.jpg", sortOrder: 9 },
   { name: "Spor & Outdoor", slug: "spor-outdoor", icon: "fas fa-person-running", image: "/uploads/migrated/stock_running_shoe_wikimedia.jpg", sortOrder: 10 },
   { name: "Çocuk", slug: "cocuk", icon: "🧸", sortOrder: 11 },
   { name: "Elbise", slug: "elbise", icon: "fas fa-person-dress", image: "/category-images/category-elbiseler.jpg", sortOrder: 1, parentSlug: "giyim" },
@@ -30,6 +29,11 @@ const CATEGORIES: CategorySeed[] = [
   { name: "Erkek Çocuk", slug: "erkek-cocuk", icon: "👦", sortOrder: 1, parentSlug: "cocuk" },
   { name: "Kız Çocuk", slug: "kiz-cocuk", icon: "👧", sortOrder: 2, parentSlug: "cocuk" },
 ];
+
+// Kaldırılan kategoriler: daha önce seed edilmiş bir veritabanında pasife
+// alınır (silinmez; eski ürün/sipariş kayıtları bozulmasın). Web tarafı
+// eski adresleri anasayfaya yönlendirir (category-redirects.ts).
+const RETIRED_CATEGORY_SLUGS = ["ev-yasam"];
 
 async function main() {
   await db.transaction(async (tx) => {
@@ -90,6 +94,10 @@ async function main() {
       ids.set(category.slug, row.id);
     }
   });
+
+  // drizzle-orm bu klasörden çözülemediği için (pnpm, kök node_modules yok)
+  // düz SQL ile; tekrar çalıştırılabilir.
+  await pool.query("UPDATE categories SET is_active = false WHERE slug = ANY($1)", [RETIRED_CATEGORY_SLUGS]);
 
   console.log(`${CATEGORIES.length} kanonik kategori seed edildi veya güncellendi.`);
   await pool.end();
