@@ -125,7 +125,7 @@ export default function ProductsManager() {
           <h3>Bu filtrede ürün yok</h3>
         </div>
       ) : (
-        <div style={{ overflowX: "auto" }}>
+        <div className="admin-table-wrap" role="region" aria-label="Yönetim ürün tablosu" tabIndex={0}>
           <table className="admin-table">
             <thead>
               <tr>

@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorOrderItem, VendorRefund } from "@/lib/types";
@@ -129,7 +131,7 @@ function ageLabel(iso: string): string {
   return `${Math.floor(h / 24)} gün önce`;
 }
 
-export default function OrdersTable() {
+export default function OrdersTable({ initialFilter = "Tümü" }: { initialFilter?: (typeof FILTERS)[number] }) {
   const [items, setItems] = useState<VendorOrderItem[] | null>(null);
   const [refunds, setRefunds] = useState<VendorRefund[]>([]);
   // bkz. mağaza UI denetimi VU-5: tek bir busyId, B satırında işlem başlayınca
@@ -154,7 +156,7 @@ export default function OrdersTable() {
   // yazılan not B iadesi açıldığında oraya taşınıp gönderilmesin.
   const [refundNotes, setRefundNotes] = useState<Record<number, string>>({});
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("Tümü");
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>(initialFilter);
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [page, setPage] = useState(1);
 
@@ -206,8 +208,9 @@ export default function OrdersTable() {
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   useEffect(() => {
@@ -373,6 +376,12 @@ export default function OrdersTable() {
   }
 
   const confirmText = confirmAction ? confirmCopy(confirmAction) : null;
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
+  }
 
   return (
     <div>
@@ -488,7 +497,7 @@ export default function OrdersTable() {
           </div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="panel-records">
               <thead>
                 <tr>
                   <th>Sipariş No</th>
@@ -509,8 +518,8 @@ export default function OrdersTable() {
                 return (
                   <Fragment key={item.id}>
                     <tr>
-                      <td>{item.orderNumber}</td>
-                      <td>
+                      <td data-label="Sipariş No">{item.orderNumber}</td>
+                      <td data-label="Ürün">
                         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                           {item.productImageUrl ? (
                             // eslint-disable-next-line @next/next/no-img-element
@@ -535,9 +544,9 @@ export default function OrdersTable() {
                           </div>
                         </div>
                       </td>
-                      <td>{item.quantity}</td>
-                      <td>{Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</td>
-                      <td>
+                      <td data-label="Adet">{item.quantity}</td>
+                      <td data-label="Tutar">{Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</td>
+                      <td data-label="Durum">
                         <span className={`st st-${STATUS_CLASS[item.vendorStatus] ?? "muted"}`}>{STATUS_LABEL[item.vendorStatus] ?? item.vendorStatus}</span>
                         <div style={{ fontSize: 11, color: "var(--tx3)", marginTop: 4 }}>{ageLabel(item.orderCreatedAt)}</div>
                         {item.shipByDeadline && (item.vendorStatus === "pending" || item.vendorStatus === "processing") && (

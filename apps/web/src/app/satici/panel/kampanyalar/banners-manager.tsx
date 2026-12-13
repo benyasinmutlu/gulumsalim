@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useRef, useState } from "react";
 import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
@@ -95,8 +97,9 @@ export default function BannersManager() {
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   async function handleUpload() {
@@ -167,6 +170,13 @@ export default function BannersManager() {
     } catch (caught) {
       setError(handleVendorApiError(caught, "Banner silinemedi"));
     }
+  }
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
   }
 
   return (

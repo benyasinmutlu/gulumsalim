@@ -6,7 +6,7 @@
 .page {
   --sf-rose: var(--color-primary, #111111);
   --sf-rose-deep: var(--color-primary-dark, #000000);
-  --sf-gold: var(--color-gold, #8a7658);
+  --sf-gold: var(--color-gold, var(--brand-muted));
   --sf-mauve: var(--color-secondary, #4c4a47);
   --sf-ink: var(--color-text, #211e1a);
   --sf-muted: var(--color-text-light, #5f5d59);

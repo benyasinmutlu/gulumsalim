@@ -34,12 +34,12 @@ export default async function AccountLayout({ children }: { children: React.Reac
   const firstName = customer.fullName?.trim().split(/\s+/)[0] || "Hoş geldiniz";
 
   return (
-    <main className="main-content">
+    <main className="main-content account-shell">
       <div className="breadcrumb-bar">
         <div className="container-hero">
           <div className="breadcrumb">
             <Link href="/">Ana Sayfa</Link> <span className="sep">{">"}</span>{" "}
-            <span className="current">Hesabım</span>
+            <Link href="/hesabim">Hesabım</Link>
           </div>
         </div>
       </div>

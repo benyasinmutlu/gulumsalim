@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { CustomerThreadMessage, VendorSideCustomerConversation } from "@/lib/types";
@@ -50,8 +52,9 @@ export default function CustomerMessages() {
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    loadConversations();
+    void loadConversations().catch(() => setInitialLoadFailed(true));
   }, []);
 
   // bkz. mağaza UI denetimi VU-9: müşteriler arasında hızlı geçişte A'nın geç
@@ -138,6 +141,13 @@ export default function CustomerMessages() {
   }, [conversations, categoryByCustomer, filter]);
 
   const selectedConversation = conversations?.find((c) => c.customerId === selectedCustomerId);
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void loadConversations().catch(() => setInitialLoadFailed(true));
+    }} />;
+  }
 
   return (
     <div>

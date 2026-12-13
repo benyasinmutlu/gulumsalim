@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useRef, useState } from "react";
 import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { VendorStoreSlide } from "@/lib/types";
@@ -30,8 +32,9 @@ export default function SlidesManager({ onSaved }: Props) {
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   async function handleAdd() {
@@ -72,6 +75,13 @@ export default function SlidesManager({ onSaved }: Props) {
     } catch (err) {
       setError(handleVendorApiError(err, "Slayt silinemedi"));
     }
+  }
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
   }
 
   return (

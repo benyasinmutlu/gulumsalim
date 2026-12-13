@@ -65,13 +65,13 @@ function ResultsTable({ results, preview }: { results: BulkImportRowResult[]; pr
         </h3>
       </div>
       <div className="table-wrap">
-        <table>
+        <table className="panel-records">
           <thead>
             <tr>
               <th>Satır</th>
               <th>Ad</th>
               <th>Durum</th>
-              <th>Not</th>
+              <th>{preview ? "Eklenecek bilgiler" : "Not"}</th>
             </tr>
           </thead>
           <tbody>
@@ -79,9 +79,9 @@ function ResultsTable({ results, preview }: { results: BulkImportRowResult[]; pr
               const m = statusMeta(r.status);
               return (
                 <tr key={`${r.row}-${r.name}`}>
-                  <td>{r.row}</td>
-                  <td>{r.name}</td>
-                  <td>
+                  <td data-label="Satır">{r.row}</td>
+                  <td data-label="Ad">{r.name}</td>
+                  <td data-label="Durum">
                     <span className={`st ${m.cls}`}>{m.label}</span>
                   </td>
                   <td style={{ fontSize: "0.8rem", color: "var(--tx3)" }}>
@@ -351,7 +351,7 @@ export default function BulkImportForm() {
             </>
           )}
 
-          {error && <p style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: 8 }}>{error}</p>}
+          {error && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: 8 }}>{error}</p>}
         </div>
       </div>
 

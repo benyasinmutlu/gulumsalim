@@ -171,7 +171,7 @@ export const updateVariantSchema = z.object({
   sku: z.string().min(1).optional(),
   size: z.string().min(1).optional(),
   color: z.string().min(1).optional(),
-  priceOverride: z.coerce.number().positive().optional(),
+  priceOverride: z.coerce.number().positive().nullable().optional(),
   stock: z.coerce.number().int().min(0).max(1_000_000).optional(),
   ...shippingDimensionFields,
 });

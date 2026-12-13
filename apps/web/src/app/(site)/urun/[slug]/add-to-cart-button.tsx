@@ -204,6 +204,7 @@ export default function AddToCartButton({ productId, variants, price, priceLabel
                 key={size}
                 type="button"
                 className={`size-btn${selectedSize === size ? " active" : ""}`}
+                aria-pressed={selectedSize === size}
                 onClick={() => setSelectedSize(size)}
               >
                 {size}
@@ -224,6 +225,7 @@ export default function AddToCartButton({ productId, variants, price, priceLabel
                 key={color}
                 type="button"
                 className={`size-btn${selectedColor === color ? " active" : ""}`}
+                aria-pressed={selectedColor === color}
                 onClick={() => setSelectedColor(color)}
               >
                 {color}
@@ -299,26 +301,9 @@ export default function AddToCartButton({ productId, variants, price, priceLabel
           </button>
         )}
       </div>
-      {message && <p style={{ marginTop: "0.5rem", fontSize: "0.9rem" }}>{message}</p>}
+      {message && <p role="status" style={{ marginTop: "0.5rem", fontSize: "0.9rem" }}>{message}</p>}
     </div>
 
-    {/* bkz. kullanıcı isteği (tasarım brief'i, 2026-08-02): "Mobil görünümde
-        alt kısımda sabit (sticky) satın alma barı" - sadece mobilde (bkz.
-        globals.css @media max-width:768px), fiyat + tek dokunuşla sepete
-        ekleme her zaman ekranda kalsın diye. Aynı handleClick'i kullanır ki
-        yukarıdaki butonla state/davranış tutarlı olsun. */}
-    <div className="mobile-sticky-buy">
-      <div className="mobile-sticky-buy-price">
-        <span className="price-current">{selectedPriceLabel}</span>
-      </div>
-      <button
-        className={`btn btn-lg ${justAdded ? "btn-added" : "btn-primary"}`}
-        onClick={handleClick}
-        disabled={loading || buyNowLoading || outOfStock}
-      >
-        {outOfStock ? "Stokta Yok" : justAdded ? "Eklendi" : loading ? "Ekleniyor..." : "Sepete Ekle"}
-      </button>
-    </div>
     </>
   );
 }

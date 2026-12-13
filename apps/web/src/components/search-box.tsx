@@ -195,7 +195,20 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
   }
 
   return (
-    <div className="search-box" ref={containerRef}>
+    <div className="search-box" ref={containerRef}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+          setOpen(false);
+          setEmptyPanelOpen(false);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        setOpen(false);
+        setEmptyPanelOpen(false);
+      }}
+    >
       <form
         action="/arama"
         onSubmit={handleSubmit}
@@ -206,7 +219,7 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
         <input
           type="text"
           name="search"
-          placeholder={typewriterPlaceholder}
+          placeholder={typewriterPlaceholder || "Ürün, kategori veya marka ara"}
           aria-label="Aradığın ürün, kategori veya mağaza"
           autoFocus={autoFocus}
           value={query}

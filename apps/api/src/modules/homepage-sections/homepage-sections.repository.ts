@@ -40,6 +40,12 @@ export async function getPublicSiteStats() {
   };
 }
 
+export async function findActiveSectionById(id: number) {
+  const [section] = await db.select().from(homepageSections)
+    .where(and(eq(homepageSections.id, id), eq(homepageSections.isActive, true))).limit(1);
+  return section ?? null;
+}
+
 export async function listActiveSections() {
   return db
     .select()
@@ -249,8 +255,8 @@ export async function deleteSection(id: number) {
 // "En çok satan" hesaplaması: order_items.quantity toplamı, sadece ödemesi
 // tamamlanmış siparişlerden. weekly_best için orders.createdAt son 7 günle
 // sınırlanır, best_sellers için sınırsız (tüm zamanlar).
-export async function computeBestSellingProductIds(limit: number, sinceDays?: number): Promise<number[]> {
-  const conditions = [eq(orders.paymentStatus, "paid")];
+export async function computeBestSellingProductIds(limit: number, sinceDays?: number, offset = 0): Promise<number[]> {
+  const conditions = [eq(orders.paymentStatus, "paid"), eq(products.status, "active"), eq(vendors.status, "active"), ne(orderItems.vendorStatus, "cancelled"), ne(orderItems.vendorStatus, "refunded")];
   if (sinceDays !== undefined) {
     const cutoff = new Date(Date.now() - sinceDays * 24 * 60 * 60 * 1000);
     conditions.push(gte(orders.createdAt, cutoff));
@@ -260,24 +266,12 @@ export async function computeBestSellingProductIds(limit: number, sinceDays?: nu
     .select({ productId: orderItems.productId, totalQty: sql<number>`SUM(${orderItems.quantity})`.as("total_qty") })
     .from(orderItems)
     .innerJoin(orders, eq(orderItems.orderId, orders.id))
+    .innerJoin(products, eq(orderItems.productId, products.id))
+    .innerJoin(vendors, eq(products.vendorId, vendors.id))
     .where(and(...conditions))
     .groupBy(orderItems.productId)
-    .orderBy(desc(sql`total_qty`))
-    .limit(limit);
+    .orderBy(desc(sql`total_qty`), desc(orderItems.productId))
+    .limit(limit).offset(offset);
 
   return rows.map((r) => r.productId);
-}
-
-// products tablosuna doğrudan erişim gereken (basit) yardımcılar - diğer
-// modüllerin repository'lerini gereksiz yere çapraz import etmemek için
-// burada tutuluyor.
-export async function findNewArrivalProductIds(limit: number): Promise<number[]> {
-  const rows = await db
-    .select({ id: products.id })
-    .from(products)
-    .innerJoin(vendors, eq(products.vendorId, vendors.id))
-    .where(and(eq(products.status, "active"), eq(vendors.status, "active")))
-    .orderBy(desc(products.createdAt))
-    .limit(limit);
-  return rows.map((r) => r.id);
 }

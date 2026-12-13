@@ -388,6 +388,7 @@ export async function findProductBySlug(slug: string) {
       vendorSlug: vendors.storeSlug,
       videoUrl: products.videoUrl,
       videoAiGenerated: products.videoAiGenerated,
+      freeShipping: products.freeShipping,
       stock: products.stock,
       sizeChart: products.sizeChart,
       isSecondHand: products.isSecondHand,

@@ -4,8 +4,6 @@ import type { Category, ProductListResponse, PublicVendorListItem } from "@/lib/
 import ProductCard from "@/components/product-card";
 import ProductToolbar from "@/app/(site)/urunler/product-toolbar";
 import { CategoryNavSync } from "@/components/category-nav-context";
-import TitleBackgroundIcons from "@/components/title-background-icons";
-import { categoryBackgroundIcons } from "@/lib/title-icon";
 
 export interface ProductListingParams {
   category?: string;
@@ -114,18 +112,7 @@ export default async function ProductListing({
         ? "İndirimli Ürünler"
         : params.secondHand
           ? "2. El Ürünleri"
-          : (matchedCategory?.name ?? "Tüm Koleksiyon"));
-
-  // bkz. kullanıcı isteği: "tümünü gör sayfalarının arka planında başlığa
-  // özel hareketli ikonlar olsun" - kategori sayfasındaysa o kategorinin
-  // ikonu, indirim filtresindeyse etiket ikonu, aksi halde genel bir ikon.
-  const headingIcon = matchedCategory
-    ? categoryBackgroundIcons(matchedCategory)
-    : params.saleOnly
-      ? "fa-tag"
-      : params.secondHand
-        ? "fa-recycle"
-        : "fa-bag-shopping";
+          : (matchedCategory?.name ?? (params.sort === "newest" ? "Yeni Gelenler" : "Tüm Koleksiyon")));
 
   const eyebrow = params.search
     ? "Arama Sonuçları"
@@ -174,9 +161,8 @@ export default async function ProductListing({
   const resultCategories = categories.filter((c) => resultCategorySlugs.has(c.slug));
 
   return (
-    <main className={themeClass ? `main-content ${themeClass}` : "main-content"}>
+    <main className={themeClass ? `main-content catalog-edit ${themeClass}` : "main-content catalog-edit"}>
       <CategoryNavSync categories={resultCategories} />
-      <TitleBackgroundIcons icon={headingIcon} />
       <div className="container-hero products-page">
         <span className="hero-tag products-page-eyebrow">{eyebrow}</span>
         <h1 className="products-page-title">{heading}</h1>
@@ -192,12 +178,8 @@ export default async function ProductListing({
             initial={params}
             basePath={basePath}
             lockedCategorySlug={lockedCategorySlug}
-          />
-
-          <div>
-            <div className="products-count-row">
-              <div className="products-count">{items.length} adet ürün bulundu.</div>
-            </div>
+            resultCount={items.length}
+          >
 
             {items.length === 0 ? (
               <p className="empty-state">Bu filtrede ürün bulunamadı.</p>
@@ -227,7 +209,7 @@ export default async function ProductListing({
                 </div>
               </div>
             )}
-          </div>
+          </ProductToolbar>
         </div>
       </div>
     </main>

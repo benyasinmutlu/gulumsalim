@@ -30,6 +30,7 @@ import {
   deleteProductImageById,
   deleteProductVariant,
   deleteVendorProduct,
+  duplicateVendorProduct,
   findProductBySlugAnyVendor,
   findVendorProductFingerprints,
   findProductImageOwnedByVendor,
@@ -41,6 +42,7 @@ import {
   insertVendorProduct,
   listProductImages,
   recordProductSlugChange,
+  reorderVendorProductImages,
   listProductVariants,
   listVendorProducts,
   MAX_PRODUCT_IMAGES,
@@ -202,6 +204,19 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
   // eder + enrichment cascade'i (rule/ml/ai) çalıştırıp öneri döner. HİÇBİR ŞEY
   // KAYDETMEZ - satıcı önerileri görüp düzenleyip normal kayıt akışını kullanır.
   // AI kapalıyken rule katmanı önerir (kategori/nitelik/şablon açıklama).
+  app.post("/vendor/products/:id/duplicate", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
+    const vendorId = request.session.vendorId!;
+    const vendor = await findVendorById(vendorId);
+    if (!vendor || vendor.vendorType === "individual") {
+      return reply.status(403).send({ error: { message: "Taslak çoğaltma kurumsal satıcılara açıktır." } });
+    }
+    const { id } = productIdParamsSchema.parse(request.params);
+    const { requestId } = z.object({ requestId: z.uuid() }).parse(request.body);
+    const copy = await duplicateVendorProduct(vendorId, id, requestId);
+    if (!copy) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    return reply.status(201).send(copy);
+  });
+
   app.post("/vendor/products/enrich", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     // Pahalı dış servis çağrısını yanlışlıkla çift tıklama/bot trafiğine karşı
     // satıcı başına sınırla. Redis geçici olarak yoksa ürün girişi bloklanmaz.
@@ -508,6 +523,15 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     return reply.send(await listProductImages(id));
   });
 
+  app.patch("/vendor/products/:id/images/order", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
+    const { id } = productIdParamsSchema.parse(request.params);
+    const { imageIds } = z.object({ imageIds: z.array(z.number().int().positive()).min(1).max(8) }).parse(request.body);
+    const result = await reorderVendorProductImages(request.session.vendorId!, id, imageIds);
+    if (result === "not_found") return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    if (result === "changed") return reply.status(409).send({ error: { message: "Fotoğraf listesi değişti. Sayfayı yenileyip tekrar deneyin." } });
+    return reply.send({ ok: true });
+  });
+
   app.post("/vendor/products/:id/images", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const { id } = productIdParamsSchema.parse(request.params);
     const { isDefectPhoto } = productImageUploadQuerySchema.parse(request.query);
@@ -674,7 +698,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         return reply.status(403).send({ error: { message: individualVariantMessage } });
       }
       const input = updateVariantSchema.parse(request.body);
-      if (input.priceOverride !== undefined) {
+      if (input.priceOverride != null) {
         const product = await findVendorProduct(request.session.vendorId!, id);
         if (!product) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
         const priceError = variantPriceProblem(
@@ -690,7 +714,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       try {
         updated = await updateProductVariant(variantId, {
           ...input,
-          priceOverride: input.priceOverride?.toFixed(2),
+          priceOverride: input.priceOverride === null ? null : input.priceOverride?.toFixed(2),
           widthCm: input.widthCm?.toFixed(1),
           heightCm: input.heightCm?.toFixed(1),
           lengthCm: input.lengthCm?.toFixed(1),

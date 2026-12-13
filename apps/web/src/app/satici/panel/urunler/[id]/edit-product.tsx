@@ -39,6 +39,7 @@ export default function EditProduct({
   // aynı gerekçe). Varyant eklenmese de ürün zaten tek seçenek olarak
   // satılabiliyor, bu yüzden kartı tamamen kaldırmak veri kaybı yaratmıyor.
   const isIndividual = useIsIndividualVendor();
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [product, setProduct] = useState<VendorProduct | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [images, setImages] = useState<VendorProductImage[]>([]);
@@ -85,6 +86,10 @@ export default function EditProduct({
   const [lengthCm, setLengthCm] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [photoAction, setPhotoAction] = useState<number | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoNotice, setPhotoNotice] = useState<string | null>(null);
+  const [retryPhoto, setRetryPhoto] = useState<File | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
@@ -95,17 +100,19 @@ export default function EditProduct({
   const [variantStock, setVariantStock] = useState("0");
   const [variantPriceOverride, setVariantPriceOverride] = useState("");
   const [variantSaving, setVariantSaving] = useState(false);
+  const [variantNotice, setVariantNotice] = useState("");
   const [variantError, setVariantError] = useState<string | null>(null);
   // Görsel/video kartındaki işlemlerin hata mesajı (bkz. PL-9).
   const [mediaMessage, setMediaMessage] = useState<string | null>(null);
 
-  async function load() {
+  async function load(isCurrent = () => true) {
     const [productList, imageList, variantList, categoryList] = await Promise.all([
       fetchJson<VendorProduct[]>("/vendor/products"),
       fetchJson<VendorProductImage[]>(`/vendor/products/${productId}/images`),
       fetchJson<VendorProductVariant[]>(`/vendor/products/${productId}/variants`),
       fetchJson<Category[]>("/categories"),
     ]);
+    if (!isCurrent()) return;
     const found = productList.find((p) => p.id === productId) ?? null;
     setProduct(found);
     if (found) {
@@ -130,9 +137,10 @@ export default function EditProduct({
       setHeightCm(found.heightCm ?? "");
       setLengthCm(found.lengthCm ?? "");
     }
-    setImages(imageList);
+    setImages(imageList.filter((image) => !image.isDefectPhoto));
     setVariants(variantList);
     setCategories(categoryList);
+    setLoadState("ready");
   }
 
   useEffect(() => {
@@ -140,12 +148,14 @@ export default function EditProduct({
   }, []);
 
   useEffect(() => {
-    load();
+    let current = true;
+    void load(() => current).catch(() => { if (current) setLoadState("error"); });
+    return () => { current = false; };
     // load yalnızca productId değiştiğinde yeniden çalışmalıdır.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [productId]);
 
-  async function handleSave() {
+  async function handleSave(sendForApproval = false) {
     if (!condition) {
       setMessage("Lütfen ürün durumunu seçin");
       return;
@@ -172,8 +182,7 @@ export default function EditProduct({
         defectDescription: hasDefect ? defectDescription : undefined,
         // bkz. olay: 2026-08-02 - bireysel satıcı durumu bu formdan
         // değiştiremez (bkz. handleSubmitForApproval), göndermeden atlanır.
-        // bkz. listeleme denetimi PL-6: kurumsal satıcıda da yalnız değiştiyse.
-        ...(!isIndividual && status !== savedStatus ? { status } : {}),
+        ...(sendForApproval ? { status: "pending" } : !isIndividual && status !== savedStatus ? { status } : {}),
         freeShipping,
         isSecondHand: isIndividual ? isSecondHand : false,
         ...(!isIndividual && variants.length === 0 ? { stock: Number(stock) } : {}),
@@ -184,7 +193,7 @@ export default function EditProduct({
       });
       setStatus(saved.status);
       setSavedStatus(saved.status);
-      setMessage("Kaydedildi.");
+      setMessage(sendForApproval ? "Onaya gönderildi." : "Kaydedildi.");
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Kaydedilemedi");
     } finally {
@@ -215,57 +224,67 @@ export default function EditProduct({
   // onaylanması gerekiyor adminden" - taslak/pasif/reddedilmiş bir ürünü
   // "onay bekliyor"a taşır; admin onaylayana kadar sitede görünmez (bkz.
   // vendor-products.routes.ts PATCH).
-  async function handleSubmitForApproval() {
-    setSaving(true);
-    setMessage(null);
-    try {
-      const updated = await mutateJson<VendorProduct>(`/vendor/products/${productId}`, "PATCH", { status: "pending" });
-      setStatus(updated.status);
-      setSavedStatus(updated.status);
-      setMessage("Onaya gönderildi.");
-    } catch (err) {
-      setMessage(err instanceof ClientApiError ? err.message : "Gönderilemedi");
-    } finally {
-      setSaving(false);
-    }
+  async function refreshGallery() {
+    const rows = await fetchJson<VendorProductImage[]>(`/vendor/products/${productId}/images`);
+    setImages(rows.filter((image) => !image.isDefectPhoto));
   }
 
-  async function handleFileSelected() {
-    const file = fileInputRef.current?.files?.[0];
-    if (!file) return;
+  async function handleFileSelected(file: File | undefined) {
+    if (!file || uploading || photoAction !== null) return;
     setUploading(true);
-    setMessage(null);
+    setPhotoError(null);
+    setPhotoNotice(null);
+    setRetryPhoto(null);
+    let uploaded = false;
     try {
       await uploadFile(`/vendor/products/${productId}/images`, file);
-      await load();
+      uploaded = true;
+      setPhotoNotice("Fotoğraf eklendi.");
+      await refreshGallery();
     } catch (err) {
-      setMessage(err instanceof ClientApiError ? err.message : "Görsel yüklenemedi");
+      setPhotoError(err instanceof ClientApiError ? err.message : "Fotoğraflar güncellenemedi.");
+      // A failed refresh must not offer to upload the same file again.
+      if (!uploaded && err instanceof ClientApiError && err.status < 500) setRetryPhoto(file);
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   }
 
-  // bkz. listeleme denetimi PL-9: görsel/varyant/video işlemleri try/catch
-  // olmadan çağrılıyordu; 409/500 yanıtları sessizce kayboluyordu (ör. "son
-  // görsel silinemez", "sipariş edilmiş seçenek silinemez").
-  async function handleDeleteImage(imageId: number) {
-    setMediaMessage(null);
+  async function updatePhoto(imageId: number, action: "remove" | "cover") {
+    if (uploading || photoAction !== null) return;
+    setPhotoAction(imageId);
+    setPhotoError(null);
+    setPhotoNotice(null);
     try {
-      await mutateJson(`/vendor/products/${productId}/images/${imageId}`, "DELETE");
-      await load();
+      const path = `/vendor/products/${productId}/images/${imageId}`;
+      if (action === "cover") await mutateJson(`${path}/primary`, "POST");
+      else await mutateJson(path, "DELETE");
+      await refreshGallery();
+      setPhotoNotice(action === "cover" ? "Kapak fotoğrafı değişti." : "Fotoğraf kaldırıldı.");
     } catch (err) {
-      setMediaMessage(err instanceof ClientApiError ? err.message : "Görsel silinemedi");
+      setPhotoError(err instanceof ClientApiError ? err.message : "Fotoğraflar güncellenemedi.");
+    } finally {
+      setPhotoAction(null);
     }
   }
 
-  async function handleSetPrimaryImage(imageId: number) {
-    setMediaMessage(null);
+  async function movePhoto(index: number, offset: -1 | 1) {
+    const target = index + offset;
+    if (target < 0 || target >= images.length || uploading || photoAction !== null) return;
+    const reordered = [...images];
+    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
+    setPhotoAction(images[index].id);
+    setPhotoError(null);
+    setPhotoNotice(null);
     try {
-      await mutateJson(`/vendor/products/${productId}/images/${imageId}/primary`, "POST");
-      await load();
+      await mutateJson(`/vendor/products/${productId}/images/order`, "PATCH", { imageIds: reordered.map((image) => image.id) });
+      setImages(reordered);
+      setPhotoNotice("Fotoğraf sırası kaydedildi.");
     } catch (err) {
-      setMediaMessage(err instanceof ClientApiError ? err.message : "Vitrin görseli değiştirilemedi");
+      setPhotoError(err instanceof ClientApiError ? err.message : "Fotoğraf sırası kaydedilemedi.");
+    } finally {
+      setPhotoAction(null);
     }
   }
 
@@ -345,17 +364,38 @@ export default function EditProduct({
     }
   }
 
-  async function handleVariantStockChange(variantId: number, stock: number) {
+  async function handleVariantSave(event: FormEvent<HTMLFormElement>, variantId: number) {
+    event.preventDefault();
+    if (variantSaving) return;
+    const form = new FormData(event.currentTarget);
+    const price = String(form.get("price"));
+    setVariantSaving(true);
     setVariantError(null);
     try {
-      await mutateJson(`/vendor/products/${productId}/variants/${variantId}`, "PATCH", { stock });
-      await load();
+      const saved = await mutateJson<VendorProductVariant>(`/vendor/products/${productId}/variants/${variantId}`, "PATCH", {
+        stock: Number(form.get("stock")),
+        priceOverride: price === "" ? null : Number(price),
+      });
+      setVariants((rows) => rows.map((row) => row.id === saved.id ? saved : row));
+      setVariantNotice("Varyant kaydedildi.");
     } catch (err) {
-      setVariantError(err instanceof ClientApiError ? err.message : "Stok güncellenemedi");
+      setVariantError(err instanceof ClientApiError ? err.message : "Varyant kaydedilemedi.");
+    } finally {
+      setVariantSaving(false);
     }
   }
 
-  if (product === null) return <div className="card"><div className="card-body">Yükleniyor...</div></div>;
+  if (loadState === "loading") return <div className="card"><div className="card-body" role="status">Ürün yükleniyor…</div></div>;
+  if (loadState === "error") return (
+    <div className="card"><div className="card-body">
+      <p className="alert alert-er" role="alert">Ürün bilgileri yüklenemedi.</p>
+      <button type="button" className="btn btn-sec" onClick={() => {
+        setLoadState("loading");
+        void load().catch(() => setLoadState("error"));
+      }}>Tekrar dene</button>
+    </div></div>
+  );
+  if (product === null) return <div className="card"><div className="card-body">Ürün bulunamadı.</div></div>;
 
   // bkz. listeleme denetimi PL-6: kurumsal üründe admin kararı (red / pasife
   // alma) varsa doğrudan "Aktif" seçilemez; tek yol "Onaya Gönder".
@@ -363,6 +403,23 @@ export default function EditProduct({
 
   return (
     <div>
+      {isIndividual && (
+        <details className="card vendor-listing-preview">
+          <summary>İlan önizlemesi</summary>
+          <div className="card-body wizard-preview">
+            {(images.find((image) => image.isPrimary) ?? images[0]) && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img className="wizard-preview-img" src={(images.find((image) => image.isPrimary) ?? images[0]).url} alt="İlan kapak fotoğrafı" />
+            )}
+            <div>
+              <h3>{name}</h3>
+              <p className="wizard-preview-price">{Number(basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</p>
+              <p>{PRODUCT_CONDITIONS.find((entry) => entry.value === condition)?.label}</p>
+              {description && <p>{description}</p>}
+            </div>
+          </div>
+        </details>
+      )}
       {setupIncomplete && (
         <div className="alert alert-wa" role="alert">
           <i className="fas fa-triangle-exclamation" />
@@ -378,12 +435,12 @@ export default function EditProduct({
         </div>
         <div className="fc" style={{ padding: "20px" }}>
           <div className="fg">
-            <label>Ürün Adı</label>
-            <input className="fi" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+            <label htmlFor="edit-listing-name">Ürün Adı</label>
+            <input id="edit-listing-name" className="fi" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="fg">
-            <label>Kategori</label>
-            <select className="fi" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
+            <label htmlFor="edit-listing-category">Kategori</label>
+            <select id="edit-listing-category" className="fi" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
               {/* bkz. listeleme denetimi PL-8: ürün artık pasif bir kategorideyse
                   (ör. 0076 ile birleştirilen eski kategori) liste ilk seçeneği
                   seçili gösterip yanıltmasın; satıcı güncel bir kategori seçsin. */}
@@ -398,8 +455,8 @@ export default function EditProduct({
             </select>
           </div>
           <div className="fg">
-            <label>Marka</label>
-            <input className="fi" list="brand-suggestions" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Opsiyonel" />
+            <label htmlFor="edit-listing-brand">Marka</label>
+            <input id="edit-listing-brand" className="fi" list="brand-suggestions" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Opsiyonel" />
             <datalist id="brand-suggestions">
               {brandSuggestions.map((b) => (
                 <option key={b} value={b} />
@@ -407,8 +464,8 @@ export default function EditProduct({
             </datalist>
           </div>
           <div className="fg">
-            <label>Ürün Durumu</label>
-            <select className="fi" required value={condition} onChange={(e) => setCondition(e.target.value as ProductCondition)}>
+            <label htmlFor="edit-listing-condition">Ürün Durumu</label>
+            <select id="edit-listing-condition" className="fi" required value={condition} onChange={(e) => setCondition(e.target.value as ProductCondition)}>
               <option value="">Seçin...</option>
               {PRODUCT_CONDITIONS.map((c) => (
                 <option key={c.value} value={c.value}>
@@ -433,7 +490,7 @@ export default function EditProduct({
                 />
                 {defectPhotoUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={defectPhotoUrl} alt="" style={{ width: 92, height: 92, objectFit: "cover", borderRadius: 10, border: "1px solid var(--br)" }} />
+                  <img src={defectPhotoUrl} alt="" style={{ width: 92, height: 92, objectFit: "contain", borderRadius: 10, border: "1px solid var(--br)" }} />
                 ) : (
                   <p style={{ fontSize: "0.8rem", color: "var(--er)" }}>
                     Kusur fotoğrafı henüz yüklenmedi - yüklemeden ürün onaya/aktife gönderilemez.
@@ -452,14 +509,14 @@ export default function EditProduct({
           </div>
           <div className="row2">
             <div className="fg">
-              <label>Fiyat (₺)</label>
-              <input className="fi" type="number" min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
+              <label htmlFor="edit-listing-price">Fiyat (₺)</label>
+              <input id="edit-listing-price" className="fi" type="number" min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
             </div>
             <div className="fg">
               {/* bkz. listeleme denetimi PL-12: bu alan indirimli SATIŞ fiyatı
                   değil, indirimden önceki (üstü çizili) fiyattır. */}
-              <label>Eski Fiyat (üstü çizili) (₺)</label>
-              <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+              <label htmlFor="edit-listing-compare-price">Eski Fiyat (üstü çizili) (₺)</label>
+              <input id="edit-listing-compare-price" className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
               <small style={{ color: "var(--tx3)" }}>
                 İndirim göstermek için ürünün önceki satış fiyatını yazın (satış fiyatından yüksek, en fazla 5 katı). İndirimi kaldırmak için boş bırakın.
               </small>
@@ -471,7 +528,7 @@ export default function EditProduct({
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <span className={`st st-${STATUS_CLASS[status]}`}>{STATUS_LABEL[status]}</span>
                 {(status === "draft" || status === "inactive" || status === "rejected") && (
-                  <button type="button" className="btn btn-pr btn-sm" onClick={handleSubmitForApproval} disabled={saving}>
+                  <button type="button" className="btn btn-pr btn-sm" onClick={() => void handleSave(true)} disabled={saving}>
                     <i className="fas fa-paper-plane" /> Onaya Gönder
                   </button>
                 )}
@@ -511,7 +568,7 @@ export default function EditProduct({
                     {savedStatus === "rejected" ? "Ürününüz yönetici tarafından reddedildi." : "Ürününüz yönetici tarafından yayından kaldırıldı."}{" "}
                     Bilgileri düzeltip Kaydet&apos;e basın, ardından yeniden incelemeye gönderin.
                   </p>
-                  <button type="button" className="btn btn-pr btn-sm" onClick={handleSubmitForApproval} disabled={saving}>
+                  <button type="button" className="btn btn-pr btn-sm" onClick={() => { void handleSave(true); }} disabled={saving}>
                     <i className="fas fa-paper-plane" /> Onaya Gönder
                   </button>
                 </div>
@@ -525,8 +582,8 @@ export default function EditProduct({
           )}
           {!isIndividual && variants.length === 0 && (
             <div className="fg">
-              <label>Stok Adedi</label>
-              <input className="fi" type="number" min={0} value={stock} onChange={(e) => setStock(e.target.value)} />
+              <label htmlFor="edit-listing-stock">Stok Adedi</label>
+              <input id="edit-listing-stock" className="fi" type="number" min={0} value={stock} onChange={(e) => setStock(e.target.value)} />
               <small style={{ color: "var(--tx3)" }}>
                 Beden/renk varyantı eklemediğiniz için ürün bu stok adediyle tek seçenek olarak satılır. Ürünü aktife çekmeden önce stok girmeniz zorunludur.
               </small>
@@ -579,8 +636,8 @@ export default function EditProduct({
             </div>
             <small style={{ color: "var(--tx3)" }}>Müşteriler bu bilgileri ürün sayfasında tablo halinde görür.</small>
           </div>
-          {message && <p style={{ fontSize: "0.85rem" }}>{message}</p>}
-          <button className="btn btn-pr" onClick={handleSave} disabled={saving} style={{ alignSelf: "flex-start" }}>
+          {message && <p role="status" style={{ fontSize: "0.85rem" }}>{message}</p>}
+          <button className="btn btn-pr" onClick={() => void handleSave()} disabled={saving} style={{ alignSelf: "flex-start" }}>
             {saving ? "Kaydediliyor..." : "Kaydet"}
           </button>
         </div>
@@ -616,7 +673,7 @@ export default function EditProduct({
             </div>
           </div>
           <div>
-            <button className="btn btn-pr" onClick={handleSave} disabled={saving} style={{ alignSelf: "flex-start" }}>
+            <button className="btn btn-pr" onClick={() => void handleSave()} disabled={saving} style={{ alignSelf: "flex-start" }}>
               {saving ? "Kaydediliyor..." : "Kaydet"}
             </button>
           </div>
@@ -628,40 +685,39 @@ export default function EditProduct({
           <h3>Görseller</h3>
         </div>
         <div className="card-body">
-          <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", marginBottom: "1rem" }}>
-            {images.map((img) => (
-              <div key={img.id} style={{ position: "relative" }}>
+          {images.length === 0 && <p className="photo-help">Henüz ürün fotoğrafı eklenmedi.</p>}
+          <div className="product-photo-grid edit-photo-grid">
+            {images.map((img, index) => (
+              <div key={img.id} className="product-photo">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={img.url}
-                  alt=""
-                  width={110}
-                  height={110}
-                  className="img-preview"
-                  style={{ width: 110, height: 110, outline: img.isPrimary ? "3px solid var(--pr)" : "none", outlineOffset: 2 }}
-                />
+                <img src={img.url} alt={`Ürün fotoğrafı ${index + 1}`} loading="lazy" />
                 {img.isPrimary ? (
-                  <span style={{ display: "block", textAlign: "center", fontSize: "0.7rem", color: "var(--pr)", fontWeight: 700, marginTop: "0.3rem" }}>
-                    <i className="fas fa-star" /> Vitrin Görseli
-                  </span>
+                  <span className="st st-info">Kapak fotoğrafı</span>
                 ) : (
-                  <button
-                    className="btn btn-sec btn-sm"
-                    style={{ marginTop: "0.3rem", width: "100%" }}
-                    onClick={() => handleSetPrimaryImage(img.id)}
-                  >
-                    Vitrin Görseli Yap
+                  <button type="button" className="btn btn-sec btn-sm" disabled={uploading || photoAction !== null} onClick={() => void updatePhoto(img.id, "cover")}>
+                    Kapak yap
                   </button>
                 )}
-                <button className="btn btn-danger btn-sm" style={{ marginTop: "0.3rem", width: "100%" }} onClick={() => handleDeleteImage(img.id)}>
-                  Sil
-                </button>
+                <div className="product-photo-actions">
+                  <button type="button" className="btn btn-sec btn-sm" disabled={uploading || photoAction !== null || index === 0} aria-label={`${index + 1}. fotoğrafı sola taşı`} onClick={() => void movePhoto(index, -1)}>←</button>
+                  <button type="button" className="btn btn-sec btn-sm" disabled={uploading || photoAction !== null || index === images.length - 1} aria-label={`${index + 1}. fotoğrafı sağa taşı`} onClick={() => void movePhoto(index, 1)}>→</button>
+                </div>
+                <button type="button" className="btn btn-danger btn-sm" disabled={uploading || photoAction !== null} aria-label={`${index + 1}. fotoğrafı sil`} onClick={() => void updatePhoto(img.id, "remove")}>Sil</button>
               </div>
             ))}
           </div>
-          <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={handleFileSelected} disabled={uploading} />
-          {uploading && <p style={{ fontSize: "0.85rem", marginTop: "0.4rem" }}>Yükleniyor...</p>}
-          {mediaMessage && <p style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: "0.4rem" }}>{mediaMessage}</p>}
+          <label htmlFor="edit-listing-images">Galeriden yeni fotoğraf seç</label>
+          <input id="edit-listing-images" ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={(event) => void handleFileSelected(event.target.files?.[0])} disabled={uploading || photoAction !== null} />
+          <label className="btn btn-sec product-photo-camera">
+            Fotoğraf çek
+            <input className="product-camera-input" type="file" accept="image/*" capture="environment" disabled={uploading || photoAction !== null} onChange={(event) => {
+              void handleFileSelected(event.target.files?.[0]);
+              event.target.value = "";
+            }} />
+          </label>
+          <p className="photo-help" role="status">{uploading ? "Fotoğraf yükleniyor…" : photoAction !== null ? "Fotoğraflar güncelleniyor…" : photoNotice}</p>
+          {photoError && <p className="alert alert-er" role="alert">{photoError}</p>}
+          {retryPhoto && <button type="button" className="btn btn-sec" disabled={uploading || photoAction !== null} onClick={() => void handleFileSelected(retryPhoto)}>Yüklemeyi tekrar dene</button>}
         </div>
       </div>
 
@@ -725,7 +781,7 @@ export default function EditProduct({
           </div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="panel-records">
               <thead>
                 <tr>
                   <th>SKU</th>
@@ -740,30 +796,22 @@ export default function EditProduct({
               <tbody>
                 {variants.map((v) => (
                   <tr key={v.id}>
-                    <td>{v.sku}</td>
-                    <td>{v.size ?? "—"}</td>
-                    <td>{v.color ?? "—"}</td>
-                    <td>
-                      {v.priceOverride ? (
-                        Number(v.priceOverride).toLocaleString("tr-TR", { minimumFractionDigits: 2 })
-                      ) : (
-                        <span style={{ color: "var(--tx3)" }}>Ürün fiyatı</span>
-                      )}
+                    <td data-label="SKU">{v.sku}</td>
+                    <td data-label="Beden">{v.size ?? "—"}</td>
+                    <td data-label="Renk">{v.color ?? "—"}</td>
+                    <td data-label="Varyant Fiyatı (₺)">
+                      <input aria-label={`${v.sku} fiyat`} name="price" form={`variant-${v.id}`}
+                        className="fi" type="number" min="0.01" step="0.01" defaultValue={v.priceOverride ?? ""} />
+                    </td>
+                    <td data-label="Stok">
+                      <input aria-label={`${v.sku} stok`} name="stock" form={`variant-${v.id}`}
+                        className="fi" type="number" required min="0" max="1000000" defaultValue={v.stock} />
                     </td>
                     <td>
-                      <input
-                        className="fi"
-                        type="number"
-                        min={0}
-                        defaultValue={v.stock}
-                        style={{ width: "80px" }}
-                        onBlur={(e) => handleVariantStockChange(v.id, Number(e.target.value))}
-                      />
-                    </td>
-                    <td style={{ textAlign: "right" }}>
-                      <button className="btn btn-danger btn-sm" onClick={() => handleDeleteVariant(v.id)}>
-                        Sil
-                      </button>
+                      <form id={`variant-${v.id}`} onSubmit={(event) => void handleVariantSave(event, v.id)} className="vendor-work-actions">
+                        <button type="submit" className="btn btn-pr btn-sm" disabled={variantSaving}>Varyantı kaydet</button>
+                        <button type="button" className="btn btn-danger btn-sm" disabled={variantSaving} onClick={() => void handleDeleteVariant(v.id)}>Sil</button>
+                      </form>
                     </td>
                   </tr>
                 ))}
@@ -810,7 +858,8 @@ export default function EditProduct({
             {variantSaving ? "Ekleniyor..." : "Varyant Ekle"}
           </button>
         </form>
-        {variantError && <p style={{ color: "var(--er)", fontSize: "0.85rem", padding: "0 20px 16px" }}>{variantError}</p>}
+        {variantNotice && <p className="card-body" role="status">{variantNotice}</p>}
+        {variantError && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", padding: "0 20px 16px" }}>{variantError}</p>}
       </div>
       )}
     </div>

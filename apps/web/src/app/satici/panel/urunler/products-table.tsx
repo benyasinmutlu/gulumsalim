@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorProduct } from "@/lib/types";
 import { useIsIndividualVendor } from "../vendor-type-context";
@@ -22,7 +23,14 @@ const STATUS_CLASS: Record<VendorProduct["status"], string> = {
   rejected: "danger",
 };
 
-export default function ProductsTable() {
+export default function ProductsTable({ initialStatus, initialLowStock }: { initialStatus: string; initialLowStock: boolean }) {
+  const router = useRouter();
+  const duplicates = useRef(new Map<number, string>());
+  const copying = useRef(false);
+  const [status, setFilterStatus] = useState(initialStatus);
+  const [lowStock, setLowStock] = useState(initialLowStock);
+  const [search, setSearch] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
   const [products, setProducts] = useState<VendorProduct[] | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   // bkz. olay: 2026-08-02 "ürün sil diyorum silmiyor" - setStatus/
@@ -42,7 +50,7 @@ export default function ProductsTable() {
   }
 
   useEffect(() => {
-    load();
+    void load().catch(() => setLoadFailed(true));
   }, []);
 
   async function setStatus(product: VendorProduct, status: string) {
@@ -54,6 +62,24 @@ export default function ProductsTable() {
     } catch (err) {
       setError(err instanceof ClientApiError ? err.message : "Durum güncellenemedi, tekrar deneyin.");
     } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function duplicateProduct(product: VendorProduct) {
+    if (copying.current || !confirm("Ürün bilgileri ve varyant fiyatları bir taslağa kopyalansın mı? Fotoğraflar aktarılmaz ve stok sıfırdan başlar.")) return;
+    const requestId = duplicates.current.get(product.id) ?? crypto.randomUUID();
+    duplicates.current.set(product.id, requestId);
+    copying.current = true;
+    setBusyId(product.id);
+    setError(null);
+    try {
+      const draft = await mutateJson<{ id: number }>(`/vendor/products/${product.id}/duplicate`, "POST", { requestId });
+      router.push(`/satici/panel/urunler/${draft.id}`);
+    } catch (err) {
+      setError(err instanceof ClientApiError ? err.message : "Taslak kopyalanamadı.");
+    } finally {
+      copying.current = false;
       setBusyId(null);
     }
   }
@@ -99,6 +125,13 @@ export default function ProductsTable() {
       : { label: "Aktif Et", icon: "fa-eye", onClick: () => setStatus(p, "active") };
   }
 
+  const query = search.trim().toLocaleLowerCase("tr-TR");
+  const visibleProducts = products?.filter((product) =>
+    (!status || product.status === status) &&
+    (!lowStock || (product.status === "active" && product.totalStock <= 5)) &&
+    (!query || product.name.toLocaleLowerCase("tr-TR").includes(query))
+  );
+
   return (
     <div className="card">
       <div className="ch">
@@ -113,16 +146,32 @@ export default function ProductsTable() {
         </div>
       )}
 
-      {products === null ? (
-        <div className="card-body">Yükleniyor...</div>
-      ) : products.length === 0 ? (
+      <div className="vendor-list-filters">
+        <label>Ürün ara<input className="fi" type="search" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+        <label>Durum<select className="fi" value={status} onChange={(e) => setFilterStatus(e.target.value)}>
+          <option value="">Tümü</option>
+          {Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+        {!isIndividual && <label className="vendor-stock-filter"><input type="checkbox" checked={lowStock} onChange={(e) => setLowStock(e.target.checked)} /> Azalan stok</label>}
+      </div>
+      {loadFailed ? (
+        <div className="card-body">
+          <p role="alert">Ürünler yüklenemedi.</p>
+          <button type="button" className="btn btn-sec" onClick={() => {
+            setLoadFailed(false);
+            void load().catch(() => setLoadFailed(true));
+          }}>Tekrar dene</button>
+        </div>
+      ) : !visibleProducts ? (
+        <div className="card-body" role="status">Yükleniyor...</div>
+      ) : visibleProducts.length === 0 ? (
         <div className="empty">
           <i className="fas fa-tshirt" />
-          <p>Henüz ürün eklemediniz.</p>
+          <p>{products?.length ? "Bu filtreye uyan ürün yok." : "Henüz ürün eklemediniz."}</p>
         </div>
       ) : isIndividual ? (
         <div className="vendor-product-grid">
-          {products.map((p) => {
+          {visibleProducts.map((p) => {
             const action = getStatusAction(p);
             return (
               <div key={p.id} className="vpc">
@@ -161,7 +210,7 @@ export default function ProductsTable() {
         </div>
       ) : (
         <div className="table-wrap">
-          <table>
+          <table className="panel-records">
             <thead>
               <tr>
                 <th></th>
@@ -174,7 +223,7 @@ export default function ProductsTable() {
               </tr>
             </thead>
             <tbody>
-              {products.map((p) => {
+              {visibleProducts.map((p) => {
                 const action = getStatusAction(p);
                 return (
                   <tr key={p.id}>
@@ -185,7 +234,7 @@ export default function ProductsTable() {
                           <img
                             src={p.primaryImageUrl}
                             alt={p.name}
-                            style={{ width: 44, height: 44, objectFit: "cover", borderRadius: 6, display: "block" }}
+                            style={{ width: 44, height: 44, objectFit: "contain", borderRadius: 6, display: "block" }}
                           />
                         ) : (
                           <div
@@ -205,11 +254,11 @@ export default function ProductsTable() {
                         )}
                       </Link>
                     </td>
-                    <td>
+                    <td data-label="Ürün">
                       <Link href={`/satici/panel/urunler/${p.id}`}>{p.name}</Link>
                     </td>
-                    <td>{Number(p.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</td>
-                    <td>
+                    <td data-label="Fiyat">{Number(p.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</td>
+                    <td data-label="Stok">
                       {p.totalStock === 0 ? (
                         <span className="st st-danger">Tükendi</span>
                       ) : p.totalStock <= 5 ? (
@@ -218,10 +267,10 @@ export default function ProductsTable() {
                         <span>{p.totalStock} adet</span>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Durum">
                       <span className={`st st-${STATUS_CLASS[p.status]}`}>{STATUS_LABEL[p.status]}</span>
                     </td>
-                    <td>
+                    <td data-label="İlgi">
                       {/* bkz. kullanıcı isteği: "ürünlerine kaç kişi baktı ...
                           favorideyse de göster ... sepetteyse göster" */}
                       <div style={{ display: "flex", gap: 10, fontSize: 12, color: "var(--tx3)" }}>
@@ -231,10 +280,13 @@ export default function ProductsTable() {
                       </div>
                     </td>
                     <td style={{ textAlign: "right" }}>
-                      <div style={{ display: "flex", gap: "0.5rem", justifyContent: "flex-end" }}>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", justifyContent: "flex-end" }}>
                         <Link href={`/satici/panel/urunler/${p.id}`} className="btn btn-sec btn-sm">
                           Düzenle
                         </Link>
+                        <button type="button" className="btn btn-sec btn-sm" disabled={busyId !== null} onClick={() => void duplicateProduct(p)}>
+                          Taslak olarak çoğalt
+                        </button>
                         {action && (
                           <button className="btn btn-sec btn-sm" disabled={busyId === p.id} onClick={action.onClick}>
                             {action.label}

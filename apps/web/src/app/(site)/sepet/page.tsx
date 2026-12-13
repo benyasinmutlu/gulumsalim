@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import StorefrontProductImage from "@/components/storefront-product-image";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
 import type { CartResponse, SiteStats } from "@/lib/types";
 import { formatStatCount } from "@/lib/format-stat-count";
@@ -17,7 +18,9 @@ function formatMoney(n: number) {
 // gulumsalim.com'daki .cart-section / .cart-grid / .cart-item yapısının
 // birebir karşılığı.
 export default function CartPage() {
+  const [isGuest, setIsGuest] = useState(false);
   const [cart, setCart] = useState<CartResponse | null>(null);
+  const [cartError, setCartError] = useState<string | null>(null);
   const [busyLine, setBusyLine] = useState<string | null>(null);
   // bkz. kullanıcı isteği (mockup): her ürünün yanında checkbox + "Tümünü
   // Seç" - sadece işaretli kalemler ödemeye gider, diğerleri sepette kalır
@@ -46,7 +49,10 @@ export default function CartPage() {
   }
 
   useEffect(() => {
-    load();
+    fetchJson("/auth/me").catch((error: unknown) => {
+      if (error instanceof ClientApiError && error.status === 401) setIsGuest(true);
+    });
+    void load().catch(() => setCartError("Sepet yüklenemedi. Tekrar deneyin."));
     // bkz. denetim raporu madde 4: boş sepet mesajındaki "yüzlerce yeni
     // model" iddiası sabitti - gerçek aktif ürün sayısıyla değiştirildi.
     fetchJson<SiteStats>("/site-stats")
@@ -108,22 +114,28 @@ export default function CartPage() {
   const shippingFee = pricedCart ? Number(pricedCart.shippingFee) : 0;
 
   async function updateQuantity(productId: number, variantId: number | undefined, quantity: number) {
+    setCartError(null);
     setBusyLine(lineId(productId, variantId));
     try {
       const updated = await mutateJson<CartResponse>("/cart/items", "PATCH", { productId, variantId, quantity });
       setCart(updated);
       setStockNotices(updated.stockNotices);
+    } catch (error) {
+      setCartError(error instanceof ClientApiError ? error.message : "Sepet güncellenemedi. Tekrar deneyin.");
     } finally {
       setBusyLine(null);
     }
   }
 
   async function removeLine(productId: number, variantId: number | undefined) {
+    setCartError(null);
     setBusyLine(lineId(productId, variantId));
     try {
       const updated = await mutateJson<CartResponse>("/cart/items", "DELETE", { productId, variantId });
       setCart(updated);
       setStockNotices(updated.stockNotices);
+    } catch (error) {
+      setCartError(error instanceof ClientApiError ? error.message : "Sepet güncellenemedi. Tekrar deneyin.");
     } finally {
       setBusyLine(null);
     }
@@ -185,6 +197,14 @@ export default function CartPage() {
       <section className="cart-section">
         <div className="container-hero">
           <h1 className="page-title">Alışveriş Sepetim</h1>
+          {isGuest && <Link href="/giris?redirect=%2Fsepet" className="cart-login-link">Hesabınıza giriş yapın</Link>}
+          {cartError && <div className="cart-stock-notice" role="alert">
+            <p>{cartError}</p>
+            {!cart && <button type="button" className="btn btn-secondary" onClick={() => {
+              setCartError(null);
+              void load().catch(() => setCartError("Sepet yüklenemedi. Tekrar deneyin."));
+            }}>Tekrar dene</button>}
+          </div>}
 
           {/* bkz. kullanıcı isteği: "stok durumu sürekli kontrol ettirilmeli
               ... 14 tane şort etek var 30 tane alabiliyorum bu olmamalı" -
@@ -215,7 +235,7 @@ export default function CartPage() {
           )}
 
           {cart === null ? (
-            <p>Sepet yükleniyor...</p>
+            cartError ? null : <p role="status">Sepet yükleniyor…</p>
           ) : cart.items.length === 0 ? (
             <div className="empty-state">
               <i className="fas fa-shopping-bag" />
@@ -249,10 +269,7 @@ export default function CartPage() {
                         aria-label="Bu ürünü seç"
                       />
                       <div className="cart-item-image">
-                        {item.image && (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={item.image} alt={item.productName} />
-                        )}
+                        <StorefrontProductImage key={item.image} src={item.image ?? ""} alt="" loading="lazy" />
                       </div>
                       <div className="cart-item-details">
                         <div className="cart-item-name">
@@ -263,15 +280,17 @@ export default function CartPage() {
                           <button
                             type="button"
                             className="qty-btn"
-                            disabled={isBusy}
+                            aria-label="Adedi azalt"
+                            disabled={isBusy || item.quantity <= 1}
                             onClick={() => updateQuantity(item.productId, item.variantId, Math.max(1, item.quantity - 1))}
                           >
                             -
                           </button>
-                          <input className="qty-input" value={item.quantity} readOnly />
+                          <input className="qty-input" value={item.quantity} aria-label="Adet" readOnly />
                           <button
                             type="button"
                             className="qty-btn"
+                            aria-label="Adedi artır"
                             disabled={isBusy || (item.availableStock !== undefined && item.quantity >= item.availableStock)}
                             onClick={() => updateQuantity(item.productId, item.variantId, item.quantity + 1)}
                           >

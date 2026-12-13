@@ -21,123 +21,89 @@ interface Props {
 // davranışının birebir karşılığı.
 export default function HeaderShell({ categories, customer, cartCount, favoriteCount = 0, siteName }: Props) {
   const [hidden, setHidden] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const lastScrollY = useRef(0);
-  const innerRef = useRef<HTMLDivElement>(null);
-  const logoRef = useRef<HTMLAnchorElement>(null);
-  const actionsRef = useRef<HTMLDivElement>(null);
-  const [searchStyle, setSearchStyle] = useState<{ left: number; width: number } | null>(null);
-
-  // bkz. kullanıcı isteği (2026-09-12): "aramaya tıklayınca tamamen sayfayı
-  // kaplasın arama sayfası çıksın aynı depop ve trendyolda olduğu gibi" -
-  // tam ekran arama açıkken arkadaki sayfanın kaymasını engelle (Depop/
-  // Trendyol'un mobil arama overlay'inde de arka plan sabit kalır).
-  useEffect(() => {
-    if (searchOpen) {
-      const previousOverflow = document.body.style.overflow;
-      document.body.style.overflow = "hidden";
-      return () => {
-        document.body.style.overflow = previousOverflow;
-      };
-    }
-  }, [searchOpen]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const drawer = useRef<HTMLDialogElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const topLevel = categories.filter((category) => !category.parentId);
+  const accountHref = customer ? "/hesabim" : "/giris?redirect=%2Fhesabim";
+  const favoritesHref = customer ? "/hesabim/favoriler" : "/giris?redirect=%2Fhesabim%2Ffavoriler";
 
   useEffect(() => {
+    const mobile = window.matchMedia("(max-width: 768px)");
+    let lastY = window.scrollY;
+    let distance = 0;
+    let direction = 0;
     function onScroll() {
-      const y = window.scrollY;
-      setHidden(y > lastScrollY.current && y > 120);
-      lastScrollY.current = y;
+      const y = Math.max(0, window.scrollY);
+      const delta = y - lastY;
+      lastY = y;
+      if (!mobile.matches) {
+        setHidden(delta > 0 && y > 120);
+        return;
+      }
+      if (y <= 8 || drawer.current?.open || root.current?.matches(":has(.header-search:focus-within, :focus-visible)")) {
+        setHidden(false);
+        distance = 0;
+        return;
+      }
+      if (!delta) return;
+      const nextDirection = Math.sign(delta);
+      distance = direction === nextDirection ? distance + delta : delta;
+      direction = nextDirection;
+      if (distance <= -12) setHidden(false);
+      else if (distance >= 16 && y > (root.current?.offsetHeight ?? 100)) setHidden(true);
+    }
+    function onResize() {
+      if (!mobile.matches) drawer.current?.close();
+      lastY = window.scrollY;
+      distance = 0;
+      setHidden(false);
     }
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    mobile.addEventListener("change", onResize);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      mobile.removeEventListener("change", onResize);
+    };
   }, []);
 
-  // .header-search gerçek sayfa merkezine hizalanır (bkz. kullanıcı isteği:
-  // "yatayda tam ortada olsun"), ama logo (~190px) ile ikonlar (~340-460px,
-  // giriş yapınca Bildirimler + hesap adı ikonu eklenince genişliyor) FARKLI
-  // genişlikte olduğu için sabit bir CSS formülü (calc(100% - 620px)) sadece
-  // TEK bir genişlik dengesini varsayabiliyordu - giriş yapıldığında ikon
-  // sütunu genişleyip merkezdeki arama kutusunun sağ kenarına taşıyordu
-  // (bkz. kullanıcı bildirimi: "giriş yapınca favorilerim search'ün altında
-  // kalıyor"). Bunun yerine logo/ikon genişlikleri GERÇEK ZAMANLI ölçülür,
-  // arama kutusu her zaman sayfa merkezinde ama iki taraftan taşmayacak
-  // kadar (gerekirse 620px'in altına) daraltılarak konumlandırılır.
-  useEffect(() => {
-    function recompute() {
-      const inner = innerRef.current;
-      const logo = logoRef.current;
-      const actions = actionsRef.current;
-      if (!inner || !logo || !actions) return;
-      const innerRect = inner.getBoundingClientRect();
-      const logoRect = logo.getBoundingClientRect();
-      const actionsRect = actions.getBoundingClientRect();
-      const gap = 20;
-      const centerX = innerRect.left + innerRect.width / 2;
-      const leftLimit = logoRect.right + gap;
-      const rightLimit = actionsRect.left - gap;
-      const maxHalfWidth = Math.min(centerX - leftLimit, rightLimit - centerX);
-      const width = Math.max(200, Math.min(620, maxHalfWidth * 2));
-      const left = centerX - width / 2 - innerRect.left;
-      setSearchStyle({ left, width });
-    }
-    recompute();
-    window.addEventListener("resize", recompute);
-    const ro = new ResizeObserver(recompute);
-    if (logoRef.current) ro.observe(logoRef.current);
-    if (actionsRef.current) ro.observe(actionsRef.current);
-    return () => {
-      window.removeEventListener("resize", recompute);
-      ro.disconnect();
-    };
-  }, [customer, cartCount, favoriteCount]);
-
   return (
-    <div className={`sticky-header-wrap${hidden ? " header-hidden" : ""}`}>
+    <div ref={root} className={`sticky-header-wrap${hidden ? " header-hidden" : ""}`}>
       <header className="main-header">
-        <div className="container-hero header-inner" ref={innerRef}>
-          <Link href="/" className="logo" ref={logoRef}>
+        <div className="container-hero header-inner">
+          <button type="button" className="mobile-menu-trigger" aria-label="Kategorileri aç"
+            aria-haspopup="dialog" aria-expanded={menuOpen} aria-controls="mobile-category-drawer"
+            onClick={() => { setHidden(false); drawer.current?.showModal(); setMenuOpen(true); }}>
+            <i className="fas fa-bars" aria-hidden="true" />
+          </button>
+          <Link href="/" className="logo">
             <span className="logo-text">{siteName || "Gülüm Şalım"}</span>
           </Link>
 
-          <div
-            className="header-search"
-            style={searchStyle ? { left: searchStyle.left, width: searchStyle.width, transform: "none" } : undefined}
-          >
+          <div className="header-search">
             <SearchBox categories={categories} />
           </div>
 
-          <div className="header-actions" ref={actionsRef}>
-            <button
-              className="header-icon search-toggle"
-              aria-label="Ara"
-              onClick={() => setSearchOpen((v) => !v)}
-            >
-              <i className="fas fa-search" />
-            </button>
-            {/* bkz. kullanıcı geri bildirimi: "mobildeki headerdaki tüm her
-                şey nerdeyse bottom bar navda var" - Favorilerim/Sepet/Hesabım
-                mobil alt tab-bar'da zaten var (bkz. mobile-bottom-nav.tsx),
-                burada .header-icon-mobile-hide ile <768px'te gizlenir,
-                Bildirimler (bottom-nav'da karşılığı yok) ve arama görünür kalır. */}
-            {customer && <NotificationBell />}
-            {customer ? (
-              <AccountMenu customer={customer} />
-            ) : (
-              <Link href="/giris" className="header-icon-labeled header-icon-mobile-hide" aria-label="Hesabım">
-                <span className="header-icon-wrap">
-                  <i className="far fa-user" />
-                </span>
-                <span>Hesabım</span>
-              </Link>
-            )}
-            <Link href="/hesabim/favoriler" className="header-icon-labeled header-icon-mobile-hide" aria-label="Favorilerim">
+          <div className="header-actions">
+            <Link href={accountHref} className="header-icon-labeled header-mobile-account" aria-label="Hesabım">
+              <span className="header-icon-wrap"><i className="far fa-user" aria-hidden="true" /></span>
+            </Link>
+            <div className="header-desktop-account">
+              {customer ? <><NotificationBell /><AccountMenu customer={customer} /></> : (
+                <Link href={accountHref} className="header-icon-labeled" aria-label="Hesabım">
+                  <span className="header-icon-wrap"><i className="far fa-user" aria-hidden="true" /></span>
+                  <span>Hesabım</span>
+                </Link>
+              )}
+            </div>
+            <Link href={favoritesHref} className="header-icon-labeled header-quick-link" aria-label="Favorilerim">
               <span className="header-icon-wrap">
                 <i className="far fa-heart" />
                 {favoriteCount > 0 && <span className="cart-badge">{favoriteCount}</span>}
               </span>
               <span>Favorilerim</span>
             </Link>
-            <Link href="/sepet" className="header-icon-labeled header-icon-mobile-hide" aria-label="Sepetim">
+            <Link href="/sepet" className="header-icon-labeled header-quick-link" aria-label="Sepetim">
               <span className="header-icon-wrap">
                 <i className="fas fa-shopping-bag" />
                 {cartCount > 0 && <span className="cart-badge">{cartCount}</span>}
@@ -148,37 +114,37 @@ export default function HeaderShell({ categories, customer, cartCount, favoriteC
         </div>
       </header>
 
-      {/* bkz. kullanıcı geri bildirimi: "mobilde arama yeri çalışmıyor" -
-          bu div daha önce .header-inner'ın (sabit yükseklikli flex satırı)
-          İÇİNDE bir flex öğesiydi, açılınca satırın dışına taşıp sayfayı
-          yatayda kaydırıyordu. .main-header'ın altına, kendi doğal
-          satırında ayrı bir blok olarak taşındı - artık taşma yok. */}
-      {searchOpen && (
-        <div className="mobile-search">
-          <div className="mobile-search-bar">
-            <div className="mobile-search-input-wrap">
-              <SearchBox categories={categories} autoFocus />
-            </div>
-            <button
-              type="button"
-              className="mobile-search-close"
-              aria-label="Aramayı kapat"
-              onClick={() => setSearchOpen(false)}
-            >
-              <i className="fas fa-times" />
-            </button>
+      <dialog ref={drawer} id="mobile-category-drawer" className="mobile-category-drawer" aria-labelledby="mobile-category-title"
+        onClose={() => setMenuOpen(false)} onClick={(event) => { if (event.target === event.currentTarget) drawer.current?.close(); }}>
+        <div className="mobile-category-body">
+          <div className="mobile-category-head">
+            <h2 id="mobile-category-title">Kategoriler</h2>
+            <button autoFocus type="button" aria-label="Kapat" onClick={() => drawer.current?.close()}>×</button>
           </div>
+          <nav aria-label="Mobil alışveriş kategorileri">
+            <Link href="/urunler" onClick={() => drawer.current?.close()}>Tüm Ürünler</Link>
+            {topLevel.map((category) => (
+              <Link key={category.id} href={`/${category.slug}`} onClick={() => drawer.current?.close()}>
+                {category.name}<i className="fas fa-chevron-right" aria-hidden="true" />
+              </Link>
+            ))}
+            <Link href="/koleksiyonlar" onClick={() => drawer.current?.close()}>Koleksiyonlar</Link>
+            <Link href="/urunler?saleOnly=true" onClick={() => drawer.current?.close()}>İndirimli Ürünler</Link>
+          </nav>
         </div>
-      )}
+      </dialog>
 
-      <nav className="main-nav">
+      <nav className="main-nav" aria-label="Alışveriş kategorileri">
         <div className="container-hero">
           <ul className="nav-list">
+            <li className="shop-category-menu">
+              <CategoryDropdown categories={categories} />
+            </li>
+            {topLevel.slice(0, 4).map((category) => (
+              <li key={category.id}><Link href={`/${category.slug}`}>{category.name}</Link></li>
+            ))}
             <li>
               <Link href="/urunler?sort=newest">Yeni Gelenler</Link>
-            </li>
-            <li>
-              <CategoryDropdown categories={categories} />
             </li>
             <li>
               <Link href="/urunler?secondHand=true">Vintage &amp; 2. El</Link>

@@ -52,6 +52,7 @@ export async function ensureProductsIndex() {
     // fiyatlarının en düşüğüne (minPrice) göre; basePrice reindex öncesi
     // eski dokümanlar için yedek filtre olarak kalır (bkz. price-range.ts).
     "minPrice",
+    "discountPercent",
   ]);
   await index.updateSortableAttributes([
     "basePrice", "minPrice", "createdAt", "avgRating",

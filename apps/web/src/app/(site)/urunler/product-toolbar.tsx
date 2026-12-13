@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { Category, PublicVendorListItem } from "@/lib/types";
 import { PRODUCT_CONDITIONS } from "@/lib/product-condition";
@@ -18,6 +19,7 @@ interface FiltersInitial {
   vendor?: string;
   minPrice?: string;
   maxPrice?: string;
+  minDiscountPercent?: string;
   sort?: string;
   condition?: string;
   freeShipping?: string;
@@ -39,10 +41,6 @@ const SORT_OPTIONS: { value: string; label: string }[] = [
   { value: "highest_discount", label: "En Yüksek İndirim" },
 ];
 
-// gulumsalim.com'daki #productToolbar / #ptPanel yapısının birebir karşılığı:
-// üstte yatay kategori çip şeridi + sıralama, sağda "Filtrele" düğmesiyle
-// açılan bir panel (masaüstünde dropdown, mobilde alt sayfa - bkz. globals.css
-// .pt-panel media query'si, JS gerekmeden salt CSS ile).
 export default function ProductToolbar({
   categories,
   vendors,
@@ -51,6 +49,8 @@ export default function ProductToolbar({
   initial,
   basePath = "/urunler",
   lockedCategorySlug,
+  resultCount,
+  children,
 }: {
   categories: Category[];
   vendors: PublicVendorListItem[];
@@ -69,9 +69,11 @@ export default function ProductToolbar({
   // /aksesuar) - "Tüm Kategoriler" /urunler'e, diğer kategori çipleri
   // kendi temiz yoluna (/bluzlar gibi) gider.
   lockedCategorySlug?: string;
+  resultCount: number;
+  children: ReactNode;
 }) {
   const router = useRouter();
-  const [sort, setSort] = useState(initial.sort ?? "");
+  const saleScope = initial.saleOnly === "true";
   const [size, setSize] = useState(initial.size ?? "");
   const [color, setColor] = useState(initial.color ?? "");
   const [brand, setBrand] = useState(initial.brand ?? "");
@@ -84,13 +86,29 @@ export default function ProductToolbar({
   const [freeShipping, setFreeShipping] = useState(initial.freeShipping === "true");
   const [condition, setCondition] = useState(initial.condition ?? "");
   const [vendorType, setVendorType] = useState(initial.vendorType ?? "");
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [panel, setPanel] = useState<"filters" | "sort" | null>(null);
   const [categoryOpen, setCategoryOpen] = useState(true);
   // Mobil çekmece document.body'ye portal'lanıyor (bkz. render fonksiyonu
   // altındaki not) - SSR'da document yok, bu yüzden portal sadece
   // mount'tan sonra render edilir.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+
+  const filterTrigger = useRef<HTMLButtonElement>(null);
+  const sortTrigger = useRef<HTMLButtonElement>(null);
+  const filterPanel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!panel) return;
+    const drawer = filterPanel.current;
+    const trigger = panel === "filters" ? filterTrigger.current : sortTrigger.current;
+    const frame = requestAnimationFrame(() => {
+      drawer?.querySelector<HTMLButtonElement>(".pt-panel-close")?.focus({ preventScroll: true });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      trigger?.focus({ preventScroll: true });
+    };
+  }, [panel]);
 
   function applyFilters(overrides: Partial<FiltersInitial> = {}) {
     const next: FiltersInitial = {
@@ -105,18 +123,28 @@ export default function ProductToolbar({
       vendor,
       minPrice,
       maxPrice,
-      sort: sort || undefined,
+      minDiscountPercent: initial.minDiscountPercent,
+      sort: initial.sort,
       condition: condition || undefined,
       freeShipping: freeShipping ? "true" : undefined,
       vendorType: vendorType || undefined,
       ...overrides,
     };
+    if (saleScope) next.saleOnly = "true";
+    navigate(basePath, next);
+  }
+
+  function navigate(path: string, values: FiltersInitial) {
+    router.push(listingHref(path, values));
+    setPanel(null);
+  }
+
+  function listingHref(path: string, values: FiltersInitial) {
     const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(next)) {
+    for (const [key, value] of Object.entries(values)) {
       if (value) params.set(key, value);
     }
-    router.push(`${basePath}?${params.toString()}`);
-    setPanelOpen(false);
+    return params.size ? `${path}?${params}` : path;
   }
 
   // "Bedenime Uygun": açınca sunucu profildeki bedenleri (+ ±1 komşu, stokta)
@@ -127,72 +155,93 @@ export default function ProductToolbar({
     applyFilters({ fitToMe: nv ? "true" : undefined });
   }
 
-  function goToCategory(slug?: string) {
-    if (slug) {
-      const params = new URLSearchParams();
-      if (initial.saleOnly) params.set("saleOnly", initial.saleOnly);
-      const qs = params.toString();
-      router.push(`/${slug}${qs ? `?${qs}` : ""}`);
-      return;
-    }
-    router.push("/urunler");
+  function categoryHref(slug?: string) {
+    const values = appliedFilters();
+    if (initial.search) return listingHref(basePath, { ...values, category: slug });
+    delete values.category;
+    return listingHref(slug ? `/${slug}` : "/urunler", values);
   }
 
-  const hasActiveFilters = Boolean(
-    size || color || brand || vendor || minPrice || maxPrice || saleOnly || secondHand || freeShipping || condition || vendorType,
-  );
-  const selectedSortLabel = SORT_OPTIONS.find((option) => option.value === sort)?.label ?? SORT_OPTIONS[0].label;
+  function appliedFilters(): FiltersInitial {
+    const { category, search, saleOnly, secondHand, size, fitToMe, color, brand, vendor,
+      minPrice, maxPrice, minDiscountPercent, sort, condition, freeShipping, vendorType } = initial;
+    return { category, search, saleOnly, secondHand, size, fitToMe, color, brand, vendor,
+      minPrice, maxPrice, minDiscountPercent, sort, condition, freeShipping, vendorType };
+  }
 
-  // bkz. keşfedilen hata: bu panel `.products-page`nin (TitleBackgroundIcons
-  // katmanlaması için position:relative + z-index:1 taşıyan) içinde render
-  // ediliyor - bu, kendi stacking context'ini kurduğu için position:fixed
-  // mobil çekmecenin z-index'i (ne kadar yüksek olursa olsun) header/alt
-  // navigasyon gibi DIŞARIDAKİ sabit elemanları geçemiyordu. Çözüm: mobil
-  // çekmece document.body'ye portal'lanıyor, böylece bu hapsolmuş context'in
-  // tamamen dışında, gerçek üst seviyede render ediliyor. Masaüstünde ise
-  // panel .products-layout grid'inin bir parçası olarak kalması gerektiği
-  // için normal (portal'sız) render ediliyor - CSS (@media max-width:768px)
-  // hangisinin görüneceğini seçiyor, ikisi de aynı anda DOM'da olabilir.
+  function filterLabels(values: FiltersInitial) {
+    return [
+      values.size && `Beden: ${values.size}`, values.color && `Renk: ${values.color}`, values.brand && `Marka: ${values.brand}`,
+      values.vendor && (vendors.find((entry) => entry.storeSlug === values.vendor)?.storeName ?? values.vendor),
+      values.minPrice && `En az ${values.minPrice} ₺`, values.maxPrice && `En çok ${values.maxPrice} ₺`,
+      values.saleOnly === "true" && "İndirimli", values.secondHand === "true" && "İkinci el",
+      values.freeShipping === "true" && "Ücretsiz kargo", values.fitToMe === "true" && "Bedenime uygun",
+      values.condition && PRODUCT_CONDITIONS.find((entry) => entry.value === values.condition)?.label,
+      values.vendorType && (values.vendorType === "individual" ? "Bireysel satıcı" : "Kurumsal satıcı"),
+      values.minDiscountPercent && `En az %${values.minDiscountPercent} indirim`,
+    ].filter((label): label is string => Boolean(label));
+  }
+
+  const activeFilters = filterLabels(initial);
+  const draftFilters = filterLabels({
+    size, color, brand, vendor, minPrice, maxPrice, condition, vendorType,
+    saleOnly: saleOnly ? "true" : undefined, secondHand: secondHand ? "true" : undefined,
+    freeShipping: freeShipping ? "true" : undefined, fitToMe: fitToMe ? "true" : undefined,
+    minDiscountPercent: initial.minDiscountPercent,
+  });
+
+  function chips(labels: string[], className = "pt-active-chips") {
+    return labels.length > 0 && (
+      <div className={className} aria-label="Seçilen filtreler">
+        {labels.map((label) => <span key={label}>{label}</span>)}
+      </div>
+    );
+  }
+
+  function resetDraft() {
+    setSize(initial.size ?? ""); setColor(initial.color ?? ""); setBrand(initial.brand ?? "");
+    setVendor(initial.vendor ?? ""); setMinPrice(initial.minPrice ?? ""); setMaxPrice(initial.maxPrice ?? "");
+    setCondition(initial.condition ?? ""); setVendorType(initial.vendorType ?? "");
+    setFitToMe(initial.fitToMe === "true"); setSaleOnly(saleScope);
+    setSecondHand(initial.secondHand === "true"); setFreeShipping(initial.freeShipping === "true");
+  }
+
+  const currentDraftKey = JSON.stringify([
+    initial.size, initial.color, initial.brand, initial.vendor, initial.minPrice, initial.maxPrice,
+    initial.condition, initial.vendorType, initial.fitToMe, initial.saleOnly, initial.secondHand, initial.freeShipping,
+  ]);
+  const [draftKey, setDraftKey] = useState(currentDraftKey);
+  if (draftKey !== currentDraftKey) {
+    setDraftKey(currentDraftKey);
+    resetDraft();
+  }
+
+  function changeSort(sort: string) {
+    const values = appliedFilters();
+    if (lockedCategorySlug) delete values.category;
+    navigate(basePath, { ...values, sort });
+  }
+
+  function clearFilters() {
+    setSize(""); setColor(""); setBrand(""); setVendor("");
+    setMinPrice(""); setMaxPrice(""); setCondition(""); setVendorType("");
+    setFitToMe(false); setSaleOnly(saleScope); setSecondHand(false); setFreeShipping(false);
+    applyFilters({
+      size: undefined, color: undefined, brand: undefined, vendor: undefined,
+      minPrice: undefined, maxPrice: undefined, condition: undefined, vendorType: undefined,
+      fitToMe: undefined, saleOnly: undefined, secondHand: undefined, freeShipping: undefined,
+      minDiscountPercent: undefined,
+    });
+  }
+
   function renderSidebarBody(idSuffix: string) {
     return (
       <>
         <div className="pt-panel-head">
-          <h3>
-            <i className="fas fa-sliders-h" /> Filtrele ve Sırala
-          </h3>
-          <button type="button" className="pt-panel-close" aria-label="Kapat" onClick={() => setPanelOpen(false)}>
-            <i className="fas fa-times" />
-          </button>
+          <h2>Filtreler</h2>
+          {idSuffix === "mobile" && <button type="button" className="pt-panel-close" aria-label="Kapat" onClick={() => setPanel(null)}>×</button>}
         </div>
-
-        <div className="filter-section">
-          <label className="pt-panel-label" htmlFor={`sort-${idSuffix}`}>
-            <i className="fas fa-arrow-down-wide-short" /> Sıralama
-          </label>
-          <select
-            id={`sort-${idSuffix}`}
-            className="form-control"
-            value={sort}
-            onChange={(event) => setSort(event.target.value)}
-          >
-            {SORT_OPTIONS.map((option) => (
-              <option key={option.value || "recommended"} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="filter-section">
-          <a
-            className={`pt-chip${fitToMe ? " active" : ""}`}
-            onClick={toggleFitToMe}
-            title="Profilindeki bedenlere uygun, stoktaki ürünler (bir alt/üst beden dahil)"
-          >
-            <i className="fas fa-ruler" /> Bedenime Uygun
-          </a>
-        </div>
-
+        {idSuffix === "mobile" && chips(draftFilters)}
         <div className="filter-section">
           <button
             type="button"
@@ -206,19 +255,25 @@ export default function ProductToolbar({
           {categoryOpen && (
             <ul className="sidebar-category-list">
               <li>
-                <a className={!initial.category ? "active" : ""} onClick={() => goToCategory(undefined)}>
+                <Link className={!initial.category ? "active" : ""} href={categoryHref()} onClick={() => setPanel(null)}>
                   Tüm Kategoriler
-                </a>
+                </Link>
               </li>
               {categories.map((c) => (
                 <li key={c.id}>
-                  <a className={initial.category === c.slug ? "active" : ""} onClick={() => goToCategory(c.slug)}>
+                  <Link className={initial.category === c.slug ? "active" : ""} href={categoryHref(c.slug)} onClick={() => setPanel(null)}>
                     {c.name}
-                  </a>
+                  </Link>
                 </li>
               ))}
             </ul>
           )}
+        </div>
+
+        <div className="filter-section">
+          <button type="button" aria-pressed={fitToMe} className={`pt-chip${fitToMe ? " active" : ""}`} onClick={toggleFitToMe}>
+            <i className="fas fa-ruler" aria-hidden="true" /> Bedenime Uygun
+          </button>
         </div>
 
         <div className="filter-section">
@@ -231,6 +286,7 @@ export default function ProductToolbar({
               min="0"
               className="form-control"
               placeholder="En az"
+              aria-label="En düşük fiyat"
               value={minPrice}
               onChange={(e) => setMinPrice(e.target.value)}
             />
@@ -240,6 +296,7 @@ export default function ProductToolbar({
               min="0"
               className="form-control"
               placeholder="En çok"
+              aria-label="En yüksek fiyat"
               value={maxPrice}
               onChange={(e) => setMaxPrice(e.target.value)}
             />
@@ -331,10 +388,10 @@ export default function ProductToolbar({
         </div>
 
         <div className="filter-section">
-          <label className="pt-panel-checkbox">
+          {!saleScope && <label className="pt-panel-checkbox">
             <input type="checkbox" checked={saleOnly} onChange={(e) => setSaleOnly(e.target.checked)} />
             <i className="fas fa-tag" /> Yalnızca İndirimli Ürünler
-          </label>
+          </label>}
           <label className="pt-panel-checkbox">
             <input type="checkbox" checked={secondHand} onChange={(e) => setSecondHand(e.target.checked)} />
             <i className="fas fa-recycle" /> Yalnızca 2. El Ürünler
@@ -362,6 +419,7 @@ export default function ProductToolbar({
         )}
 
         <div className="pt-panel-actions">
+          {draftFilters.some((label) => !saleScope || label !== "İndirimli") && <button type="button" className="btn btn-secondary" onClick={clearFilters}>Temizle</button>}
           <button type="button" className="btn btn-primary btn-block" onClick={() => applyFilters()}>
             Sonuçları Göster
           </button>
@@ -372,37 +430,71 @@ export default function ProductToolbar({
 
   return (
     <>
-      <div className="pt-mobile-trigger">
-        <button
-          type="button"
-          className="pt-filter-btn pt-filter-sort-btn"
-          aria-expanded={panelOpen}
-          aria-controls="productFilterPanelMobile"
-          onClick={() => setPanelOpen((v) => !v)}
-        >
-          <i className="fas fa-sliders-h" />
-          <span className="pt-filter-sort-copy">
-            <strong>Filtrele ve Sırala</strong>
-            <small>{selectedSortLabel}</small>
-          </span>
-          <i className={`fas fa-chevron-${panelOpen ? "up" : "down"} pt-filter-chevron`} aria-hidden />
-          {hasActiveFilters && <span className="pt-filter-dot" />}
-        </button>
+      <aside className="filter-sidebar filter-sidebar-desktop" aria-label="Filtreler" tabIndex={0}>{renderSidebarBody("desktop")}</aside>
+      <div className="catalog-results">
+        <div className="catalog-sticky-toolbar">
+          <div className="products-count-row">
+            <div className="products-count" aria-live="polite">{resultCount} adet ürün bulundu.</div>
+            <label className="catalog-sort-desktop">
+              <span>Sıralama</span>
+              <select className="form-control" value={initial.sort ?? ""} onChange={(event) => changeSort(event.target.value)}>
+                {SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>
+            <div className="catalog-mobile-actions">
+              <button type="button" ref={filterTrigger} className="pt-filter-btn" aria-haspopup="dialog" aria-expanded={panel === "filters"}
+                onClick={() => { resetDraft(); setPanel("filters"); }}>Filtrele</button>
+              <button type="button" ref={sortTrigger} className="pt-filter-btn" aria-haspopup="dialog" aria-expanded={panel === "sort"}
+                onClick={() => setPanel("sort")}>Sırala</button>
+            </div>
+          </div>
+          {chips(activeFilters, "pt-active-chips catalog-active-chips")}
+        </div>
+        {children}
       </div>
 
-      {/* Masaüstü: .products-layout grid'inin sol sütunu, her zaman akışta. */}
-      <aside className="filter-sidebar filter-sidebar-desktop">{renderSidebarBody("desktop")}</aside>
-
-      {/* Mobil: document.body'ye portal'lanan kayar çekmece. */}
-      {mounted &&
+      {mounted && panel &&
         createPortal(
           <>
-            <div className={`filter-overlay${panelOpen ? " active" : ""}`} onClick={() => setPanelOpen(false)} />
+            <div className="filter-overlay active" onClick={() => setPanel(null)} />
             <aside
-              className={`filter-sidebar filter-sidebar-mobile${panelOpen ? " pt-mobile-open" : ""}`}
+              className="filter-sidebar filter-sidebar-mobile pt-mobile-open"
               id="productFilterPanelMobile"
+              ref={filterPanel}
+              role="dialog"
+              aria-label={panel === "filters" ? "Ürün filtreleri" : "Ürün sıralaması"}
+              aria-modal="true"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setPanel(null);
+                if (event.key !== "Tab") return;
+                const controls = [...event.currentTarget.querySelectorAll<HTMLElement>(
+                  "button:not(:disabled), select:not(:disabled), input:not(:disabled), a[href]",
+                )].filter((control) => control.getClientRects().length > 0);
+                const first = controls[0];
+                const last = controls.at(-1);
+                if (event.shiftKey && document.activeElement === first) {
+                  event.preventDefault();
+                  last?.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                  event.preventDefault();
+                  first?.focus();
+                }
+              }}
             >
-              {renderSidebarBody("mobile")}
+              {panel === "filters" ? renderSidebarBody("mobile") : (
+                <>
+                  <div className="pt-panel-head">
+                    <h2>Sırala</h2>
+                    <button type="button" className="pt-panel-close" aria-label="Kapat" onClick={() => setPanel(null)}>×</button>
+                  </div>
+                  <div className="catalog-sort-options">
+                    {SORT_OPTIONS.map((option) => (
+                      <button type="button" key={option.value} aria-pressed={(initial.sort ?? "") === option.value}
+                        onClick={() => changeSort(option.value)}>{option.label}</button>
+                    ))}
+                  </div>
+                </>
+              )}
             </aside>
           </>,
           document.body,

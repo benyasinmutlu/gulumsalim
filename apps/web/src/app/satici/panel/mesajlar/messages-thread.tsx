@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useRef, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { ThreadMessage } from "@/lib/types";
@@ -20,8 +22,9 @@ export default function MessagesThread() {
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   // bkz. mağaza UI denetimi VU-9: iletişim bilgisi filtresi mesajı 400 ile
@@ -42,6 +45,13 @@ export default function MessagesThread() {
       sendingRef.current = false;
       setSending(false);
     }
+  }
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
   }
 
   return (

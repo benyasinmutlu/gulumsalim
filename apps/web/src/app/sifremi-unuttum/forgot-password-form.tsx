@@ -42,10 +42,10 @@ export default function ForgotPasswordForm() {
         </div>
       )}
       <div className="ga-fg">
-        <label>E-Posta Adresi</label>
+        <label htmlFor="sifremi-unuttum-email">E-Posta Adresi</label>
         <div className="ga-input-wrap">
           <i className="fas fa-envelope ga-ic" />
-          <input className="ga-input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input id="sifremi-unuttum-email" className="ga-input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         </div>
       </div>
 

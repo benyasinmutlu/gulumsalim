@@ -11,7 +11,7 @@ export default function ResetPasswordPage() {
       <Link href="/giris" className="ga-back">
         <i className="fas fa-arrow-left" /> Girişe Dön
       </Link>
-      <div className="ga-wrap ga-photo-panel">
+      <div className="ga-wrap shop-auth ga-photo-panel">
         <div className="ga-visual">
           <div className="ga-visual-inner">
             <Link href="/" className="ga-brand">

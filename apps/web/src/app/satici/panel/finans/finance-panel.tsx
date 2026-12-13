@@ -209,7 +209,7 @@ export default function FinancePanel() {
             </div>
           ) : (
             <div className="table-wrap">
-              <table>
+              <table className="panel-records">
                 <thead>
                   <tr>
                     <th>Tarih</th>
@@ -222,20 +222,20 @@ export default function FinancePanel() {
                 <tbody>
                   {earnings.map((e) => (
                     <tr key={e.id}>
-                      <td style={{ color: "var(--tx3)", fontSize: 12, whiteSpace: "nowrap" }}>
+                      <td data-label="Tarih" style={{ color: "var(--tx3)", fontSize: 12, whiteSpace: "nowrap" }}>
                         {new Date(e.createdAt).toLocaleDateString("tr-TR")}
                       </td>
-                      <td>
+                      <td data-label="Sipariş">
                         {e.orderNumber ? (
                           <span style={{ color: "var(--pr)", fontWeight: 600 }}>#{e.orderNumber}</span>
                         ) : (
                           "—"
                         )}
                       </td>
-                      <td style={{ fontSize: 12, color: "var(--tx2)" }}>{e.productName ?? "—"}</td>
-                      <td style={{ fontWeight: 700, color: e.refunded ? "var(--tx3)" : "var(--ok)", textDecoration: e.refunded ? "line-through" : undefined }}>{tl(e.netAmount)}</td>
+                      <td data-label="Ürün" style={{ fontSize: 12, color: "var(--tx2)" }}>{e.productName ?? "—"}</td>
+                      <td data-label="Tutar" style={{ fontWeight: 700, color: e.refunded ? "var(--tx3)" : "var(--ok)", textDecoration: e.refunded ? "line-through" : undefined }}>{tl(e.netAmount)}</td>
                       {/* Escrow durumu: cayma süresinde / dondurulmuş / ödenebilir / iade. */}
-                      <td>
+                      <td data-label="Durum">
                         <span className={`st st-${earningStatus(e).cls}`}>{earningStatus(e).label}</span>
                       </td>
                     </tr>

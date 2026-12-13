@@ -12,6 +12,8 @@ import { defineConfig, devices } from "@playwright/test";
 // (Postgres/Redis/Meilisearch'i CI'da ayağa kaldırmak, test verisi
 // tohumlamak) ayrı bir karar/iş - hangi CI sağlayıcısının kullanılacağı
 // bilinmeden burada varsayılmadı.
+const customerPreviewOrigin = process.env.CUSTOMER_FIXTURE_PREVIEW_URL;
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
@@ -24,13 +26,13 @@ export default defineConfig({
   // sunucusuna karşı çalıştığı için (bkz. webServer altında) gerçekçi.
   expect: { timeout: 15_000 },
   use: {
-    baseURL: "http://localhost:3001",
+    baseURL: customerPreviewOrigin ?? "http://localhost:3001",
     trace: "on-first-retry",
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
   ],
-  webServer: {
+  webServer: customerPreviewOrigin ? undefined : {
     command: "npm run dev",
     url: "http://localhost:3001",
     reuseExistingServer: !process.env.CI,

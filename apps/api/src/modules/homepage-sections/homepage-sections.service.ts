@@ -3,17 +3,20 @@ import { findCategoryById, findProductsByIds, getCategoryIdWithDescendants, list
 import { findProductCategoryVendor } from "../analytics/events.repository";
 import { getDiscoverFeed } from "../discovery/discovery.service";
 import { getRecentlyViewedProductIds } from "../../lib/view-history";
-import { listActivePromoBanners } from "../content/content.repository";
+import { getProducts } from "../catalog/catalog.service";
+import { findPublicHomepageCollection, listActivePromoBanners } from "../content/content.repository";
 import {
   computeBestSellingProductIds,
   findActiveSectionBySlug,
-  findNewArrivalProductIds,
+  findActiveSectionById,
   listActiveSections,
   listSectionBanners,
 } from "./homepage-sections.repository";
 
 interface SectionConfig {
   productIds?: number[];
+  collectionId?: number;
+  productSort?: "newest" | "price-asc" | "price-desc";
   limit?: number;
   vendorId?: number;
   // admin/homepage-sections.php'deki ürün "sabitleme"/"hariç tutma" ve
@@ -48,7 +51,7 @@ interface SectionConfig {
 }
 
 type ResolvedBanners = Awaited<ReturnType<typeof listSectionBanners>>;
-type ResolvedProducts = Awaited<ReturnType<typeof findProductsByIds>>;
+type ResolvedProducts = (Awaited<ReturnType<typeof findProductsByIds>>[number] | Awaited<ReturnType<typeof getProducts>>["items"][number])[];
 type SectionRow = Awaited<ReturnType<typeof listActiveSections>>[number];
 
 interface ResolvedSection {
@@ -69,6 +72,7 @@ interface ResolvedSection {
   endsAt?: string;
   categorySlug?: string;
   saleOnly?: boolean;
+  listHref?: string;
   products: ResolvedProducts;
   banners?: ResolvedBanners;
 }
@@ -100,9 +104,14 @@ async function resolveOneSection(
   redis: Redis,
   customerId: number | undefined,
   limitOverride?: number,
+  offset = 0,
 ): Promise<ResolvedSection | null> {
   const config = (section.config ?? {}) as SectionConfig;
-  const limit = limitOverride ?? config.limit ?? 8;
+  const limit = limitOverride ?? Math.max(1, Math.min(20, Math.trunc(Number(config.limit) || 20)));
+  const sort = config.productSort === "price-asc" || config.productSort === "price-desc" ? config.productSort : "newest";
+  const adjusted = Boolean(config.pinnedProductIds?.length || config.excludedProductIds?.length);
+  let listHref: string | undefined;
+  let categorySlug: string | undefined;
   let products: ResolvedProducts = [];
 
   if (section.algoType === "promo_banners") {
@@ -156,7 +165,11 @@ async function resolveOneSection(
     case "manual":
     case "featured":
     case "flash_sale": {
-      if (config.productIds?.length) {
+      listHref = `/seckiler/${section.id}`;
+      if (section.algoType === "manual" && Number.isSafeInteger(config.collectionId)) {
+        const collection = await findPublicHomepageCollection(config.collectionId!);
+        products = collection?.products ?? [];
+      } else if (config.productIds?.length) {
         const rows = await findProductsByIds(config.productIds);
         const byId = new Map(rows.map((p) => [p.id, p]));
         products = config.productIds.map((id) => byId.get(id)).filter((p) => p !== undefined);
@@ -164,17 +177,21 @@ async function resolveOneSection(
       break;
     }
     case "new_arrivals": {
-      const ids = await findNewArrivalProductIds(limit);
-      products = await findProductsByIds(ids);
+      const query = new URLSearchParams({ sort });
+      if (config.saleOnly) query.set("saleOnly", "true");
+      listHref = adjusted ? `/seckiler/${section.id}` : `/urunler?${query}`;
+      products = (await getProducts({ sort, saleOnly: config.saleOnly, limit })).items;
       break;
     }
     case "best_sellers": {
-      const ids = await computeBestSellingProductIds(limit);
+      listHref = `/seckiler/${section.id}`;
+      const ids = await computeBestSellingProductIds(limit, undefined, offset);
       products = await findProductsByIds(ids);
       break;
     }
     case "weekly_best": {
-      const ids = await computeBestSellingProductIds(limit, 7);
+      listHref = `/seckiler/${section.id}`;
+      const ids = await computeBestSellingProductIds(limit, 7, offset);
       products = await findProductsByIds(ids);
       break;
     }
@@ -190,11 +207,18 @@ async function resolveOneSection(
     // (indirimli olan varsa rozeti kendiliğinden çıkar, bkz. ProductCard).
     case "category": {
       if (config.categoryId) {
-        // bkz. listeleme denetimi PL-25: kategori sayfasıyla aynı kural - üst
-        // kategori (ör. 0076 sonrası "Giyim") seçilen bölüm alt kategorilerin
-        // ürünlerini de göstermeli; yalnız [categoryId] ile bölüm boş kalıyordu.
-        const categoryIds = await getCategoryIdWithDescendants(config.categoryId);
-        products = await listActiveProducts({ categoryIds, saleOnly: config.saleOnly, limit });
+        categorySlug = (await findCategoryById(config.categoryId))?.slug;
+        if (categorySlug) {
+          const query = new URLSearchParams({ sort });
+          if (config.saleOnly) query.set("saleOnly", "true");
+          listHref = `/${categorySlug}?${query}`;
+        }
+        if (sort === "newest") {
+          const categoryIds = await getCategoryIdWithDescendants(config.categoryId);
+          products = await listActiveProducts({ categoryIds, saleOnly: config.saleOnly, limit });
+        } else if (categorySlug) {
+          products = (await getProducts({ category: categorySlug, sort, saleOnly: config.saleOnly, limit })).items;
+        }
       }
       break;
     }
@@ -248,20 +272,16 @@ async function resolveOneSection(
   // sonuç tekrar limit'e kırpılır (sabitlenenler her zaman başta kaldığı
   // için asla düşürülmezler, limit'i aşmadıkları sürece).
   if (section.algoType !== "manual" && section.algoType !== "featured" && section.algoType !== "flash_sale") {
-    products = (await applyPinningAndExclusion(products, config)).slice(0, limit);
+    products = await applyPinningAndExclusion(products, config);
+    if (config.saleOnly) products = products.filter((product) => Number(product.compareAtPrice) > Number(product.basePrice));
   }
-
+  if (section.algoType === "manual" && config.productSort) {
+    products = [...products].sort((a, b) => sort === "newest"
+      ? new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || b.id - a.id
+      : (Number(a.basePrice) - Number(b.basePrice)) * (sort === "price-asc" ? 1 : -1) || a.id - b.id);
+  }
+  products = [...new Map(products.map((product) => [product.id, product])).values()].slice(0, limit);
   if (products.length === 0) return null;
-
-  // bkz. kullanıcı isteği (2026-08-02): "tümünü gör diyince direkt
-  // kategoriye gitsin" - kategori vitrini bölümünde "Tümünü Gör" linkinin
-  // doğru adrese (ve saleOnly ise doğru filtreyle) gidebilmesi için
-  // categoryId'den slug'a çözümleniyor.
-  let categorySlug: string | undefined;
-  if (section.algoType === "category" && config.categoryId) {
-    const category = await findCategoryById(config.categoryId);
-    categorySlug = category?.slug;
-  }
 
   return {
     id: section.id,
@@ -280,6 +300,7 @@ async function resolveOneSection(
     seoSlug: section.seoSlug,
     endsAt: config.endsAt,
     categorySlug,
+    listHref,
     saleOnly: config.saleOnly,
     products,
   };
@@ -306,6 +327,27 @@ export async function resolveSectionBySlug(
   const section = await findActiveSectionBySlug(slug);
   if (!section) return null;
   return resolveOneSection(section, redis, customerId, 60);
+}
+
+export async function resolveSectionListing(redis: Redis, id: number, page: number) {
+  const section = await findActiveSectionById(id);
+  if (!section) return null;
+  const ranked = section.algoType === "best_sellers" || section.algoType === "weekly_best";
+  const curated = ["manual", "featured", "flash_sale"].includes(section.algoType);
+  const pageSize = 24;
+  const config = (section.config ?? {}) as SectionConfig;
+  const hasCuration = !!(config.pinnedProductIds?.length || config.excludedProductIds?.length);
+  if (!ranked && !curated && !(section.algoType === "new_arrivals" && hasCuration)) return null;
+  const offset = (page - 1) * pageSize;
+  const resolved = await resolveOneSection(
+    section, redis, undefined,
+    curated ? Number.MAX_SAFE_INTEGER : hasCuration ? offset + pageSize + 1 + (config.excludedProductIds?.length ?? 0) : pageSize + 1,
+    ranked && !hasCuration ? offset : 0,
+  );
+  if (!resolved) return null;
+  const start = ranked && !hasCuration ? 0 : offset;
+  const products = resolved.products.slice(start, start + pageSize);
+  return { ...resolved, products, hasNext: resolved.products.length > start + pageSize };
 }
 
 const PREVIEW_LIMIT = 4;

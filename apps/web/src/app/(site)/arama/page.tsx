@@ -49,8 +49,8 @@ export default async function SearchPage({ searchParams }: Props) {
                 başına yeterli kılan, JS gerektirmeyen (native GET form) bir
                 arama kutusu - sadece mobilde görünür, masaüstü değişmiyor. */}
             <form action="/arama" method="GET" className="search-empty-form">
-              <input type="search" name="search" placeholder="Ürün, mağaza veya kategori ara..." className="form-control" autoFocus />
-              <button type="submit" className="btn btn-primary">
+              <input type="search" name="search" aria-label="Ürün, mağaza veya kategori ara" placeholder="Ürün, mağaza veya kategori ara..." className="form-control" autoFocus />
+              <button type="submit" className="btn btn-primary" aria-label="Ara">
                 <i className="fas fa-magnifying-glass" />
               </button>
             </form>

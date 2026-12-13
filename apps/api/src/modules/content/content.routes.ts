@@ -4,6 +4,8 @@ import {
   findPublicPageBySlug,
   getPublicSettings,
   listActiveHomepageCollections,
+  findPublicHomepageCollection,
+  listPublicCollections,
   listActivePromoBanners,
   listActiveSliders,
   listFooterPages,
@@ -110,6 +112,16 @@ const contentRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/site-settings", async (_request, reply) => {
     return reply.send(filterUnsafePublicSettings(await getPublicSettings(PUBLIC_SETTING_KEYS)));
+  });
+
+  app.get("/collections", async () => listPublicCollections());
+
+  app.get("/collections/:slug", async (request, reply) => {
+    const { slug } = request.params as { slug: string };
+    const id = /^secki-([1-9]\d*)$/.exec(slug)?.[1];
+    const collection = id && Number.isSafeInteger(Number(id)) ? await findPublicHomepageCollection(Number(id)) : null;
+    if (!collection) return reply.status(404).send({ error: { message: "Koleksiyon bulunamadı" } });
+    return reply.send(collection);
   });
 
   app.get("/homepage-collections", async (_request, reply) => {

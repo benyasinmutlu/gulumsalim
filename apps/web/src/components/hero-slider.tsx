@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { CSSProperties } from "react";
 import type { AdminSlider } from "../lib/types";
+import StorefrontProductImage from "./storefront-product-image";
 import HeroDecorVase from "./hero-decor-vase";
 
 const ALIGN: Record<string, string> = { left: "flex-start", center: "center", right: "flex-end" };
@@ -41,7 +42,7 @@ export default function HeroSlider({ slides, intervalMs = 6000 }: { slides: Hero
 
   return (
     <section
-      className="hero-section"
+      className={slides.length > 1 ? "hero-section hero-section-with-arrows" : "hero-section"}
       onTouchStart={(e) => (touchStartX.current = e.changedTouches[0]?.screenX ?? 0)}
       onTouchEnd={(e) => {
         const diff = touchStartX.current - (e.changedTouches[0]?.screenX ?? 0);
@@ -55,7 +56,7 @@ export default function HeroSlider({ slides, intervalMs = 6000 }: { slides: Hero
         if (slide.kind === "product") {
           const tag = PRODUCT_TAGS[i % PRODUCT_TAGS.length];
           return (
-            <div key={slide.id} className={`hero-slide hero-slide-product${isActive ? " active" : ""}`}>
+            <div key={slide.id} inert={!isActive} className={`hero-slide hero-slide-product${isActive ? " active" : ""}`}>
               <div className="hero-product-slide">
                 <div className="hero-product-text">
                   <span className="hero-tag">{tag}</span>
@@ -70,8 +71,7 @@ export default function HeroSlider({ slides, intervalMs = 6000 }: { slides: Hero
                   )}
                 </div>
                 <div className="hero-product-media">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={slide.image} alt={slide.title ?? ""} loading={i === 0 ? undefined : "lazy"} />
+                  <StorefrontProductImage key={slide.image} src={slide.image} alt={slide.title ?? ""} loading={i === 0 || isActive ? "eager" : "lazy"} />
                 </div>
                 <HeroDecorVase />
               </div>
@@ -88,7 +88,7 @@ export default function HeroSlider({ slides, intervalMs = 6000 }: { slides: Hero
         const textAlign = (slide.textPosition ?? "center") as "left" | "center" | "right";
 
         return (
-          <div key={slide.id} className={`hero-slide${isActive ? " active" : ""}`} style={style}>
+          <div key={slide.id} inert={!isActive} className={`hero-slide${isActive ? " active" : ""}`} style={style}>
             <div className="hero-overlay" />
             <div className="hero-content" style={{ position: "relative", zIndex: 2, color: textColor, textAlign }}>
               {slide.title && (
@@ -135,13 +135,14 @@ export default function HeroSlider({ slides, intervalMs = 6000 }: { slides: Hero
                 className={`hero-dot${i === current ? " active" : ""}`}
                 onClick={() => goTo(i)}
                 aria-label={`${i + 1}. slayt`}
+                aria-current={i === current ? "true" : undefined}
               />
             ))}
           </div>
-          <button type="button" className="hero-arrow hero-arrow-prev" onClick={() => goTo(current - 1)} aria-label="Önceki">
+          <button type="button" className="hero-arrow hero-arrow-prev" onClick={() => goTo(current - 1)} aria-label="Önceki vitrin slaytı">
             <i className="fas fa-chevron-left" />
           </button>
-          <button type="button" className="hero-arrow hero-arrow-next" onClick={() => goTo(current + 1)} aria-label="Sonraki">
+          <button type="button" className="hero-arrow hero-arrow-next" onClick={() => goTo(current + 1)} aria-label="Sonraki vitrin slaytı">
             <i className="fas fa-chevron-right" />
           </button>
         </>

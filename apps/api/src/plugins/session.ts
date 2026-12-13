@@ -44,6 +44,9 @@ export function sessionRegisterOptions(store: SessionStore): FastifySessionOptio
     secret: env.SESSION_SECRET,
     cookieName: "gs_sid",
     saveUninitialized: false,
+    // A read-only request must not overwrite a newer session snapshot (for
+    // example, one that just stored the first CSRF secret).
+    rolling: false,
     cookie: {
       httpOnly: true,
       secure: env.NODE_ENV === "production",

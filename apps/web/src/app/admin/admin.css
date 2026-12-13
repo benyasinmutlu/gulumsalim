@@ -10,18 +10,18 @@
    ============================================ */
 
 :root {
-    --admin-bg: #f6f6f5;
-    --admin-surface: #ffffff;
-    --admin-surface-2: #f1f1ef;
-    --admin-surface-3: #e7e6e3;
-    --admin-border: #d9d8d5;
-    --admin-text: #151515;
-    --admin-text-secondary: #5d5b57;
-    --admin-text-muted: #77746f;
-    --admin-primary: #111111;
+    --admin-bg: var(--brand-subtle);
+    --admin-surface: var(--brand-surface);
+    --admin-surface-2: var(--brand-subtle);
+    --admin-surface-3: var(--brand-line);
+    --admin-border: var(--brand-line);
+    --admin-text: var(--brand-ink);
+    --admin-text-secondary: var(--brand-muted);
+    --admin-text-muted: var(--brand-muted);
+    --admin-primary: var(--brand-ink);
     --admin-primary-light: rgba(17,17,17,.06);
     --admin-primary-glow: rgba(17,17,17,.14);
-    --admin-accent: #6f6b65;
+    --admin-accent: var(--brand-ink);
     --admin-accent-light: rgba(111,107,101,.11);
     --admin-success: #0ba36b;
     --admin-warning: #c98a00;
@@ -30,7 +30,7 @@
     --admin-purple: #56535e;
     --admin-sidebar-width: 260px;
     --admin-header-height: 60px;
-    --admin-radius: 12px;
+    --admin-radius: var(--brand-radius);
     --admin-radius-lg: 16px;
     --admin-shadow: 0 8px 28px rgba(17,17,17,.08);
     --admin-transition: .2s cubic-bezier(.4,0,.2,1);
@@ -55,7 +55,7 @@ button { cursor: pointer; }
 img { max-width: 100%; height: auto; }
 
 :focus-visible {
-    outline: 3px solid #295cab;
+    outline: 2px solid var(--brand-ink);
     outline-offset: 3px;
 }
 
@@ -242,6 +242,7 @@ img { max-width: 100%; height: auto; }
 /* ---- Main Content ---- */
 .admin-main {
     flex: 1;
+    min-width: 0;
     margin-left: var(--admin-sidebar-width);
     display: flex;
     flex-direction: column;
@@ -482,7 +483,7 @@ img { max-width: 100%; height: auto; }
 }
 
 .admin-card:hover {
-    border-color: #d7d1e2;
+    border-color: var(--brand-muted);
 }
 
 .admin-card-header {
@@ -1008,8 +1009,8 @@ select.admin-form-control {
 }
 
 .admin-login-card .admin-form-control:focus {
-    border-color: #295cab;
-    box-shadow: 0 0 0 3px rgba(41,92,171,.14);
+    border-color: var(--brand-ink);
+    box-shadow: 0 0 0 3px rgb(25 24 27 / 12%);
 }
 
 .admin-login-card .admin-btn-primary {
@@ -1557,3 +1558,28 @@ select.admin-form-control {
 /* Anasayfa Bölümleri düzenleyicisinin orta (editör) sütunu grid çocuğu -
    min-width:0 taşmayı/scroll bozulmasını önler (CSS'i yoktu). */
 .hs-editor-column { min-width: 0; }
+
+.admin-body { font-family: var(--font-primary); --color-focus: var(--brand-ink); }
+.admin-wrapper :is(input, select, textarea):focus { border-color: var(--brand-ink); }
+.admin-panel-state {
+    padding: 1rem;
+    border: 1px solid var(--brand-line);
+    border-radius: var(--brand-radius);
+    background: var(--brand-surface);
+}
+.admin-panel-state button { min-height: 44px; margin-top: .75rem; }
+
+.admin-table-wrap {
+    max-width: 100%;
+}
+.admin-table-wrap:focus-visible {
+    outline-offset: -3px;
+}
+@media (max-width: 768px) {
+    .admin-table-wrap > .admin-table {
+        display: table;
+    }
+    .admin-table :is(th, td) {
+        padding-inline: 10px;
+    }
+}

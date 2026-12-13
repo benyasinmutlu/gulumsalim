@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useRef, useState } from "react";
 import { fetchJson } from "@/lib/client-api";
 import type { VendorProfile } from "@/lib/types";
@@ -26,9 +28,16 @@ export default function StorePreview({ refreshToken }: Props) {
   const [containerWidth, setContainerWidth] = useState(430);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    fetchJson<VendorProfile>("/vendor/auth/me").then((v) => setStoreSlug(v.storeSlug));
-  }, []);
+  const [previewFailed, setPreviewFailed] = useState(false);
+
+  function loadStorePreview() {
+    setPreviewFailed(false);
+    void fetchJson<VendorProfile>("/vendor/auth/me")
+      .then((vendor) => setStoreSlug(vendor.storeSlug))
+      .catch(() => setPreviewFailed(true));
+  }
+
+  useEffect(() => { loadStorePreview(); }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -93,8 +102,8 @@ export default function StorePreview({ refreshToken }: Props) {
             padding: 12,
           }}
         >
-          {!storeSlug ? (
-            <p>Yükleniyor...</p>
+          {previewFailed ? <VendorLoadFailure onRetry={loadStorePreview} /> : !storeSlug ? (
+            <p role="status">Yükleniyor…</p>
           ) : (
             <div
               style={{

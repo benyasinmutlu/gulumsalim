@@ -213,7 +213,30 @@ export async function deleteVendorProduct(
 }
 
 export async function listProductImages(productId: number) {
-  return db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder);
+  return db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder, productImages.id);
+}
+
+export async function reorderVendorProductImages(vendorId: number, productId: number, imageIds: number[]) {
+  return db.transaction(async (tx) => {
+    const [owned] = await tx.select({ id: products.id }).from(products)
+      .where(and(eq(products.id, productId), eq(products.vendorId, vendorId))).for("update");
+    if (!owned) return "not_found" as const;
+
+    const gallery = await tx.select({ id: productImages.id }).from(productImages)
+      .where(and(eq(productImages.productId, productId), eq(productImages.isDefectPhoto, false)))
+      .orderBy(productImages.id).for("update");
+    const currentIds = new Set(gallery.map((image) => image.id));
+    if (imageIds.length !== currentIds.size || new Set(imageIds).size !== imageIds.length ||
+        imageIds.some((id) => !currentIds.has(id))) {
+      return "changed" as const;
+    }
+
+    const order = sql.join(imageIds.map((id, index) => sql`when ${id} then ${index}::integer`), sql` `);
+    await tx.update(productImages)
+      .set({ sortOrder: sql`case ${productImages.id} ${order} else ${productImages.sortOrder} end` })
+      .where(and(eq(productImages.productId, productId), eq(productImages.isDefectPhoto, false)));
+    return "ok" as const;
+  });
 }
 
 export async function insertProductImage(
@@ -374,6 +397,36 @@ async function lockProductVariants(tx: Parameters<Parameters<typeof db.transacti
     .where(eq(productVariants.productId, productId));
 }
 
+export async function duplicateVendorProduct(vendorId: number, sourceId: number, requestId: string) {
+  const slug = `taslak-${sourceId}-${requestId}`;
+  return db.transaction(async (tx) => {
+    const [source] = await tx.select().from(products)
+      .where(and(eq(products.id, sourceId), eq(products.vendorId, vendorId))).limit(1);
+    if (!source) return null;
+    const [copy] = await tx.insert(products).values({
+      vendorId, slug, name: `${source.name.slice(0, 183)} (taslak kopyası)`,
+      categoryId: source.categoryId, description: source.description, attributes: source.attributes,
+      brand: source.brand, basePrice: source.basePrice, compareAtPrice: source.compareAtPrice,
+      condition: source.condition, freeShipping: source.freeShipping, sizeChart: source.sizeChart,
+      weightGrams: source.weightGrams, widthCm: source.widthCm, heightCm: source.heightCm, lengthCm: source.lengthCm,
+      status: "draft", stock: 0,
+    }).onConflictDoNothing({ target: products.slug }).returning({ id: products.id, status: products.status });
+    if (!copy) {
+      const [existing] = await tx.select({ id: products.id, status: products.status }).from(products)
+        .where(and(eq(products.slug, slug), eq(products.vendorId, vendorId))).limit(1);
+      return existing ?? null;
+    }
+    const variants = await tx.select().from(productVariants).where(eq(productVariants.productId, sourceId));
+    if (variants.length > 0) {
+      await tx.insert(productVariants).values(variants.map((variant) => ({
+        productId: copy.id, size: variant.size, color: variant.color, priceOverride: variant.priceOverride, stock: 0,
+        sku: generateVariantSku(copy.id, variant.size ?? undefined, variant.color ?? undefined),
+      })));
+    }
+    return copy;
+  });
+}
+
 // SKU'nun UNIQUE kısıtlaması var - rastgele son ek çakışması istatistiksel
 // olarak neredeyse imkansız ama yine de birkaç deneme ile kendini onarır,
 // tek seferlik bir hataya karşı satıcının işlemi tekrar denemesini istemez.
@@ -427,7 +480,7 @@ export async function findVariantOwnedByVendor(vendorId: number, variantId: numb
   return row ?? null;
 }
 
-export async function updateProductVariant(variantId: number, data: Partial<VariantWriteInput>) {
+export async function updateProductVariant(variantId: number, data: Partial<Omit<VariantWriteInput, "priceOverride">> & { priceOverride?: string | null }) {
   // Beden/renk değişmiyorsa kopya kontrolü ve kilit gerekmez (stok güncellemesi sık).
   if (data.size === undefined && data.color === undefined) {
     const [row] = await db.update(productVariants).set(data).where(eq(productVariants.id, variantId)).returning();

@@ -16,6 +16,7 @@ export interface SearchProductsParams {
   minPrice?: number;
   maxPrice?: number;
   saleOnly?: boolean;
+  minDiscountPercent?: number;
   secondHand?: boolean;
   // bkz. denetim raporu madde 11: "Ürün Durumu, Satıcı tipi, Ücretsiz kargo".
   condition?: string;
@@ -39,7 +40,7 @@ export function needsSearchIndex(params: Omit<SearchProductsParams, "page" | "li
       params.brand ||
       params.vendorId ||
       params.minRating ||
-      params.sort ||
+      (params.sort && params.sort !== "newest") ||
       params.secondHand ||
       params.condition ||
       params.freeShipping ||
@@ -76,6 +77,7 @@ export async function getProductFacets(params: Omit<SearchProductsParams, "page"
   if (params.minPrice !== undefined) filters.push(meiliPriceFilter(">=", params.minPrice));
   if (params.maxPrice !== undefined) filters.push(meiliPriceFilter("<=", params.maxPrice));
   if (params.saleOnly) filters.push("onSale = true");
+  if (params.minDiscountPercent !== undefined) filters.push(`discountPercent >= ${params.minDiscountPercent}`);
   if (params.secondHand) filters.push("isSecondHand = true");
   if (params.condition) filters.push(`condition = ${JSON.stringify(params.condition)}`);
   if (params.freeShipping) filters.push("freeShipping = true");
@@ -109,6 +111,7 @@ export async function searchProducts(params: SearchProductsParams) {
   if (params.minPrice !== undefined) filters.push(meiliPriceFilter(">=", params.minPrice));
   if (params.maxPrice !== undefined) filters.push(meiliPriceFilter("<=", params.maxPrice));
   if (params.saleOnly) filters.push("onSale = true");
+  if (params.minDiscountPercent !== undefined) filters.push(`discountPercent >= ${params.minDiscountPercent}`);
   if (params.secondHand) filters.push("isSecondHand = true");
   if (params.condition) filters.push(`condition = ${JSON.stringify(params.condition)}`);
   if (params.freeShipping) filters.push("freeShipping = true");

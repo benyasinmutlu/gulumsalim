@@ -18,15 +18,40 @@ export default function PayoutsTable() {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [transferRefs, setTransferRefs] = useState<Record<number, string>>({});
 
-  async function load() {
-    setPayouts(await fetchJson<AdminPayoutRow[]>("/admin/payouts?status=pending"));
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [failedSections, setFailedSections] = useState<Partial<Record<"pending" | "history" | "overview", boolean>>>({});
+  const [actionError, setActionError] = useState("");
+
+  function refresh() {
+    setFailedSections({});
+    setLoadAttempt((attempt) => attempt + 1);
   }
 
   useEffect(() => {
-    load();
-    fetchJson<AdminPayoutRow[]>("/admin/payouts/processed").then(setProcessed);
-    fetchJson<AdminFinanceOverview>("/admin/finance-overview").then(setOverview);
-  }, []);
+    let current = true;
+
+    function load<T>(section: "pending" | "history" | "overview", path: string, update: (value: T) => void) {
+      fetchJson<T>(path).then((value) => {
+        if (current) update(value);
+      }).catch(() => {
+        if (current) setFailedSections((sections) => ({ ...sections, [section]: true }));
+      });
+    }
+
+    load<AdminPayoutRow[]>("pending", "/admin/payouts?status=pending", setPayouts);
+    load<AdminPayoutRow[]>("history", "/admin/payouts/processed", setProcessed);
+    load<AdminFinanceOverview>("overview", "/admin/finance-overview", setOverview);
+    return () => { current = false; };
+  }, [loadAttempt]);
+
+  function sectionError() {
+    return (
+      <div className="admin-card-body">
+        <p role="alert">Veriler yüklenemedi.</p>
+        <button className="admin-btn admin-btn-sm" type="button" onClick={refresh}>Tekrar dene</button>
+      </div>
+    );
+  }
 
   async function approve(id: number) {
     const transferReference = transferRefs[id]?.trim();
@@ -35,7 +60,9 @@ export default function PayoutsTable() {
     setBusyId(id);
     try {
       await mutateJson(`/admin/payouts/${id}`, "PATCH", { action: "approve", transferReference });
-      await load();
+      refresh();
+    } catch {
+      setActionError("İşlem tamamlanamadı. Tekrar deneyin.");
     } finally {
       setBusyId(null);
     }
@@ -43,10 +70,13 @@ export default function PayoutsTable() {
 
   async function reject(id: number) {
     const reason = prompt("Red gerekçesi (opsiyonel):") ?? undefined;
+    setActionError("");
     setBusyId(id);
     try {
       await mutateJson(`/admin/payouts/${id}`, "PATCH", { action: "reject", reason });
-      await load();
+      refresh();
+    } catch {
+      setActionError("İşlem tamamlanamadı. Tekrar deneyin.");
     } finally {
       setBusyId(null);
     }
@@ -54,7 +84,8 @@ export default function PayoutsTable() {
 
   return (
     <div className="admin-form-row">
-      {overview && (
+      {actionError && <p role="alert">{actionError}</p>}
+      {overview && !failedSections.overview && (
         <div className="admin-fin-stats">
           <div className="admin-fin-stat">
             <div className="admin-fin-stat-icon" style={{ background: "var(--admin-primary-light)", color: "var(--admin-primary)" }}><i className="fas fa-coins" /></div>
@@ -114,7 +145,7 @@ export default function PayoutsTable() {
       <div className="admin-card-header">
         <h2>Ödeme Talepleri</h2>
       </div>
-      {payouts === null ? (
+      {failedSections.pending ? sectionError() : payouts === null ? (
         <div className="admin-card-body">Yükleniyor...</div>
       ) : payouts.length === 0 ? (
         <div className="admin-empty">
@@ -178,7 +209,7 @@ export default function PayoutsTable() {
         <div className="admin-card-header">
           <h2>Satıcı Bazında Ciro &amp; Kazanç</h2>
         </div>
-        {overview === null ? (
+        {failedSections.overview ? sectionError() : overview === null ? (
           <div className="admin-card-body">Yükleniyor...</div>
         ) : overview.vendorSummaries.length === 0 ? (
           <div className="admin-empty">
@@ -248,7 +279,7 @@ export default function PayoutsTable() {
         <div className="admin-card-header">
           <h2>Ödeme Geçmişi</h2>
         </div>
-        {processed === null ? (
+        {failedSections.history ? sectionError() : processed === null ? (
           <div className="admin-card-body">Yükleniyor...</div>
         ) : processed.length === 0 ? (
           <div className="admin-empty">

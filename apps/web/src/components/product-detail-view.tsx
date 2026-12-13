@@ -289,6 +289,29 @@ export default async function ProductDetailView({
                 </div>
               )}
 
+              <div className="detail-price">
+                <span className="price-current">{formatPriceLabel(price)}</span>
+                {price.oldPrice !== null && <span className="price-old">{formatTry(price.oldPrice)} ₺</span>}
+                {discountText && <span className="badge badge-sale">{discountText}</span>}
+              </div>
+
+              <ProductCampaignBadge
+                productId={product.id}
+                categorySlug={category?.slug ?? ""}
+                vendorSlug={product.vendorSlug}
+                detail
+              />
+
+              <AddToCartButton
+                productId={product.id}
+                variants={product.variants}
+                price={Number(product.basePrice)}
+                priceLabel={formatPriceLabel(price)}
+                priceVaries={price.isRange}
+                stock={product.stock}
+                sizeChart={product.sizeChart}
+              />
+
               <div className="detail-vendor-card">
                 <Link href={`/${product.vendorSlug}`} className="detail-vendor-link">
                   <span className="detail-vendor-logo">
@@ -363,19 +386,6 @@ export default async function ProductDetailView({
                 </p>
               )}
 
-              <div className="detail-price">
-                <span className="price-current">{formatPriceLabel(price)}</span>
-                {price.oldPrice !== null && <span className="price-old">{formatTry(price.oldPrice)} ₺</span>}
-                {discountText && <span className="badge badge-sale">{discountText}</span>}
-              </div>
-
-              <ProductCampaignBadge
-                productId={product.id}
-                categorySlug={category?.slug ?? ""}
-                vendorSlug={product.vendorSlug}
-                detail
-              />
-
               {product.description && <div className="detail-description">{product.description}</div>}
 
               {Object.keys(product.attributes ?? {}).length > 0 && (
@@ -402,19 +412,9 @@ export default async function ProductDetailView({
 
               <FitPanel slug={slug} />
 
-              <AddToCartButton
-                productId={product.id}
-                variants={product.variants}
-                price={Number(product.basePrice)}
-                priceLabel={formatPriceLabel(price)}
-                priceVaries={price.isRange}
-                stock={product.stock}
-                sizeChart={product.sizeChart}
-              />
-
               <div className="detail-features">
                 <div className="feature-item">
-                  <i className="fas fa-shipping-fast" /> Hızlı Kargo
+                  <i className="fas fa-shipping-fast" aria-hidden="true" /> {product.freeShipping ? "Ücretsiz Kargo" : "Kargo ücreti sepette hesaplanır"}
                 </div>
                 <div className="feature-item">
                   <i className="fas fa-undo" /> 14 Gün Koşulsuz İade

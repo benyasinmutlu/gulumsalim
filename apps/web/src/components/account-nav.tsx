@@ -8,8 +8,9 @@ import { usePathname } from "next/navigation";
 // Değerlendirmelerim. Adreslerim/Sepetim eski sitede yoktu ama yeni adres
 // defteri/sepet özellikleriyle tutarlı olsun diye sona eklendi.
 const BASE_LINKS = [
+  { href: "/hesabim", label: "Hesap Merkezi", icon: "fa-user" },
   { href: "/hesabim/siparisler", label: "Siparişlerim", icon: "fa-box" },
-  { href: "/hesabim", label: "Profil Bilgilerim", icon: "fa-user-edit" },
+  { href: "/hesabim/ayarlar", label: "Hesap Ayarları", icon: "fa-user-edit" },
   { href: "/hesabim/magazalarim", label: "Takip Ettiğim Mağazalar", icon: "fa-store" },
   { href: "/hesabim/mesajlarim", label: "Mesajlarım", icon: "fa-envelope" },
   { href: "/hesabim/favoriler", label: "Favorilerim", icon: "fa-heart" },
@@ -31,10 +32,10 @@ export default function AccountNav({ hasStore }: { hasStore: boolean }) {
   const links = [...BASE_LINKS, lastLink];
 
   return (
-    <nav className="account-menu">
+    <nav className="account-menu" aria-label="Hesap gezinmesi">
       {links.map((link) => (
-        <Link key={link.href} href={link.href} className={pathname === link.href ? "active" : ""}>
-          <i className={`fas ${link.icon}`} /> {link.label}
+        <Link key={link.href} href={link.href} aria-current={pathname === link.href ? "page" : undefined} className={pathname === link.href ? "active" : ""}>
+          <i className={`fas ${link.icon}`} aria-hidden="true" /> {link.label}
         </Link>
       ))}
     </nav>

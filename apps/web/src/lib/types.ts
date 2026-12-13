@@ -250,6 +250,7 @@ export interface ProductDetail {
   videoUrl?: string | null;
   // Video platformun yapay zekâ üretimi mi (ürün sayfası etiketi).
   videoAiGenerated?: boolean;
+  freeShipping: boolean;
   images: ProductImage[];
   variants: ProductVariant[];
   // bkz. kullanıcı isteği (2026-08-03): "kurumsal satıcıların stokları
@@ -458,6 +459,7 @@ export interface VendorProductImage {
   productId: number;
   url: string;
   isPrimary: boolean;
+  isDefectPhoto?: boolean;
   sortOrder: number;
 }
 
@@ -1081,8 +1083,17 @@ export interface VendorRefund {
   customerEmail?: string | null;
 }
 
-export interface ResolvedHomepageCollection {
+export interface PublicCollectionSummary {
   id: number;
+  slug: string;
+  href: string;
+  title: string;
+  subtitle: string | null;
+  coverImage: string | null;
+  vendorName?: string;
+}
+
+export interface ResolvedHomepageCollection extends PublicCollectionSummary {
   title: string;
   subtitle: string | null;
   textColor: string | null;
@@ -1131,6 +1142,7 @@ export interface ResolvedHomepageSection {
   endsAt?: string;
   categorySlug?: string;
   saleOnly?: boolean;
+  listHref?: string;
   products: ProductListItem[];
   banners?: ResolvedHomepageSectionBanner[];
 }
@@ -1659,4 +1671,5 @@ export interface BulkImportRowResult {
   // bkz. listeleme denetimi PL-12: satırı atlatmayan düzeltmeler (ör. yok
   // sayılan eski fiyat).
   warnings?: string[];
+  changes?: { basePrice: string; stock: number; sizes: string[]; category: string };
 }

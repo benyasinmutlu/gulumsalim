@@ -1,10 +1,9 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { apiFetch } from "@/lib/api";
 import { SITE_ORIGIN } from "@/lib/env";
 import type { ProductListItem, PublicVendorCollection, PublicVendorProfile } from "@/lib/types";
-import ProductCard from "@/components/product-card";
+import CollectionDetail from "@/components/collection-detail";
 
 interface Props {
   params: Promise<{ slug: string; collectionSlug: string }>;
@@ -18,7 +17,8 @@ interface CollectionStorefront {
 
 async function getCollection(slug: string, collectionSlug: string): Promise<CollectionStorefront | null> {
   const res = await apiFetch(`/vendors/${slug}/koleksiyon/${collectionSlug}`);
-  if (!res.ok) return null;
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error("Mağaza koleksiyonu yüklenemedi");
   return res.json();
 }
 
@@ -56,38 +56,6 @@ export default async function VendorCollectionPage({ params }: Props) {
 
   const { vendor, collection, products } = data;
 
-  return (
-    <main className="main-content">
-      <div className="breadcrumb-bar">
-        <div className="container-hero">
-          <div className="breadcrumb">
-            <Link href="/">Ana Sayfa</Link> <span className="sep">{">"}</span>
-            <Link href={`/${vendor.storeSlug}`}>{vendor.storeName}</Link> <span className="sep">{">"}</span>
-            <span className="current">{collection.name}</span>
-          </div>
-        </div>
-      </div>
-
-      <div className="container-hero products-page">
-        <Link href={`/${vendor.storeSlug}`} className="hero-tag products-page-eyebrow">
-          {vendor.storeName}
-        </Link>
-        <h1 className="products-page-title">{collection.name}</h1>
-        {collection.description && <p className="products-page-description">{collection.description}</p>}
-
-        {products.length === 0 ? (
-          <div className="empty-state">
-            <i className="fas fa-layer-group" aria-hidden />
-            <p>Bu koleksiyonda henüz ürün yok.</p>
-          </div>
-        ) : (
-          <div className="product-grid">
-            {products.map((p) => (
-              <ProductCard key={p.id} product={p} />
-            ))}
-          </div>
-        )}
-      </div>
-    </main>
-  );
+  return <CollectionDetail name={collection.name} description={collection.description} coverImage={collection.coverImage}
+    products={products} parentHref={`/${vendor.storeSlug}`} parentLabel={vendor.storeName} />;
 }

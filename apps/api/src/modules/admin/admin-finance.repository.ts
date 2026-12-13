@@ -59,7 +59,7 @@ export async function listVendorFinanceSummaries() {
       netEarnings: sql<string>`COALESCE((SELECT SUM(${vendorEarnings.netAmount}) FROM ${vendorEarnings} WHERE ${vendorEarnings.vendorId} = ${outer(vendors.id)} AND ${earningNotRefundedSql}), 0)`,
       totalPaid: sql<string>`COALESCE((SELECT SUM(${vendorPayouts.amount}) FROM ${vendorPayouts} WHERE ${vendorPayouts.vendorId} = ${outer(vendors.id)} AND ${vendorPayouts.status} = 'paid'), 0)`,
       productCount: sql<number>`(SELECT COUNT(*) FROM ${products} WHERE ${products.vendorId} = ${outer(vendors.id)} AND ${products.status} = 'active')`.mapWith(Number),
-      avgRating: sql<string | null>`(SELECT AVG(${productReviews.rating}) FROM ${productReviews} INNER JOIN ${products} ON ${outer(products.id)} = ${productReviews.productId} WHERE ${products.vendorId} = ${outer(vendors.id)} AND ${productReviews.status} = 'approved')`,
+      avgRating: sql<string | null>`(SELECT AVG(${outer(productReviews.rating)}) FROM ${productReviews} INNER JOIN ${products} ON ${outer(products.id)} = ${outer(productReviews.productId)} WHERE ${outer(products.vendorId)} = ${outer(vendors.id)} AND ${outer(productReviews.status)} = 'approved')`,
       lowStockCount: sql<number>`(SELECT COUNT(*) FROM (SELECT p2.id FROM ${products} p2 INNER JOIN ${productVariants} pv ON pv.product_id = p2.id WHERE p2.vendor_id = ${outer(vendors.id)} AND p2.status = 'active' GROUP BY p2.id HAVING SUM(pv.stock) <= 5) low_stock_sub)`.mapWith(Number),
     })
     .from(vendors)

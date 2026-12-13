@@ -138,45 +138,86 @@ export async function resolveCollectionLink(linkType: string | null, linkValue: 
   return null;
 }
 
-// gulumsalim.com'daki admin/homepage-collections.php'nin (index.php'deki
-// homepageCollectionLink() ile birlikte) karşılığı - admin'in elle kurduğu,
-// herhangi bir satıcıdan ürün içerebilen anasayfa vitrinleri. Hiç ürünü
-// olmayan bir koleksiyon (ör. tüm ürünleri pasife alınmış) sessizce
-// atlanır, tıpkı eski sitedeki `if ($col['items'])` kontrolü gibi.
-export async function listActiveHomepageCollections() {
-  const rows = await db
-    .select()
-    .from(homepageCollections)
-    .where(eq(homepageCollections.isActive, true))
-    .orderBy(homepageCollections.sortOrder);
+type HomepageCollection = typeof homepageCollections.$inferSelect;
 
-  const result = [];
-  for (const col of rows) {
-    const memberships = await db
-      .select({ productId: homepageCollectionProducts.productId })
-      .from(homepageCollectionProducts)
-      .where(eq(homepageCollectionProducts.homepageCollectionId, col.id))
-      .orderBy(homepageCollectionProducts.sortOrder);
-    if (memberships.length === 0) continue;
-
-    const products = await findProductsByIds(memberships.map((m) => m.productId));
-    if (products.length === 0) continue;
-
-    const linkUrl = await resolveCollectionLink(col.linkType, col.linkValue);
-    result.push({
-      id: col.id,
-      title: col.title,
-      subtitle: col.subtitle,
-      textColor: col.textColor,
-      linkUrl,
-      products,
-      // bkz. kullanıcı isteği: "buradaki düzen tam olarak anasayfanın
-      // sıralama olarak birebir aynısı olmalı" - önceden bu uç sortOrder'ı
-      // hiç döndürmüyordu, bu yüzden anasayfa koleksiyonları
-      // bölümlerle (homepage_sections) ASLA aynı sırada gösterilemiyordu,
-      // her zaman tüm bölümlerden SONRA sabit bir blok olarak geliyordu.
-      sortOrder: col.sortOrder,
-    });
+async function loadPublicHomepageCollections(rows: HomepageCollection[]) {
+  if (rows.length === 0) return [];
+  const memberships = await db
+    .select({ collectionId: homepageCollectionProducts.homepageCollectionId, productId: homepageCollectionProducts.productId })
+    .from(homepageCollectionProducts)
+    .where(inArray(homepageCollectionProducts.homepageCollectionId, rows.map((row) => row.id)))
+    .orderBy(asc(homepageCollectionProducts.sortOrder), asc(homepageCollectionProducts.id));
+  const publicProducts = await findProductsByIds([...new Set(memberships.map((membership) => membership.productId))]);
+  const productsById = new Map(publicProducts.map((product) => [product.id, product]));
+  const productsByCollection = new Map<number, typeof publicProducts>();
+  for (const membership of memberships) {
+    const product = productsById.get(membership.productId);
+    if (!product) continue;
+    const items = productsByCollection.get(membership.collectionId) ?? [];
+    items.push(product);
+    productsByCollection.set(membership.collectionId, items);
   }
-  return result;
+
+  return rows.map((row) => {
+    const products = productsByCollection.get(row.id) ?? [];
+    const slug = `secki-${row.id}`;
+    return {
+      id: row.id,
+      slug,
+      href: `/koleksiyonlar/${slug}`,
+      title: row.title,
+      subtitle: row.subtitle,
+      textColor: row.textColor,
+      coverImage: products.find((product) => product.primaryImageUrl)?.primaryImageUrl ?? null,
+      products,
+      sortOrder: row.sortOrder,
+    };
+  });
+}
+
+function activeHomepageCollectionRows() {
+  return db.select().from(homepageCollections).where(eq(homepageCollections.isActive, true))
+    .orderBy(asc(homepageCollections.sortOrder), asc(homepageCollections.id));
+}
+
+// The homepage shelf retains its configured CTA and suppresses empty shelves.
+export async function listActiveHomepageCollections() {
+  const rows = await activeHomepageCollectionRows();
+  const visible = (await loadPublicHomepageCollections(rows)).filter((collection) => collection.products.length > 0);
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
+  return Promise.all(visible.map(async (collection) => {
+    const row = rowsById.get(collection.id)!;
+    return { ...collection, linkUrl: await resolveCollectionLink(row.linkType, row.linkValue) };
+  }));
+}
+
+export async function findPublicHomepageCollection(id: number) {
+  const rows = await db.select().from(homepageCollections)
+    .where(and(eq(homepageCollections.id, id), eq(homepageCollections.isActive, true))).limit(1);
+  return (await loadPublicHomepageCollections(rows))[0] ?? null;
+}
+
+export async function listPublicCollections() {
+  const [homepage, store] = await Promise.all([
+    activeHomepageCollectionRows().then(loadPublicHomepageCollections),
+    db.select({
+      id: collections.id,
+      slug: collections.slug,
+      title: collections.name,
+      subtitle: collections.description,
+      coverImage: collections.coverImage,
+      vendorSlug: vendors.storeSlug,
+      vendorName: vendors.storeName,
+    }).from(collections)
+      .innerJoin(vendors, eq(collections.vendorId, vendors.id))
+      .where(and(eq(collections.isActive, true), eq(vendors.status, "active")))
+      .orderBy(asc(collections.sortOrder), asc(collections.id)),
+  ]);
+  return [
+    ...homepage.map(({ id, slug, href, title, subtitle, coverImage }) => ({ id, slug, href, title, subtitle, coverImage })),
+    ...store.map(({ vendorSlug, ...collection }) => ({
+      ...collection,
+      href: `/${vendorSlug}/koleksiyon/${collection.slug}`,
+    })),
+  ];
 }

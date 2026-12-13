@@ -119,7 +119,7 @@ export default function ReportsView() {
           </div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="panel-records">
               <thead>
                 <tr>
                   <th>#</th>
@@ -131,10 +131,10 @@ export default function ReportsView() {
               <tbody>
                 {data.topProducts.map((p, i) => (
                   <tr key={p.productId}>
-                    <td><span className="st st-purple">{i + 1}</span></td>
-                    <td><strong>{p.name}</strong></td>
-                    <td>{p.totalQuantity} adet</td>
-                    <td><strong>{tl(p.totalRevenue)}</strong></td>
+                    <td data-label="#"><span className="st st-purple">{i + 1}</span></td>
+                    <td data-label="Ürün"><strong>{p.name}</strong></td>
+                    <td data-label="Satılan Adet">{p.totalQuantity} adet</td>
+                    <td data-label="Ciro"><strong>{tl(p.totalRevenue)}</strong></td>
                   </tr>
                 ))}
               </tbody>

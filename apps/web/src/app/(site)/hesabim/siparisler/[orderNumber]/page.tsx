@@ -144,7 +144,7 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
                 </span>
               </div>
               {item.trackingNumber && (
-                <div className="order-item-tracking">
+                <div className="order-item-tracking" id={`kargo-${item.id}`}>
                   <i className="fas fa-truck" /> {item.trackingCarrier} — {item.trackingNumber}
                 </div>
               )}

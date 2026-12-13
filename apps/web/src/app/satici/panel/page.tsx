@@ -1,6 +1,7 @@
+import ContinueListing from "./continue-listing";
 import Link from "next/link";
 import { apiFetchJson } from "@/lib/api";
-import type { VendorDashboardData, VendorProfile } from "@/lib/types";
+import type { VendorDashboardData, VendorProfile, VendorProduct } from "@/lib/types";
 import { OrderStatusPieChart, SalesLineChart } from "@/components/dashboard-charts";
 import PeriodChangeBadge from "@/components/period-change-badge";
 
@@ -27,11 +28,11 @@ const EMPTY: VendorDashboardData = {
   periodComparison: { revenueChangePercent: null, orderCountChangePercent: null },
 };
 
-async function getDashboard(): Promise<VendorDashboardData> {
+async function getDashboard(): Promise<VendorDashboardData | null> {
   try {
     return await apiFetchJson<VendorDashboardData>("/vendor/dashboard");
   } catch {
-    return EMPTY;
+    return null;
   }
 }
 
@@ -41,10 +42,16 @@ async function getDashboard(): Promise<VendorDashboardData> {
 // istatistikleri, düşük stok uyarısı, hızlı erişim, son siparişler)
 // hiç yoktu.
 export default async function VendorDashboardPage() {
-  const [{ stats, recentOrders, salesTimeSeries, orderStatusBreakdown, periodComparison }, profile] = await Promise.all([
+  const [dashboard, profile, products, unread] = await Promise.all([
     getDashboard(),
     apiFetchJson<VendorProfile>("/vendor/auth/me").catch(() => null),
+    apiFetchJson<VendorProduct[]>("/vendor/products").catch(() => null),
+    apiFetchJson<{ messages: number }>("/vendor/unread-summary").catch(() => null),
   ]);
+
+  const { stats, recentOrders, salesTimeSeries, orderStatusBreakdown, periodComparison } = dashboard ?? EMPTY;
+  const drafts = products?.filter((p) => p.status === "draft").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const individual = profile?.vendorType === "individual";
 
   // bkz. kullanıcı isteği: "vergi/tckn no'su email'i telefon no'su adresi
   // olmayan satıcılar satış yapamaz" - bu kısıt sadece YENİ onaylarda
@@ -60,6 +67,22 @@ export default async function VendorDashboardPage() {
 
   return (
     <div>
+      <section className="card vendor-work" aria-labelledby="vendor-work-heading">
+        <div className="ch"><h2 id="vendor-work-heading">{individual ? "İlanlarım" : "Yapılacak İşler"}</h2></div>
+        <div className="card-body">
+          <div className="vendor-work-actions">
+            <Link href="/satici/panel/urunler/yeni" className="btn btn-pr">Ürün ekle</Link>
+            {individual && profile && <ContinueListing vendorId={profile.id} draftId={drafts?.[0]?.id} />}
+          </div>
+          <div className="vendor-work-links">
+            <Link href="/satici/panel/siparisler?status=processing">Gönderim bekleyen siparişler</Link>
+            <Link href="/satici/panel/mesajlar">Mesajlar{unread && unread.messages > 0 ? ` · ${unread.messages} okunmamış` : ""}</Link>
+            {!individual && <Link href="/satici/panel/urunler?stock=low">Azalan stok{dashboard ? ` · ${stats.lowStockCount}` : ""}</Link>}
+            <Link href="/satici/panel/urunler?status=draft">Taslaklar{drafts ? ` · ${drafts.length}` : ""}</Link>
+          </div>
+          {(!dashboard || !products || !unread) && <p role="alert">Bazı panel bilgileri yüklenemedi. Sayfayı yenileyip tekrar deneyin.</p>}
+        </div>
+      </section>
       {missingFields.length > 0 && (
         <div className="ga-alert" style={{ marginBottom: 20 }}>
           <i className="fas fa-triangle-exclamation" /> Mağaza profilinizde eksik bilgiler var: <strong>{missingFields.join(", ")}</strong>.
@@ -183,7 +206,7 @@ export default async function VendorDashboardPage() {
           </div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="panel-records">
               <thead>
                 <tr>
                   <th>Sipariş No</th>
@@ -197,12 +220,12 @@ export default async function VendorDashboardPage() {
               <tbody>
                 {recentOrders.map((o) => (
                   <tr key={o.id}>
-                    <td>{o.orderNumber}</td>
-                    <td>{o.customerName}</td>
-                    <td>{o.productNameSnapshot}</td>
-                    <td>{tl(o.total)}</td>
-                    <td>{STATUS_LABEL[o.vendorStatus] ?? o.vendorStatus}</td>
-                    <td style={{ fontSize: "0.85rem" }}>{new Date(o.createdAt).toLocaleDateString("tr-TR")}</td>
+                    <td data-label="Sipariş No">{o.orderNumber}</td>
+                    <td data-label="Müşteri">{o.customerName}</td>
+                    <td data-label="Ürün">{o.productNameSnapshot}</td>
+                    <td data-label="Tutar">{tl(o.total)}</td>
+                    <td data-label="Durum">{STATUS_LABEL[o.vendorStatus] ?? o.vendorStatus}</td>
+                    <td data-label="Tarih" style={{ fontSize: "0.85rem" }}>{new Date(o.createdAt).toLocaleDateString("tr-TR")}</td>
                   </tr>
                 ))}
               </tbody>

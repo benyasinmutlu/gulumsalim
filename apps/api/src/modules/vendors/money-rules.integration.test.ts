@@ -138,7 +138,21 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
     const first = await cycle.createPeriodPayoutForVendor(vendorId, cycle.payoutPeriodKey(now), now);
     expect(first).not.toBeNull();
     expect(Number(first!.deductedAmount)).toBeGreaterThan(0);
-    await expect(cycle.createPeriodPayoutForVendor(vendorId, cycle.payoutPeriodKey(now), now)).rejects.toThrow();
+    const period = cycle.payoutPeriodKey(now);
+    await expect(cycle.createPeriodPayoutForVendor(vendorId, period, now)).resolves.toBeNull();
+
+    // New earnings make payout eligible again. Check the uniqueness guard
+    // and verify that the rejected transaction preserves the new balance.
+    await db.update(schema.vendors).set({ walletBalance: "1000.00" }).where(eq(schema.vendors.id, vendorId));
+    await expect(cycle.createPeriodPayoutForVendor(vendorId, period, now)).rejects.toMatchObject({
+      cause: { code: "23505", constraint: "uniq_vendor_payout_period" },
+    });
+    const [vendor] = await db.select({ walletBalance: schema.vendors.walletBalance })
+      .from(schema.vendors).where(eq(schema.vendors.id, vendorId));
+    expect(vendor?.walletBalance).toBe("1000.00");
+    const payouts = await db.select({ id: schema.vendorPayouts.id }).from(schema.vendorPayouts)
+      .where(and(eq(schema.vendorPayouts.vendorId, vendorId), eq(schema.vendorPayouts.periodKey, period)));
+    expect(payouts).toEqual([{ id: first!.id }]);
     const open = await db
       .select()
       .from(schema.vendorAdjustments)

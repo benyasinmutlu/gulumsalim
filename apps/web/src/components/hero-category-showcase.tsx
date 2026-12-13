@@ -16,7 +16,7 @@ export default function CategoryShowcaseStrip({ categories }: { categories: Hero
           {categories.map((c) => (
             <Link key={c.id} href={`/${c.slug}`} className="category-strip-card">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={c.image} alt={c.name} loading="lazy" className="category-strip-img" />
+              <img src={c.image} alt="" loading="lazy" className="category-strip-img" />
               <span className="category-strip-overlay" />
               <span className="category-strip-name">{c.name}</span>
               <span className="category-strip-arrow" aria-hidden>

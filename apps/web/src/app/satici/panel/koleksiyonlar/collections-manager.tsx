@@ -260,7 +260,7 @@ export default function CollectionsManager() {
           </div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="panel-records">
               <thead>
                 <tr>
                   <th></th>
@@ -282,12 +282,12 @@ export default function CollectionsManager() {
                         </div>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Ad">
                       <a href="#" onClick={(e) => { e.preventDefault(); openCollection(c); }}>
                         {c.name}
                       </a>
                     </td>
-                    <td>
+                    <td data-label="Durum">
                       <span className={`st ${c.isActive ? "st-success" : "st-muted"}`} style={{ cursor: "pointer" }} onClick={() => toggleActive(c)}>
                         {c.isActive ? "Aktif" : "Pasif"}
                       </span>

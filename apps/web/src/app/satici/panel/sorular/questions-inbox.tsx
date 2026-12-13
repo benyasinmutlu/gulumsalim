@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorQuestion } from "@/lib/types";
@@ -27,8 +29,9 @@ export default function QuestionsInbox() {
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   // bkz. mağaza UI denetimi VU-9: iletişim bilgisi filtresi cevabı 400 ile
@@ -62,6 +65,13 @@ export default function QuestionsInbox() {
     questions === null
       ? null
       : questions.filter((q) => (filter === "pending" ? !q.answer : filter === "answered" ? !!q.answer : true));
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
+  }
 
   return (
     <>

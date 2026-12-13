@@ -106,6 +106,7 @@ export interface BulkImportRowResult {
   // düzeltmeler (ör. yok sayılan eski fiyat) - önceden sadece motor içinde
   // kalıyor, satıcı indiriminin neden düştüğünü göremiyordu.
   warnings?: string[];
+  changes?: { basePrice: string; stock: number; sizes: string[]; category: string };
 }
 
 // TR/EN takma-ad listesi - otomatik tahmin için (kullanıcı elle değiştirebilir).
@@ -502,7 +503,10 @@ async function importNormalizedRows(
     seenFingerprints.add(fingerprint);
 
     if (dryRun) {
-      results.push({ row: rowNum, name, status: "valid", ...rowWarnings });
+      results.push({
+        row: rowNum, name, status: "valid", ...rowWarnings,
+        changes: { basePrice, stock, sizes, category: r.categorySlug?.trim() || String(categoryId) },
+      });
       continue;
     }
 

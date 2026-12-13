@@ -7,12 +7,7 @@ import Link from "next/link";
 // şikayet ettiklerini araştır" - araştırma şişirilmiş/sahte indirim
 // yüzdesinin en yaygın pazaryeri şikayeti olduğunu gösterdi, bu yüzden
 // burada gösterilen oranlar tamamen gerçek).
-const TIERS: { percent: number; color: string }[] = [
-  { percent: 10, color: "#F8F8F7" },
-  { percent: 20, color: "#F2F2F0" },
-  { percent: 30, color: "#EBEBE8" },
-  { percent: 50, color: "#E3E2DE" },
-];
+const TIERS = [10, 20, 30, 50];
 
 export default function DiscountTiers() {
   return (
@@ -22,9 +17,9 @@ export default function DiscountTiers() {
           İndirim Oranına Göre Keşfet
         </h2>
         <div className="discount-tiers-grid">
-          {TIERS.map((t) => (
-            <Link key={t.percent} href={`/urunler?minDiscountPercent=${t.percent}`} className="discount-tier-card" style={{ background: t.color }}>
-              <span className="discount-tier-percent">%{t.percent}</span>
+          {TIERS.map((percent) => (
+            <Link key={percent} href={`/urunler?minDiscountPercent=${percent}`} className="discount-tier-card">
+              <span className="discount-tier-percent">%{percent}</span>
               <span className="discount-tier-label">ve üzeri indirim</span>
             </Link>
           ))}

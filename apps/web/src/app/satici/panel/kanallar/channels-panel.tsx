@@ -264,7 +264,7 @@ export default function ChannelsPanel() {
         <p style={{ color: "#999", padding: "16px 0" }}>Henüz kanal eşlemesi yok. Aşağıdan ekleyebilirsiniz.</p>
       ) : (
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
+          <table className="panel-records" style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
             <thead>
               <tr style={{ textAlign: "left", color: "#888", fontSize: 12 }}>
                 <th style={{ padding: "8px 10px", borderBottom: "1px solid #eee" }}>Ürün</th>
@@ -278,15 +278,15 @@ export default function ChannelsPanel() {
             <tbody>
               {listings.map((l) => (
                 <tr key={l.id} style={{ opacity: l.enabled ? 1 : 0.5 }}>
-                  <td style={{ padding: "10px", borderBottom: "1px solid #f3f3f3" }}>{l.productName}</td>
-                  <td style={{ padding: "10px", borderBottom: "1px solid #f3f3f3" }}>{CHANNEL_LABEL[l.channel]}</td>
-                  <td style={{ padding: "10px", borderBottom: "1px solid #f3f3f3", fontFamily: "monospace", fontSize: 13 }}>
+                  <td data-label="Ürün" style={{ padding: "10px", borderBottom: "1px solid #f3f3f3" }}>{l.productName}</td>
+                  <td data-label="Kanal" style={{ padding: "10px", borderBottom: "1px solid #f3f3f3" }}>{CHANNEL_LABEL[l.channel]}</td>
+                  <td data-label="Barkod / Kanal ID" style={{ padding: "10px", borderBottom: "1px solid #f3f3f3", fontFamily: "monospace", fontSize: 13 }}>
                     {l.externalBarcode}{l.externalProductId ? <><br /><span style={{ color: "#888" }}>ID: {l.externalProductId}</span></> : null}
                   </td>
-                  <td style={{ padding: "10px", borderBottom: "1px solid #f3f3f3" }}>
+                  <td data-label="Durum" style={{ padding: "10px", borderBottom: "1px solid #f3f3f3" }}>
                     {pill(SYNC[l.syncStatus].bg, SYNC[l.syncStatus].fg, SYNC[l.syncStatus].label)}
                   </td>
-                  <td style={{ padding: "10px", borderBottom: "1px solid #f3f3f3", color: "#888" }}>
+                  <td data-label="Son Senkron" style={{ padding: "10px", borderBottom: "1px solid #f3f3f3", color: "#888" }}>
                     {l.lastSyncedAt ? new Date(l.lastSyncedAt).toLocaleDateString("tr-TR") : "—"}
                   </td>
                   <td style={{ padding: "10px", borderBottom: "1px solid #f3f3f3", textAlign: "right" }}>

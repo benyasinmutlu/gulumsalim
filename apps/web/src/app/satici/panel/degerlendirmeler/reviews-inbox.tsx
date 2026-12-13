@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useMemo, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorReview } from "@/lib/types";
@@ -31,8 +33,9 @@ export default function ReviewsInbox() {
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   // bkz. mağaza UI denetimi VU-9: iletişim bilgisi filtresi (telefon/IBAN/
@@ -118,6 +121,13 @@ export default function ReviewsInbox() {
     [2, "2★"],
     [1, "1★"],
   ];
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
+  }
 
   return (
     <div>

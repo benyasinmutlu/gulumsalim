@@ -1,5 +1,7 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { fetchJson, mutateJson } from "@/lib/client-api";
@@ -35,8 +37,9 @@ export default function NotificationsList() {
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   async function markRead(id: number) {
@@ -60,6 +63,13 @@ export default function NotificationsList() {
   async function handleClick(n: VendorNotification) {
     if (!n.isRead) await markRead(n.id);
     if (n.link) router.push(n.link);
+  }
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
   }
 
   return (
