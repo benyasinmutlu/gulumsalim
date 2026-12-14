@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import StorefrontProductImage from "@/components/storefront-product-image";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
-import type { CartResponse, SiteStats } from "@/lib/types";
+import { productUrl, type ProductListItem, type CartResponse, type SiteStats } from "@/lib/types";
 import { formatStatCount } from "@/lib/format-stat-count";
 
 function lineId(productId: number, variantId?: number) {
@@ -33,6 +33,24 @@ export default function CartPage() {
   const [stockNotices, setStockNotices] = useState<CartResponse["stockNotices"]>([]);
   const [quote, setQuote] = useState<CartResponse | null>(null);
   const [siteStats, setSiteStats] = useState<SiteStats | null>(null);
+
+  const [recommended, setRecommended] = useState<ProductListItem[]>([]);
+  const [recommendationTitle, setRecommendationTitle] = useState("Yeni Gelenler");
+  const emptyCart = cart?.items.length === 0;
+
+  useEffect(() => {
+    if (!emptyCart) return;
+    let current = true;
+    async function recommend() {
+      const result = await fetchJson<{ title: string; items: ProductListItem[] }>("/products/recommended");
+      if (current) {
+        setRecommendationTitle(result.title);
+        setRecommended(result.items);
+      }
+    }
+    void recommend().catch(() => {});
+    return () => { current = false; };
+  }, [emptyCart]);
 
   async function load() {
     const data = await fetchJson<CartResponse>("/cart");
@@ -237,6 +255,7 @@ export default function CartPage() {
           {cart === null ? (
             cartError ? null : <p role="status">Sepet yükleniyor…</p>
           ) : cart.items.length === 0 ? (
+            <>
             <div className="empty-state">
               <i className="fas fa-shopping-bag" />
               <h2>Sepetiniz Henüz Boş</h2>
@@ -249,6 +268,16 @@ export default function CartPage() {
                 Alışverişe Başla
               </Link>
             </div>
+            {recommended.length > 0 && <section aria-label={recommendationTitle}>
+              <h2>{recommendationTitle}</h2>
+              <div className="product-grid cart-recommendations">{recommended.map((product) => (
+                <Link href={productUrl(product)} key={product.id} className="product-card cart-recommendation">
+                  <div className="product-image"><StorefrontProductImage src={product.primaryImageUrl ?? ""} alt="" loading="lazy" /></div>
+                  <span className="product-info">{product.name}</span>
+                </Link>
+              ))}</div>
+            </section>}
+            </>
           ) : (
             <div className="cart-grid">
               <div className="cart-items">
@@ -276,6 +305,7 @@ export default function CartPage() {
                           <Link href={`/urun/${item.productSlug}`}>{item.productName}</Link>
                         </div>
                         {item.variantLabel && <div className="cart-item-variant">{item.variantLabel}</div>}
+                        {(item.packageUnits ?? 1) > 1 && <div className="cart-item-variant">{item.quantity} paket · {item.quantity * item.packageUnits!} parça</div>}
                         <div className="quantity-selector">
                           <button
                             type="button"

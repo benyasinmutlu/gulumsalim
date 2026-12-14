@@ -1,10 +1,10 @@
+import ProductListingGrid from "@/components/product-listing-grid";
 import HomeProductShelf from "@/components/home-product-shelf";
 import StorefrontProductImage from "@/components/storefront-product-image";
 import Link from "next/link";
 import { apiFetchJson } from "@/lib/api";
 import type {
   CampaignVendor,
-  Category,
   CustomerProfile,
   ProductListItem,
   PublicVendorListItem,
@@ -18,9 +18,6 @@ import NewArrivalsRow from "@/components/new-arrivals-row";
 import CountdownTimer from "@/components/countdown-timer";
 import ProductCard from "@/components/product-card";
 import ScrollReveal from "@/components/scroll-reveal";
-import PromoBannerImage from "@/components/promo-banner-image";
-import PromoBannerLink from "@/components/promo-banner-link";
-import PromoBannerImpression from "@/components/promo-banner-impression";
 import QuickLinksRow from "@/components/quick-links-row";
 import DiscountTiers from "@/components/discount-tiers";
 import SectionAnalyticsTracker from "@/components/section-analytics-tracker";
@@ -35,7 +32,7 @@ async function getCurrentCustomer(): Promise<CustomerProfile | null> {
 
 async function getSaleProducts(): Promise<ProductListItem[]> {
   try {
-    const res = await apiFetchJson<{ items: ProductListItem[] }>("/products?saleOnly=true&limit=8");
+    const res = await apiFetchJson<{ items: ProductListItem[] }>("/products?saleOnly=true&sort=highest_discount&limit=20");
     return res.items;
   } catch {
     return [];
@@ -51,41 +48,9 @@ async function getSeasonTrendProducts(): Promise<ProductListItem[]> {
   }
 }
 
-async function getCategories(): Promise<Category[]> {
-  try {
-    return await apiFetchJson<Category[]>("/categories");
-  } catch {
-    return [];
-  }
-}
-
-const FEATURED_CATEGORY_SLUGS = ["elbise", "giyim", "cantalar", "aksesuar"];
-
-async function getCategoryShowcase(): Promise<HeroCategoryShowcaseItem[]> {
-  const categories = await getCategories();
-  const bySlug = new Map(categories.map((c) => [c.slug, c]));
-  const picked = FEATURED_CATEGORY_SLUGS.map((slug) => bySlug.get(slug)).filter((c): c is Category => !!c);
-  if (picked.length === 0) return [];
-  const resolved = await Promise.all(
-    picked.map(async (c): Promise<HeroCategoryShowcaseItem | null> => {
-      if (c.image) return { id: c.id, name: c.name, slug: c.slug, image: c.image };
-      try {
-        const res = await apiFetchJson<{ items: ProductListItem[] }>(
-          `/products?category=${encodeURIComponent(c.slug)}&limit=1`,
-        );
-        const image = res.items[0]?.primaryImageUrl;
-        return image ? { id: c.id, name: c.name, slug: c.slug, image } : null;
-      } catch {
-        return null;
-      }
-    }),
-  );
-  return resolved.filter((c): c is HeroCategoryShowcaseItem => c !== null);
-}
-
 async function getNewestProducts(): Promise<ProductListItem[]> {
   try {
-    const res = await apiFetchJson<{ items: ProductListItem[] }>("/products?sort=newest&limit=4");
+    const res = await apiFetchJson<{ items: ProductListItem[] }>("/products?sort=newest&limit=20");
     return res.items;
   } catch {
     return [];
@@ -152,7 +117,7 @@ function ProductRow({
   ctaHref,
   products,
   endsAt,
-  shelf,
+  shelf = true,
 }: {
   title: string;
   subtitle?: string | null;
@@ -212,38 +177,6 @@ function ProductRow({
   );
 }
 
-function HomepageCampaigns({ sections }: { sections: ResolvedHomepageSection[] }) {
-  const entries = sections.flatMap((section) => (section.banners ?? []).map((banner, index) => ({ section, banner, index })));
-  if (!entries.length) return null;
-  return (
-    <section className="container-hero home-campaigns" aria-label="Kampanya seçkileri">
-      <div className="home-campaign-grid" data-columns={Math.min(entries.length, 3)}>
-        {entries.map(({ section, banner, index }) => {
-          const card = (
-            <PromoBannerImpression bannerId={banner.id}>
-              <PromoBannerLink bannerId={banner.id} href={banner.resolvedLink ?? "/urunler"} className="home-campaign-card">
-                <div className="home-campaign-media">
-                  <PromoBannerImage images={[banner.image, ...(banner.extraImages ?? [])]} rotateSeconds={banner.rotateSeconds} alt="" />
-                </div>
-                <div className="home-campaign-copy">
-                  <h2>{banner.title}</h2>
-                  {banner.subtitle && <p>{banner.subtitle}</p>}
-                  {banner.buttonText && <span className="btn btn-sm btn-primary">{banner.buttonText}</span>}
-                </div>
-              </PromoBannerLink>
-            </PromoBannerImpression>
-          );
-          return (
-            <ScrollReveal key={`${section.id}-${banner.id}`} anim={banner.animStyle ?? section.animStyle}>
-              {index === 0 ? <SectionAnalyticsTracker sectionId={section.id}>{card}</SectionAnalyticsTracker> : card}
-            </ScrollReveal>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 async function getVendors(): Promise<PublicVendorListItem[]> {
   try {
     return await apiFetchJson<PublicVendorListItem[]>("/vendors");
@@ -263,6 +196,7 @@ async function getCampaignVendors(): Promise<CampaignVendor[]> {
 export default async function Home() {
   const [
     discover,
+    catalogue,
     sections,
     saleProducts,
     seasonTrendCandidates,
@@ -270,10 +204,11 @@ export default async function Home() {
     customer,
     vendors,
     campaignVendors,
-    categoryShowcase,
     newestProducts,
+    discovery,
   ] = await Promise.all([
     getDiscoverFeed(),
+    apiFetchJson<import("@/lib/types").ProductListResponse>("/products?includeTotal=true").catch(() => null),
     getHomepageSections(),
     getSaleProducts(),
     getSeasonTrendProducts(),
@@ -281,15 +216,12 @@ export default async function Home() {
     getCurrentCustomer(),
     getVendors(),
     getCampaignVendors(),
-    getCategoryShowcase(),
     getNewestProducts(),
+    apiFetchJson<{ stores?: import("@/components/popular-vendors-section").StoreSettings; tiers?: {percent:number; image:string}[]; cards: { title: string; desktop: string; mobile: string; href: string }[]; shortcuts: HeroCategoryShowcaseItem[] } | null>("/homepage-discovery").catch(() => null),
   ]);
   const saleProductIds = new Set(saleProducts.map((product) => product.id));
   const nonSaleTrendProducts = seasonTrendCandidates.filter((product) => !saleProductIds.has(product.id));
   const seasonTrendProducts = (nonSaleTrendProducts.length >= 4 ? nonSaleTrendProducts : seasonTrendCandidates).slice(0, 8);
-  const campaignSections = sections.filter((section) => section.algoType === "promo_banners")
-    .sort((a, b) => a.sortOrder - b.sortOrder);
-
   type LayoutItem =
     | { kind: "section"; sortOrder: number; section: ResolvedHomepageSection }
     | { kind: "collection"; sortOrder: number; collection: ResolvedHomepageCollection };
@@ -302,15 +234,28 @@ export default async function Home() {
   return (
     <main className="main-content premium-home">
       <h1 className="home-page-name">Gülüm Şalım</h1>
-      <HomepageCampaigns sections={campaignSections} />
-      {categoryShowcase.length > 0 && (
-        <section className="home-category-edit" aria-labelledby="home-category-edit-title">
+      {discovery && discovery.cards.length > 0 && (
+        <section className="container-hero" aria-label="Vitrin">
+          <div className="discovery-banner-track" tabIndex={0} data-card-count={Math.min(discovery.cards.length, 3)}>
+            {discovery.cards.map((card, index) => (
+              <Link key={index} href={card.href} className="discovery-banner">
+                <picture>
+                  <source media="(max-width: 768px)" srcSet={card.mobile} />
+                  {discovery.cards.length > 1 && <source srcSet={card.mobile} />}
+                  <img src={card.desktop} alt="" loading={index === 0 ? "eager" : "lazy"} />
+                </picture>
+                <span className="discovery-banner-copy">{card.title}<span aria-hidden="true">↗</span></span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+      <section className="home-category-edit" aria-labelledby="home-category-edit-title">
           <div className="container-hero home-category-edit-heading">
             <h2 id="home-category-edit-title">Kategoriler</h2>
           </div>
-          <CategoryShowcaseStrip categories={categoryShowcase} />
+          <CategoryShowcaseStrip categories={discovery?.shortcuts ?? []} />
         </section>
-      )}
 
       <NewArrivalsRow products={newestProducts} />
 
@@ -341,12 +286,12 @@ export default async function Home() {
       </section>
 
       {!sections.some((section) => section.algoType === "new_arrivals" && section.saleOnly) && <ScrollReveal anim="fade-up">
-        <ProductRow title="İndirimli Ürünler" subtitle="Fiyatı düşen ürünlerden güncel seçkiler" ctaHref="/urunler?saleOnly=true" products={saleProducts} />
+        <ProductRow title="İndirimli Ürünler" subtitle="Fiyatı düşen ürünlerden güncel seçkiler" ctaHref="/urunler?saleOnly=true&sort=highest_discount" products={saleProducts} />
       </ScrollReveal>}
 
       {saleProducts.length > 0 && (
         <ScrollReveal anim="fade-up">
-          <DiscountTiers />
+          <DiscountTiers tiers={discovery?.tiers} />
         </ScrollReveal>
       )}
 
@@ -411,9 +356,13 @@ export default async function Home() {
       {(campaignVendors.length > 0 || vendors.length > 0) && (
         <section className="home-store-discovery" aria-label="Mağaza keşfi">
           {campaignVendors.length > 0 && <ScrollReveal anim="fade-up"><CampaignVendorsSection vendors={campaignVendors} /></ScrollReveal>}
-          {vendors.length > 0 && <ScrollReveal anim="fade-up"><PopularVendorsSection vendors={vendors} /></ScrollReveal>}
+          {vendors.length > 0 && <ScrollReveal anim="fade-up"><PopularVendorsSection vendors={vendors} settings={discovery?.stores} /></ScrollReveal>}
         </section>
       )}
+      {catalogue && <section className="container-hero all-catalog">
+        <h2 className="section-title">Tüm Ürünler</h2>
+        <ProductListingGrid initialItems={catalogue.items} initialCursor={catalogue.nextCursor} params={{}} home />
+      </section>}
     </main>
   );
 }

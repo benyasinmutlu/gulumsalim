@@ -18,9 +18,16 @@ export default function PresenceHeartbeat() {
 
   useEffect(() => {
     if (isStaffPanel) return;
-    pingPresence(pathname);
-    const interval = setInterval(() => pingPresence(pathname), HEARTBEAT_MS);
-    return () => clearInterval(interval);
+    const pingVisible = () => {
+      if (document.visibilityState === "visible") pingPresence(pathname);
+    };
+    pingVisible();
+    const interval = setInterval(pingVisible, HEARTBEAT_MS);
+    document.addEventListener("visibilitychange", pingVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", pingVisible);
+    };
   }, [pathname, isStaffPanel]);
 
   return null;

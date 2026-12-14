@@ -1,30 +1,19 @@
 import Link from "next/link";
+import { apiFetchJson } from "@/lib/api";
+import HomeProductShelf from "./home-product-shelf";
 
-// bkz. kullanıcı isteği (2026-08-02): trendyol.com'daki "İndirim Oranlarına
-// Göre Avantajları Keşfet" kartlarının karşılığı - backend'de yeni eklenen
-// minDiscountPercent filtresini kullanır (bkz. catalog.repository.ts),
-// GERÇEK fiyat farkından hesaplanır (bkz. kullanıcı isteği: "kullanıcıların
-// şikayet ettiklerini araştır" - araştırma şişirilmiş/sahte indirim
-// yüzdesinin en yaygın pazaryeri şikayeti olduğunu gösterdi, bu yüzden
-// burada gösterilen oranlar tamamen gerçek).
-const TIERS = [10, 20, 30, 50];
-
-export default function DiscountTiers() {
-  return (
-    <section className="discount-tiers-section">
-      <div className="container-hero">
-        <h2 className="section-title" style={{ marginBottom: 16 }}>
-          İndirim Oranına Göre Keşfet
-        </h2>
-        <div className="discount-tiers-grid">
-          {TIERS.map((percent) => (
-            <Link key={percent} href={`/urunler?minDiscountPercent=${percent}`} className="discount-tier-card">
-              <span className="discount-tier-percent">%{percent}</span>
-              <span className="discount-tier-label">ve üzeri indirim</span>
-            </Link>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
+export default async function DiscountTiers({ tiers }: { tiers?: { percent: number; image: string }[] }) {
+  const options = tiers ?? [10,20,30,40,50].map(percent => ({ percent, image: `/category-images/tier-${percent}.webp` }));
+  const available = await Promise.all(options.map(async ({ percent, image }) => {
+    const href = `/urunler?minDiscountPercent=${percent}`;
+    const result = await apiFetchJson<{ items: unknown[] }>(`/products?minDiscountPercent=${percent}&limit=1`).catch(() => null);
+    return result?.items.length ? <Link key={percent} href={href} className="tier-photo" style={{backgroundImage:`url("${image}")`}}>
+      <strong>%{percent}</strong> ve üzeri indirim
+    </Link> : null;
+  }));
+  if (!available.some(Boolean)) return null;
+  return <section className="container-hero discount-tiers-section">
+    <h2 className="section-title">İndirim Oranına Göre Keşfet</h2>
+    <HomeProductShelf title="İndirim oranları">{available}</HomeProductShelf>
+  </section>;
 }

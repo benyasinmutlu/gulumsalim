@@ -1,3 +1,4 @@
+import { productBadgeLabel } from "../lib/product-badge";
 import Link from "next/link";
 import { productUrl, type ProductListItem } from "../lib/types";
 import QuickAddButton from "./quick-add-button";
@@ -8,11 +9,7 @@ import ProductCampaignBadge from "./product-campaign-badge";
 import { discountBadgeText, formatPriceLabel, formatTry, priceDisplay } from "../lib/price-display";
 import HomeDiscountBadge from "./home-discount-badge";
 
-const NEW_THRESHOLD_MS = 14 * 24 * 60 * 60 * 1000;
 
-// gulumsalim.com'daki renderProductCardHTML()'in birebir karşılığı: rozet
-// sırası her zaman İNDİRİM yüzdesi + YENİ, "Çok Satan"/"Ücretsiz Kargo" gibi
-// eski sitede olmayan rozetler kasıtlı olarak yok.
 export default function ProductCard({
   product,
   initialFavorited,
@@ -34,29 +31,38 @@ export default function ProductCard({
   const discountText = discountBadgeText(price, "indirim")?.toLocaleUpperCase("tr-TR") ?? null;
   // Server component'te istek anına göre hesaplanır; istemcide yeniden
   // hesaplanmadığı için hydration farkı üretmez.
-  // eslint-disable-next-line react-hooks/purity
-  const isNew = Date.now() - new Date(product.createdAt).getTime() < NEW_THRESHOLD_MS;
   const detailHref = preview ? "#preview-products" : productUrl(product);
   const galleryImages = product.imageUrls?.filter((url) => url.trim());
   const images = galleryImages?.length ? galleryImages : product.primaryImageUrl?.trim() ? [product.primaryImageUrl] : [];
 
+  const packageUnits = product.packageUnits ?? 1;
+  const stickerCount = Number(Boolean(product.badge)) + Number(packageUnits > 1);
+
   return (
     <div className={home ? "product-card home-product-card" : "product-card"}>
-      <div className="product-image">
-        {images.length > 0 ? (
-          <ProductCardImage href={detailHref} images={images} alt={product.name} eager={eager} />
-        ) : (
-          <Link href={detailHref} className="product-image-fallback" aria-label={product.name}>
-            {home ? "Görsel yok" : product.name.charAt(0)}
-          </Link>
-        )}
-        {!preview && <FavoriteButton productId={product.id} initialFavorited={initialFavorited} />}
-        <div className="product-actions-overlay">
-          {!preview && <QuickAddButton productId={product.id} productSlug={product.slug} productHref={detailHref} />}
-          <Link href={detailHref} className="product-action-btn" aria-label={`${product.name} ürün detayları`}>
-            <i className="fas fa-eye" aria-hidden="true" />
-          </Link>
+      <div className="product-image" data-stickers={stickerCount || undefined}>
+        <div className="product-card-photo">
+          {images.length > 0 ? (
+            <ProductCardImage href={detailHref} images={images} alt={product.name} eager={eager} />
+          ) : (
+            <Link href={detailHref} className="product-image-fallback" aria-label={product.name}>
+              {home ? "Görsel yok" : product.name.charAt(0)}
+            </Link>
+          )}
+          {!preview && <FavoriteButton productId={product.id} initialFavorited={initialFavorited} />}
+          <div className="product-actions-overlay">
+            {!preview && <QuickAddButton productId={product.id} productSlug={product.slug} productHref={detailHref} />}
+            <Link href={detailHref} className="product-action-btn" aria-label={`${product.name} ürün detayları`}>
+              <i className="fas fa-eye" aria-hidden="true" />
+            </Link>
+          </div>
         </div>
+        {stickerCount > 0 && (
+          <div className="product-photo-stickers">
+            {product.badge && <span className="product-photo-sticker" data-kind={product.badge.kind}>{productBadgeLabel(product.badge)}</span>}
+            {packageUnits > 1 && <span className="product-photo-sticker" data-kind="package">{packageUnits === 3 ? "3’lü Paket" : `${packageUnits} Parçalı Paket`}</span>}
+          </div>
+        )}
       </div>
       <div className="product-info">
         <div className="product-category">
@@ -82,24 +88,12 @@ export default function ProductCard({
           {price.oldPrice !== null && <span className="price-old">{formatTry(price.oldPrice)} ₺</span>}
         </div>
         <div className="product-card-labels">
-          {!preview && <ProductCampaignBadge productId={product.id} categorySlug={product.categorySlug} vendorSlug={product.vendorSlug} />}
+          {!preview && !product.badge && <ProductCampaignBadge productId={product.id} categorySlug={product.categorySlug} vendorSlug={product.vendorSlug} />}
           {discountText && (home && price.discountPercent !== null
             ? <HomeDiscountBadge percent={price.discountPercent} range={price.isRange} />
             : <span className="badge badge-sale badge-sale-pulse">{discountText}</span>)}
-          {isNew && <span className="badge badge-new">YENİ</span>}
-          {product.isSecondHand && <span className="badge badge-secondhand">2. EL</span>}
+          {packageUnits === 1 && product.isSecondHand && <span className="badge badge-secondhand">2. EL</span>}
         </div>
-        {/* bkz. kullanıcı isteği: "YAYINLANAN HİÇ BİR ÜRÜNDE KAÇ KERE
-            SEPETE EKLENDİĞİ KAÇ KERE FAVORİLENDİĞİ KAÇ KERE BAKILDIĞINI
-            GÖSTERME" - görüntülenme/favori/sepet sayaçları kaldırıldı,
-            sadece satın alma sayısı (varsa) gösterilmeye devam eder. */}
-        {product.purchaseCount > 0 && (
-          <div className="product-social-proof">
-            <span title={`${product.purchaseCount} kişi satın aldı`}>
-              <i className="fas fa-shopping-bag" /> {product.purchaseCount}
-            </span>
-          </div>
-        )}
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import HomeProductShelf from "./home-product-shelf";
 import Link from "next/link";
 import type { CampaignVendor } from "@/lib/types";
 
@@ -11,7 +12,7 @@ export default function CampaignVendorsSection({ vendors }: { vendors: CampaignV
           <h2 className="section-title">Kampanyalı Mağazalar</h2>
           <Link href="/kampanyalar" className="section-cta">Tümünü Gör</Link>
         </div>
-        <div className="popular-vendors-row hscroll">
+        <HomeProductShelf title="Kampanyalı Mağazalar">
           {vendors.map((vendor) => (
             <Link key={vendor.vendorId} href={`/${vendor.storeSlug}`} className="popular-vendor-card" title={vendor.campaignName}>
               <div className="popular-vendor-avatar">
@@ -24,7 +25,7 @@ export default function CampaignVendorsSection({ vendors }: { vendors: CampaignV
               <span className="campaign-vendor-badge">{vendor.campaignLabel}</span>
             </Link>
           ))}
-        </div>
+        </HomeProductShelf>
       </div>
     </section>
   );

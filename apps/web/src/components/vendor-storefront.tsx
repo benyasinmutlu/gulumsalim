@@ -1,3 +1,4 @@
+import ProductListingGrid from "./product-listing-grid";
 import Link from "next/link";
 import { apiFetch, apiFetchJson } from "@/lib/api";
 import type {
@@ -326,25 +327,9 @@ export default async function VendorStorefrontView({ slug, cursor }: { slug: str
     </>
   );
 
-  const productsContent = (
-    <>
-      {products.items.length === 0 ? (
-        <p className="empty-state">Bu mağazada henüz ürün yok.</p>
-      ) : (
-        <div className="product-grid">
-          {products.items.map((p) => (
-            <ProductCard key={p.id} product={p} />
-          ))}
-        </div>
-      )}
-
-      {products.nextCursor && (
-        <Link href={`/${slug}?cursor=${products.nextCursor}`} className="btn btn-secondary" style={{ marginTop: "1.5rem" }}>
-          Sonraki sayfa
-        </Link>
-      )}
-    </>
-  );
+  const productsContent = products.items.length ? (
+    <section><h2 className="compact-list-heading">{vendor.storeName} · Ürünler</h2><ProductListingGrid key={slug} store={slug} params={{}} initialItems={products.items} initialCursor={products.nextCursor} /></section>
+  ) : <p className="empty-state">Bu mağazada henüz ürün yok.</p>;
 
   const collectionsContent =
     collections.length === 0 ? <p className="empty-state">Bu mağazanın henüz koleksiyonu yok.</p> : collectionsGrid;

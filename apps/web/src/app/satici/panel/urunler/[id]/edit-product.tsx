@@ -1,5 +1,6 @@
 "use client";
 
+import CategoryFeatureFields from "../../category-feature-fields";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { Category, ProductCondition, VendorProduct, VendorProductImage, VendorProductVariant } from "@/lib/types";
@@ -46,6 +47,8 @@ export default function EditProduct({
   const [variants, setVariants] = useState<VendorProductVariant[]>([]);
   const [name, setName] = useState("");
   const [categoryId, setCategoryId] = useState<number | "">("");
+  const [packageUnits, setPackageUnits] = useState(1);
+  const [packageLocked, setPackageLocked] = useState(true);
   const [basePrice, setBasePrice] = useState("");
   const [compareAtPrice, setCompareAtPrice] = useState("");
   const [brand, setBrand] = useState("");
@@ -119,6 +122,8 @@ export default function EditProduct({
       setName(found.name);
       setCategoryId(found.categoryId);
       setBasePrice(found.basePrice);
+      setPackageUnits(found.packageUnits ?? 1);
+      setPackageLocked(found.status !== "draft" || found.firstPublishedAt !== null);
       setCompareAtPrice(found.compareAtPrice ?? "");
       setBrand(found.brand ?? "");
       setDescription(found.description ?? "");
@@ -171,6 +176,7 @@ export default function EditProduct({
         name,
         categoryId: categoryId || undefined,
         basePrice: Number(basePrice),
+        ...(!isIndividual && !packageLocked ? { packageUnits } : {}),
         // bkz. listeleme denetimi PL-5: boş alan = indirimi kaldır (null).
         // Önceden undefined gönderildiği için eski fiyat hiç silinemiyordu.
         compareAtPrice: compareAtPrice.trim() ? Number(compareAtPrice) : null,
@@ -439,6 +445,7 @@ export default function EditProduct({
             <input id="edit-listing-name" className="fi" maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="fg">
+            {!isIndividual && <label>Paket başına parça<input className="fi" type="number" min={1} max={100} value={packageUnits} disabled={packageLocked} onChange={(event) => setPackageUnits(Number(event.target.value))} /></label>}
             <label htmlFor="edit-listing-category">Kategori</label>
             <select id="edit-listing-category" className="fi" value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
               {/* bkz. listeleme denetimi PL-8: ürün artık pasif bir kategorideyse
@@ -538,6 +545,7 @@ export default function EditProduct({
                   Ürününüz admin onayını bekliyor, onaylanınca sitede görünecek.
                 </p>
               )}
+              {status === "rejected" && product.rejectionReason && <p role="status">Ret gerekçesi · {product.rejectionReason}</p>}
               {status === "rejected" && (
                 <p style={{ fontSize: "0.8rem", color: "var(--er)", marginTop: 6 }}>
                   Ürününüz reddedildi. Bilgileri güncelleyip tekrar onaya gönderebilirsiniz.
@@ -565,6 +573,7 @@ export default function EditProduct({
               {businessNeedsReview && (
                 <div style={{ marginTop: 8 }}>
                   <p style={{ fontSize: "0.8rem", color: "var(--er)", marginBottom: 6 }}>
+                    {savedStatus === "rejected" && product.rejectionReason && <span>Ret gerekçesi · {product.rejectionReason} </span>}
                     {savedStatus === "rejected" ? "Ürününüz yönetici tarafından reddedildi." : "Ürününüz yönetici tarafından yayından kaldırıldı."}{" "}
                     Bilgileri düzeltip Kaydet&apos;e basın, ardından yeniden incelemeye gönderin.
                   </p>
@@ -611,7 +620,9 @@ export default function EditProduct({
           </div>
           <div className="fg">
             <label>Ürün Özellikleri</label>
-            {Object.entries(attributes).map(([key, value]) => (
+            <CategoryFeatureFields categoryId={categoryId} values={attributes} existing={Object.keys(attributes).filter((key) => ["Boy", "Kol", "Yaka", "Kalıp", "Materyal", "Desen"].includes(key))} update={(key, value) =>
+              setAttributes((previous) => ({ ...previous, [key]: value }))} />
+            {Object.entries(attributes).filter(([key]) => !["Boy", "Kol", "Yaka", "Kalıp", "Materyal", "Desen"].includes(key)).map(([key, value]) => (
               <div key={key} className="row2" style={{ alignItems: "center", marginBottom: 8 }}>
                 <input className="fi" value={key} disabled />
                 <input className="fi" value={value} onChange={(event) => setAttributes((previous) => ({ ...previous, [key]: event.target.value }))} />
@@ -789,7 +800,7 @@ export default function EditProduct({
                   <th>Renk</th>
                   {/* bkz. listeleme denetimi PL-1: değer fark değil, seçeneğin tam fiyatı. */}
                   <th>Satış Fiyatı (₺)</th>
-                  <th>Stok</th>
+                  <th>{packageUnits > 1 ? "Stok (paket)" : "Stok"}</th>
                   <th></th>
                 </tr>
               </thead>
@@ -833,7 +844,7 @@ export default function EditProduct({
             <input className="fi" value={variantColor} onChange={(e) => setVariantColor(e.target.value)} />
           </div>
           <div className="fg">
-            <label>Stok</label>
+            <label>{packageUnits > 1 ? "Stok (paket)" : "Stok"}</label>
             <input className="fi" type="number" min={0} value={variantStock} onChange={(e) => setVariantStock(e.target.value)} />
           </div>
           <div className="fg">

@@ -34,7 +34,7 @@ export default function ProductCardImage({ href, images, alt, eager = false }: P
   }
 
   function handlePointerDown(e: React.PointerEvent) {
-    if (images.length < 2) return;
+    if (images.length < 2 || e.currentTarget.closest(".home-railed-track")) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     startX.current = e.clientX;
     movedPastClickThreshold.current = false;
@@ -83,7 +83,7 @@ export default function ProductCardImage({ href, images, alt, eager = false }: P
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        style={{ touchAction: images.length > 1 ? "pan-y" : undefined }}
+        className={images.length > 1 ? "gallery-swipe" : undefined}
       >
         <div
           ref={trackRef}

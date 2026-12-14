@@ -1,11 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useTransition, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { Category, PublicVendorListItem } from "@/lib/types";
 import { PRODUCT_CONDITIONS } from "@/lib/product-condition";
+
+const swatches: Record<string, string> = {
+  kırmızı: "#c62437", mavi: "#337cdc", siyah: "#111", beyaz: "#fff", yeşil: "#28784f",
+  gri: "#999", pembe: "#f49dc0", sarı: "#ffd552", lacivert: "#152852", mor: "#8551b9", bej: "#decaaa",
+};
 
 interface FiltersInitial {
   category?: string;
@@ -15,41 +20,58 @@ interface FiltersInitial {
   size?: string;
   fitToMe?: string;
   color?: string;
+  features?: string;
   brand?: string;
   vendor?: string;
   minPrice?: string;
+  minRating?: string;
   maxPrice?: string;
   minDiscountPercent?: string;
   sort?: string;
   condition?: string;
+  campaignId?: string;
   freeShipping?: string;
   vendorType?: string;
 }
 
-const SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
+function readFeatures(value?: string): Record<string, string[]> {
+  try {
+    const data: unknown = JSON.parse(value ?? "{}");
+    if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+    return Object.fromEntries(Object.entries(data).filter(([, values]) =>
+      Array.isArray(values) && values.every((entry) => typeof entry === "string")));
+  } catch { return {}; }
+}
 
 // bkz. denetim raporu madde 12: "En çok satan / En çok beğenilen / En
 // yüksek indirim" - backend'de zaten hazırdı (bkz. catalog.search.ts
 // SORT_MAP), sadece bu listeye hiç eklenmemişti.
 const SORT_OPTIONS: { value: string; label: string }[] = [
-  { value: "", label: "Önerilen" },
+  { value: "", label: "Önerilen Sıralama" },
   { value: "newest", label: "En Yeniler" },
-  { value: "price-asc", label: "Fiyat: Düşükten Yükseğe" },
-  { value: "price-desc", label: "Fiyat: Yüksekten Düşüğe" },
+  { value: "price-asc", label: "En Düşük Fiyat" },
+  { value: "price-desc", label: "En Yüksek Fiyat" },
   { value: "best_selling", label: "En Çok Satan" },
-  { value: "most_favorited", label: "En Çok Beğenilen" },
+  { value: "most_favorited", label: "En Çok Favorilenen" },
+  { value: "most_reviewed", label: "En Çok Değerlendirilen" },
+  { value: "popular", label: "En Yüksek Puan" },
   { value: "highest_discount", label: "En Yüksek İndirim" },
 ];
 
 export default function ProductToolbar({
   categories,
   vendors,
+  campaigns, counts, priceRange,
   brands = [],
   colors = [],
   initial,
   basePath = "/urunler",
   lockedCategorySlug,
+  heading,
   resultCount,
+  sizes = [],
+  featureOptions = [],
+  filterOrder, conditions, hasDiscounts, hasRatings,
   children,
 }: {
   categories: Category[];
@@ -57,6 +79,9 @@ export default function ProductToolbar({
   // bkz. denetim raporu madde 11: "Marka" filtresi ve "Renk" filtresinin
   // dropdown'a çevrilmesi - sabit değil, mevcut sonuçlara göre gerçek
   // facet listesi (bkz. product-listing.tsx getFacets).
+  campaigns: {id:number; name:string}[];
+  counts?: Record<string, Record<string, number>>;
+  priceRange?: { min: number; max: number };
   brands?: string[];
   colors?: string[];
   initial: FiltersInitial;
@@ -69,25 +94,36 @@ export default function ProductToolbar({
   // /aksesuar) - "Tüm Kategoriler" /urunler'e, diğer kategori çipleri
   // kendi temiz yoluna (/bluzlar gibi) gider.
   lockedCategorySlug?: string;
+  heading: string;
   resultCount: number;
+  sizes?: string[];
+  featureOptions?: { key: string; values: string[] }[];
+  filterOrder?: string[];
+  conditions?: string[];
+  hasDiscounts?: boolean;
+  hasRatings?: boolean;
   children: ReactNode;
 }) {
   const router = useRouter();
+  const [pending, transition] = useTransition();
   const saleScope = initial.saleOnly === "true";
+  const [features, setFeatures] = useState(initial.features);
   const [size, setSize] = useState(initial.size ?? "");
   const [color, setColor] = useState(initial.color ?? "");
   const [brand, setBrand] = useState(initial.brand ?? "");
   const [vendor, setVendor] = useState(initial.vendor ?? "");
+  const [minRating, setMinRating] = useState(initial.minRating ?? "");
   const [minPrice, setMinPrice] = useState(initial.minPrice ?? "");
   const [maxPrice, setMaxPrice] = useState(initial.maxPrice ?? "");
   const [fitToMe, setFitToMe] = useState(initial.fitToMe === "true");
   const [saleOnly, setSaleOnly] = useState(initial.saleOnly === "true");
   const [secondHand, setSecondHand] = useState(initial.secondHand === "true");
+  const [campaignId, setCampaignId] = useState(initial.campaignId ?? "");
   const [freeShipping, setFreeShipping] = useState(initial.freeShipping === "true");
   const [condition, setCondition] = useState(initial.condition ?? "");
   const [vendorType, setVendorType] = useState(initial.vendorType ?? "");
   const [panel, setPanel] = useState<"filters" | "sort" | null>(null);
-  const [categoryOpen, setCategoryOpen] = useState(true);
+  const desktopSort = useRef<HTMLDetailsElement>(null);
   // Mobil çekmece document.body'ye portal'lanıyor (bkz. render fonksiyonu
   // altındaki not) - SSR'da document yok, bu yüzden portal sadece
   // mount'tan sonra render edilir.
@@ -110,7 +146,7 @@ export default function ProductToolbar({
     };
   }, [panel]);
 
-  function applyFilters(overrides: Partial<FiltersInitial> = {}) {
+  function selectedFilters(overrides: Partial<FiltersInitial> = {}) {
     const next: FiltersInitial = {
       category: lockedCategorySlug ? undefined : initial.category,
       search: initial.search,
@@ -119,23 +155,58 @@ export default function ProductToolbar({
       size,
       fitToMe: fitToMe ? "true" : undefined,
       color,
+      features,
       brand,
       vendor,
       minPrice,
+      minRating,
       maxPrice,
       minDiscountPercent: initial.minDiscountPercent,
       sort: initial.sort,
       condition: condition || undefined,
-      freeShipping: freeShipping ? "true" : undefined,
+      campaignId, freeShipping: freeShipping ? "true" : undefined,
       vendorType: vendorType || undefined,
       ...overrides,
     };
     if (saleScope) next.saleOnly = "true";
-    navigate(basePath, next);
+    return next;
   }
 
+  function applyFilters(overrides: Partial<FiltersInitial> = {}) {
+    navigate(basePath, selectedFilters(overrides));
+  }
+
+  const filterUrl = listingHref(basePath, selectedFilters());
+  const [previewCount, setPreviewCount] = useState<number | null>(null);
+  const [instant, setInstant] = useState(false);
+  useEffect(() => {
+    if (!instant) return;
+    setInstant(false);
+    transition(() => router.push(filterUrl, { scroll: false }));
+  }, [instant, filterUrl, router]);
+
+  useEffect(() => {
+    if (panel !== "filters") return;
+    const controller = new AbortController();
+    const url = new URL(filterUrl, location.origin);
+    const params = url.searchParams;
+    if (lockedCategorySlug) params.set("category", lockedCategorySlug);
+    params.set("limit", "1");
+    params.set("includeTotal", "true");
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch("/api/products?" + params, { signal: controller.signal });
+        const data = await response.json();
+        if (!controller.signal.aborted) setPreviewCount(data.total ?? null);
+      } catch {
+        if (!controller.signal.aborted) setPreviewCount(null);
+      }
+    }, 180);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [panel, filterUrl, lockedCategorySlug]);
+
   function navigate(path: string, values: FiltersInitial) {
-    router.push(listingHref(path, values));
+    transition(() => router.push(listingHref(path, values), { scroll: false }));
     setPanel(null);
   }
 
@@ -155,60 +226,107 @@ export default function ProductToolbar({
     applyFilters({ fitToMe: nv ? "true" : undefined });
   }
 
+  const [brandQuery, setBrandQuery] = useState("");
+  const [sizeQuery, setSizeQuery] = useState("");
+  const [shopQuery, setShopQuery] = useState("");
+  const [categoryQuery, setCategoryQuery] = useState("");
+  const visibleCategories = categories.filter((category) =>
+    category.name.toLocaleLowerCase("tr-TR").includes(categoryQuery.trim().toLocaleLowerCase("tr-TR")));
+
   function categoryHref(slug?: string) {
     const values = appliedFilters();
+    if (slug !== initial.category) delete values.features;
     if (initial.search) return listingHref(basePath, { ...values, category: slug });
     delete values.category;
     return listingHref(slug ? `/${slug}` : "/urunler", values);
   }
 
   function appliedFilters(): FiltersInitial {
-    const { category, search, saleOnly, secondHand, size, fitToMe, color, brand, vendor,
-      minPrice, maxPrice, minDiscountPercent, sort, condition, freeShipping, vendorType } = initial;
-    return { category, search, saleOnly, secondHand, size, fitToMe, color, brand, vendor,
-      minPrice, maxPrice, minDiscountPercent, sort, condition, freeShipping, vendorType };
+    const { category, search, saleOnly, secondHand, size, fitToMe, color, features, brand, vendor,
+      minPrice, maxPrice, minRating, minDiscountPercent, sort, condition, campaignId, freeShipping, vendorType } = initial;
+    return { category, search, saleOnly, secondHand, size, fitToMe, color, features, brand, vendor,
+      minPrice, maxPrice, minRating, minDiscountPercent, sort, condition, campaignId, freeShipping, vendorType };
   }
 
-  function filterLabels(values: FiltersInitial) {
-    return [
-      values.size && `Beden: ${values.size}`, values.color && `Renk: ${values.color}`, values.brand && `Marka: ${values.brand}`,
-      values.vendor && (vendors.find((entry) => entry.storeSlug === values.vendor)?.storeName ?? values.vendor),
-      values.minPrice && `En az ${values.minPrice} ₺`, values.maxPrice && `En çok ${values.maxPrice} ₺`,
-      values.saleOnly === "true" && "İndirimli", values.secondHand === "true" && "İkinci el",
-      values.freeShipping === "true" && "Ücretsiz kargo", values.fitToMe === "true" && "Bedenime uygun",
-      values.condition && PRODUCT_CONDITIONS.find((entry) => entry.value === values.condition)?.label,
-      values.vendorType && (values.vendorType === "individual" ? "Bireysel satıcı" : "Kurumsal satıcı"),
-      values.minDiscountPercent && `En az %${values.minDiscountPercent} indirim`,
-    ].filter((label): label is string => Boolean(label));
+  function filterChips(values: FiltersInitial): { label: string; remove?: Partial<FiltersInitial> }[] {
+    const active: ReturnType<typeof filterChips> = [];
+    const features = readFeatures(values.features);
+    for (const [key, options] of Object.entries(features)) {
+      for (const option of options) {
+        const next = { ...features, [key]: options.filter((item) => item !== option) };
+        if (!next[key]?.length) delete next[key];
+        active.push({ label: `${key}: ${option}`, remove: { features: Object.keys(next).length ? JSON.stringify(next) : undefined } });
+      }
+    }
+    for (const [key, title] of [["size", "Beden"], ["color", "Renk"], ["brand", "Marka"], ["vendor", "Mağaza"]] as const) {
+      const options = values[key]?.split(",").filter(Boolean) ?? [];
+      for (const option of options) active.push({
+        label: `${title}: ${key === "vendor" ? vendors.find(v => v.storeSlug === option)?.storeName ?? option : option}`, remove: { [key]: options.filter((item) => item !== option).join(",") },
+      });
+    }
+    const singles: [keyof FiltersInitial, string | undefined][] = [
+      ["minRating", values.minRating && `En az ${values.minRating} puan`],
+
+      ["minPrice", values.minPrice && `En az ${values.minPrice} ₺`],
+      ["maxPrice", values.maxPrice && `En çok ${values.maxPrice} ₺`],
+      ["secondHand", values.secondHand === "true" ? "İkinci el" : undefined],
+      ["campaignId", values.campaignId && (campaigns.find(c => String(c.id) === values.campaignId)?.name ?? "Kampanya")],
+      ["freeShipping", values.freeShipping === "true" ? "Ücretsiz kargo" : undefined],
+      ["fitToMe", values.fitToMe === "true" ? "Bedenime uygun" : undefined],
+      ["condition", PRODUCT_CONDITIONS.find((entry) => entry.value === values.condition)?.label],
+      ["vendorType", values.vendorType && (values.vendorType === "individual" ? "Bireysel satıcı" : "Kurumsal satıcı")],
+      ["minDiscountPercent", values.minDiscountPercent && `En az %${values.minDiscountPercent} indirim`],
+    ];
+    for (const [key, label] of singles) if (label) active.push({ label, remove: { [key]: undefined } });
+    if (!saleScope && values.saleOnly === "true") active.push({ label: "İndirimli", remove: saleScope ? undefined : { saleOnly: undefined } });
+    return active;
   }
 
-  const activeFilters = filterLabels(initial);
-  const draftFilters = filterLabels({
-    size, color, brand, vendor, minPrice, maxPrice, condition, vendorType,
+  const activeFilters = filterChips(initial);
+  const draftFilters = filterChips({
+    size, color, features, brand, vendor, minRating, minPrice, maxPrice, condition, vendorType,
     saleOnly: saleOnly ? "true" : undefined, secondHand: secondHand ? "true" : undefined,
-    freeShipping: freeShipping ? "true" : undefined, fitToMe: fitToMe ? "true" : undefined,
+    campaignId, freeShipping: freeShipping ? "true" : undefined, fitToMe: fitToMe ? "true" : undefined,
     minDiscountPercent: initial.minDiscountPercent,
   });
 
-  function chips(labels: string[], className = "pt-active-chips") {
-    return labels.length > 0 && (
-      <div className={className} aria-label="Seçilen filtreler">
-        {labels.map((label) => <span key={label}>{label}</span>)}
+  const selectedCount = (value: string) => value.split(",").filter(Boolean).length;
+  const selections: Record<string, number> = {
+    Kategori: Number(Boolean(initial.category)), Beden: selectedCount(size), Renk: selectedCount(color),
+    Marka: selectedCount(brand), Mağaza: selectedCount(vendor), Fiyat: [minPrice,maxPrice].filter(Boolean).length,
+    Kondisyon: Number(Boolean(condition)), Puan: Number(Boolean(minRating)), İndirim: Number(!saleScope && saleOnly),
+    "Satıcı Tipi": Number(Boolean(vendorType)), "Alışveriş seçenekleri": [fitToMe,secondHand,freeShipping].filter(Boolean).length,
+  };
+  function chips(items: ReturnType<typeof filterChips>, applied = false) {
+    return items.length > 0 && (
+      <div className={`pt-active-chips${applied ? " catalog-active-chips" : ""}`} aria-label="Seçilen filtreler">
+        {items.map(({ label, remove }) => applied && remove ? (
+          <button className="catalog-remove-chip" type="button" aria-label={`${label} filtresini kaldır`} key={label}
+            onClick={() => {
+              const values = { ...appliedFilters(), ...remove };
+              if (lockedCategorySlug) delete values.category;
+              navigate(basePath, values);
+            }}>{label} <span aria-hidden="true">×</span></button>
+        ) : <span key={label}>{label}</span>)}
+        {applied && items.length > 1 && <button type="button" className="catalog-remove-chip desktop-clear" onClick={clearFilters}>Filtreleri Temizle</button>}
       </div>
     );
   }
 
   function resetDraft() {
+    setFeatures(initial.features);
+    setMinRating(initial.minRating ?? "");
     setSize(initial.size ?? ""); setColor(initial.color ?? ""); setBrand(initial.brand ?? "");
     setVendor(initial.vendor ?? ""); setMinPrice(initial.minPrice ?? ""); setMaxPrice(initial.maxPrice ?? "");
     setCondition(initial.condition ?? ""); setVendorType(initial.vendorType ?? "");
     setFitToMe(initial.fitToMe === "true"); setSaleOnly(saleScope);
+    setCampaignId(initial.campaignId ?? "");
     setSecondHand(initial.secondHand === "true"); setFreeShipping(initial.freeShipping === "true");
   }
 
   const currentDraftKey = JSON.stringify([
-    initial.size, initial.color, initial.brand, initial.vendor, initial.minPrice, initial.maxPrice,
-    initial.condition, initial.vendorType, initial.fitToMe, initial.saleOnly, initial.secondHand, initial.freeShipping,
+    initial.minRating, initial.features, initial.size, initial.color, initial.brand, initial.vendor, initial.minPrice, initial.maxPrice,
+    initial.condition, initial.vendorType, initial.fitToMe, initial.saleOnly, initial.secondHand, initial.campaignId, initial.freeShipping,
   ]);
   const [draftKey, setDraftKey] = useState(currentDraftKey);
   if (draftKey !== currentDraftKey) {
@@ -223,64 +341,36 @@ export default function ProductToolbar({
   }
 
   function clearFilters() {
-    setSize(""); setColor(""); setBrand(""); setVendor("");
+    setCampaignId(""); setFeatures(undefined); setMinRating(""); setSize(""); setColor(""); setBrand(""); setVendor("");
     setMinPrice(""); setMaxPrice(""); setCondition(""); setVendorType("");
     setFitToMe(false); setSaleOnly(saleScope); setSecondHand(false); setFreeShipping(false);
     applyFilters({
-      size: undefined, color: undefined, brand: undefined, vendor: undefined,
-      minPrice: undefined, maxPrice: undefined, condition: undefined, vendorType: undefined,
-      fitToMe: undefined, saleOnly: undefined, secondHand: undefined, freeShipping: undefined,
+      size: undefined, color: undefined, features: undefined, brand: undefined, vendor: undefined,
+      minRating: undefined, minPrice: undefined, maxPrice: undefined, condition: undefined, vendorType: undefined,
+      fitToMe: undefined, saleOnly: undefined, secondHand: undefined, campaignId: undefined, freeShipping: undefined,
       minDiscountPercent: undefined,
     });
   }
 
+  function sortOptions(desktop = false) {
+    return SORT_OPTIONS.map((option) => (
+      <button type="button" key={option.value} aria-pressed={(initial.sort ?? "") === option.value}
+        onClick={() => { if (desktop) closeDesktopSort(); changeSort(option.value); }}>{option.label}</button>
+    ));
+  }
+
+  function closeDesktopSort() {
+    if (!desktopSort.current) return;
+    desktopSort.current.open = false;
+    desktopSort.current.querySelector("summary")?.focus();
+  }
+
   function renderSidebarBody(idSuffix: string) {
-    return (
-      <>
-        <div className="pt-panel-head">
-          <h2>Filtreler</h2>
-          {idSuffix === "mobile" && <button type="button" className="pt-panel-close" aria-label="Kapat" onClick={() => setPanel(null)}>×</button>}
-        </div>
-        {idSuffix === "mobile" && chips(draftFilters)}
-        <div className="filter-section">
-          <button
-            type="button"
-            className="filter-title filter-title-toggle"
-            aria-expanded={categoryOpen}
-            onClick={() => setCategoryOpen((v) => !v)}
-          >
-            Kategori
-            <i className={`fas fa-chevron-${categoryOpen ? "up" : "down"}`} aria-hidden />
-          </button>
-          {categoryOpen && (
-            <ul className="sidebar-category-list">
-              <li>
-                <Link className={!initial.category ? "active" : ""} href={categoryHref()} onClick={() => setPanel(null)}>
-                  Tüm Kategoriler
-                </Link>
-              </li>
-              {categories.map((c) => (
-                <li key={c.id}>
-                  <Link className={initial.category === c.slug ? "active" : ""} href={categoryHref(c.slug)} onClick={() => setPanel(null)}>
-                    {c.name}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <div className="filter-section">
-          <button type="button" aria-pressed={fitToMe} className={`pt-chip${fitToMe ? " active" : ""}`} onClick={toggleFitToMe}>
-            <i className="fas fa-ruler" aria-hidden="true" /> Bedenime Uygun
-          </button>
-        </div>
-
-        <div className="filter-section">
-          <label className="pt-panel-label">
-            <i className="fas fa-tag" /> Fiyat Aralığı
-          </label>
-          <div className="pt-price-row">
+    const groups: Record<string, ReactNode> = {
+      Fiyat: (<div className="filter-section">
+          <div className="pt-price-row" onKeyDown={(event) => {
+            if (event.key === "Enter" && idSuffix === "desktop") applyFilters();
+          }}>
             <input
               type="number"
               min="0"
@@ -300,129 +390,162 @@ export default function ProductToolbar({
               value={maxPrice}
               onChange={(e) => setMaxPrice(e.target.value)}
             />
+            {idSuffix === "desktop" && <button type="button" aria-label="Fiyatı uygula" onClick={() => applyFilters()}><i className="fas fa-search" /></button>}
           </div>
-        </div>
-
+          {priceRange && priceRange.max - priceRange.min > 3 && [0,1,2].map(i => {
+            const step = Math.ceil((priceRange.max - priceRange.min) / 3);
+            const low = Math.floor(priceRange.min) + i * step;
+            const high = low + step;
+            return <button type="button" className="price-range-choice" key={low} onClick={() => {
+              setMinPrice(String(low)); setMaxPrice(String(high));
+              if (idSuffix === "desktop") applyFilters({ minPrice: String(low), maxPrice: String(high) });
+            }}>{low} – {high} ₺</button>;
+          })}
+        </div>),
+      Beden: ((sizes.length > 0 || size) && (
         <div className="filter-section">
-          <label className="pt-panel-label">
-            <i className="fas fa-ruler" /> Beden
-          </label>
+          <input className="form-control" aria-label="Beden ara" placeholder="Beden ara" value={sizeQuery} onChange={e => setSizeQuery(e.target.value)} />
           <div className="pt-size-list">
-            {SIZES.map((s) => (
+            {[...new Set([...sizes, ...size.split(",").filter(Boolean)])].filter(item => item.toLowerCase().includes(sizeQuery.toLowerCase())).map((s) => (
               <label key={s} className="pt-size-chip">
                 <input
-                  type="radio"
+                  type="checkbox"
                   name={`size-${idSuffix}`}
-                  checked={size === s}
-                  onChange={() => setSize(size === s ? "" : s)}
+                  checked={size.split(",").includes(s)}
+                  onChange={() => setSize((current) => current.split(",").includes(s)
+                    ? current.split(",").filter((value) => value !== s).join(",")
+                    : [...current.split(",").filter(Boolean), s].join(","))}
                 />
-                <span>{s}</span>
+                <span>{s} {counts?.sizes?.[s] && `(${counts.sizes[s]})`}</span>
               </label>
             ))}
           </div>
         </div>
-
-        <div className="filter-section">
-          <label className="pt-panel-label">
-            <i className="fas fa-palette" /> Renk
-          </label>
-          {colors.length > 0 ? (
-            <select className="form-control" value={color} onChange={(e) => setColor(e.target.value)}>
-              <option value="">Tüm Renkler</option>
-              {colors.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              type="text"
-              className="form-control"
-              placeholder="ör. Kırmızı"
-              value={color}
-              onChange={(e) => setColor(e.target.value)}
-            />
-          )}
-        </div>
-
-        {brands.length > 0 && (
-          <div className="filter-section">
-            <label className="pt-panel-label">
-              <i className="fas fa-tags" /> Marka
+        )),
+      Renk: ((colors.length > 0 || color) && <fieldset className="filter-section catalog-feature-filter color-options">
+          <legend className="sr-only">Renk</legend>
+          {[...new Set([...colors, ...color.split(",").filter(Boolean)])].map((value) => (
+            <label key={value}>
+              <i aria-hidden style={{ background: swatches[value.toLocaleLowerCase("tr-TR")] ?? "#eee" }} />
+              <input type="checkbox" checked={color.split(",").includes(value)} onChange={(event) =>
+                setColor((current) => event.target.checked ? [...current.split(",").filter(Boolean), value].join(",")
+                  : current.split(",").filter((entry) => entry !== value).join(","))} /> {value}
             </label>
-            <select className="form-control" value={brand} onChange={(e) => setBrand(e.target.value)}>
-              <option value="">Tüm Markalar</option>
-              {brands.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        <div className="filter-section">
-          <label className="pt-panel-label">
-            <i className="fas fa-certificate" /> Ürün Durumu
-          </label>
-          <select className="form-control" value={condition} onChange={(e) => setCondition(e.target.value)}>
+          ))}
+        </fieldset>),
+      Kondisyon: (!conditions || conditions.length > 0 || condition) ? (<div className="filter-section">
+          <select aria-label="Ürün durumu" className="form-control" value={condition} onChange={(e) => setCondition(e.target.value)}>
             <option value="">Tümü</option>
-            {PRODUCT_CONDITIONS.map((c) => (
+            {PRODUCT_CONDITIONS.filter((choice) => !conditions || conditions.includes(choice.value) || choice.value === condition).map((c) => (
               <option key={c.value} value={c.value}>
                 {c.label}
               </option>
             ))}
           </select>
-        </div>
+        </div>) : null,
+      İndirim: (!saleScope && (hasDiscounts !== false || saleOnly) && <label className="pt-panel-checkbox">
+            <input type="checkbox" checked={saleOnly} onChange={(e) => setSaleOnly(e.target.checked)} />
+            <i className="fas fa-tag" /> Yalnızca İndirimli Ürünler
+          </label>),
+      Puan: (hasRatings || minRating) ? <label className="filter-section">En az puan
+        <select className="form-control" value={minRating} onChange={(event) => setMinRating(event.target.value)}>
+          <option value="">Tümü</option><option value="3">3 ve üzeri</option><option value="4">4 ve üzeri</option><option value="5">5</option>
+        </select>
+      </label> : null,
+    };
+    for (const { key, values } of featureOptions) groups[key] = (
+      <fieldset className="filter-section catalog-feature-filter" key={key}>
+            <legend className="sr-only">{key}</legend>
+            {[...new Set([...values, ...(readFeatures(features)[key] ?? [])])].map((value) => (
+              <label key={value}>
+                <input type="checkbox" checked={readFeatures(features)[key]?.includes(value) ?? false}
+                  onChange={(event) => {
+                    const next = readFeatures(features);
+                    const selected = next[key] ?? [];
+                    next[key] = event.target.checked ? [...selected, value] : selected.filter((item) => item !== value);
+                    if (!next[key].length) delete next[key];
+                    setFeatures(Object.keys(next).length ? JSON.stringify(next) : undefined);
+                  }} /> {value}
+              </label>
+            ))}
+          </fieldset>
+    );
+    const order = filterOrder?.length ? filterOrder : ["Fiyat", "Beden", "Renk", "Kondisyon", "İndirim", "Puan", ...featureOptions.map(({ key }) => key)];
 
-        <div className="filter-section">
-          <label className="pt-panel-label">
-            <i className="fas fa-store" /> Satıcı Tipi
-          </label>
-          <select className="form-control" value={vendorType} onChange={(e) => setVendorType(e.target.value)}>
+    return (
+      <>
+        <div className="pt-panel-head">
+          <h2>Filtreler</h2>
+          {idSuffix === "mobile" && <button type="button" className="pt-panel-close" aria-label="Kapat" onClick={() => setPanel(null)}>×</button>}
+        </div>
+        {idSuffix === "mobile" && chips(draftFilters)}
+        <FilterGroup count={selections["Kategori"]} title="Kategori" initiallyOpen>
+          <input className="form-control" aria-label="Kategorilerde ara" placeholder="Kategori ara" value={categoryQuery} onChange={(event) => setCategoryQuery(event.target.value)} />
+          <ul className="sidebar-category-list">
+            <li><Link className={!initial.category ? "active" : ""} aria-current={!initial.category ? "page" : undefined}
+              href={categoryHref()} onClick={() => setPanel(null)}>Tüm Kategoriler</Link></li>
+            {visibleCategories.map((category) => (
+              <li key={category.id}>
+                <Link className={initial.category === category.slug ? "active" : ""}
+                  aria-current={initial.category === category.slug ? "page" : undefined}
+                  href={categoryHref(category.slug)} onClick={() => setPanel(null)}>{category.name}</Link>
+              </li>
+            ))}
+          </ul>
+        </FilterGroup>
+
+        {order.map((key) => groups[key] && (
+          <FilterGroup count={selections[key] ?? readFeatures(features)[key]?.length} key={key} title={key} initiallyOpen={Boolean(readFeatures(initial.features)[key])}>{groups[key]}</FilterGroup>
+        ))}
+
+        <FilterGroup count={selections["Alışveriş seçenekleri"]} title="Alışveriş seçenekleri">
+          <button type="button" aria-pressed={fitToMe} className={`pt-chip${fitToMe ? " active" : ""}`} onClick={toggleFitToMe}>
+            Bedenime Uygun
+          </button>
+          <label className="pt-panel-checkbox"><input type="checkbox" checked={secondHand}
+            onChange={(event) => setSecondHand(event.target.checked)} /> Yalnızca 2. El Ürünler</label>
+          <label className="pt-panel-checkbox"><input type="checkbox" checked={freeShipping}
+            onChange={(event) => setFreeShipping(event.target.checked)} /> Ücretsiz Kargo</label>
+        </FilterGroup>
+
+        {(brands.length > 0 || brand) && <FilterGroup count={selections["Marka"]} title="Marka">
+          <input type="search" className="form-control" aria-label="Marka ara" placeholder="Marka ara" value={brandQuery} onChange={e => setBrandQuery(e.target.value)} />
+          <div className="catalog-feature-filter">
+            {[...new Set([...brands, ...brand.split(",").filter(Boolean)])].filter(item => item.toLocaleLowerCase("tr").includes(brandQuery.toLocaleLowerCase("tr"))).map(item => (
+              <label key={item}><input type="checkbox" checked={brand.split(",").includes(item)} onChange={e => {
+                const selected = brand.split(",").filter(Boolean);
+                setBrand((e.target.checked ? [...selected,item] : selected.filter(value => value !== item)).join(","));
+              }} /> {item} {counts?.brands?.[item] && `(${counts.brands[item]})`}</label>
+            ))}
+          </div>
+        </FilterGroup>}
+        {(campaigns.length > 0 || campaignId) && <FilterGroup title="Kampanya" count={Number(!!campaignId)}>
+          <select className="form-control" aria-label="Kampanya" value={campaignId} onChange={e => setCampaignId(e.target.value)}>
+            <option value="">Tüm ürünler</option>
+            {campaigns.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </FilterGroup>}
+        <FilterGroup count={selections["Satıcı Tipi"]} title="Satıcı Tipi">
+          <select aria-label="Satıcı Tipi" className="form-control" value={vendorType} onChange={(event) => setVendorType(event.target.value)}>
             <option value="">Tümü</option>
             <option value="individual">Bireysel Satıcı</option>
             <option value="business">Kurumsal Satıcı</option>
           </select>
-        </div>
-
-        <div className="filter-section">
-          {!saleScope && <label className="pt-panel-checkbox">
-            <input type="checkbox" checked={saleOnly} onChange={(e) => setSaleOnly(e.target.checked)} />
-            <i className="fas fa-tag" /> Yalnızca İndirimli Ürünler
-          </label>}
-          <label className="pt-panel-checkbox">
-            <input type="checkbox" checked={secondHand} onChange={(e) => setSecondHand(e.target.checked)} />
-            <i className="fas fa-recycle" /> Yalnızca 2. El Ürünler
-          </label>
-          <label className="pt-panel-checkbox">
-            <input type="checkbox" checked={freeShipping} onChange={(e) => setFreeShipping(e.target.checked)} />
-            <i className="fas fa-truck" /> Ücretsiz Kargo
-          </label>
-        </div>
-
-        {vendors.length > 0 && (
-          <div className="filter-section">
-            <label className="pt-panel-label">
-              <i className="fas fa-store" /> Mağaza
-            </label>
-            <select className="form-control" value={vendor} onChange={(e) => setVendor(e.target.value)}>
-              <option value="">Tüm Mağazalar</option>
-              {vendors.map((v) => (
-                <option key={v.storeSlug} value={v.storeSlug}>
-                  {v.storeName}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        </FilterGroup>
+        {vendors.length > 0 && <FilterGroup count={selections["Mağaza"]} title="Mağaza">
+          <input className="form-control" aria-label="Mağaza ara" placeholder="Mağaza ara" value={shopQuery} onChange={e => setShopQuery(e.target.value)} />
+          <div className="catalog-feature-filter">{vendors.filter(item => item.storeName.toLocaleLowerCase("tr").includes(shopQuery.toLocaleLowerCase("tr"))).map(item => {
+            const chosen = vendor.split(",").filter(Boolean);
+            return <label key={item.id}><input type="checkbox" checked={chosen.includes(item.storeSlug)}
+              onChange={e => setVendor((e.target.checked ? [...chosen,item.storeSlug] : chosen.filter(v => v !== item.storeSlug)).join(","))} /> {item.storeName}</label>;
+          })}</div>
+        </FilterGroup>}
 
         <div className="pt-panel-actions">
-          {draftFilters.some((label) => !saleScope || label !== "İndirimli") && <button type="button" className="btn btn-secondary" onClick={clearFilters}>Temizle</button>}
-          <button type="button" className="btn btn-primary btn-block" onClick={() => applyFilters()}>
-            Sonuçları Göster
-          </button>
+          {idSuffix === "mobile" && draftFilters.length > 0 && <button type="button" className="btn btn-secondary" onClick={clearFilters}>Filtreleri Temizle</button>}
+          {idSuffix === "mobile" && <button type="button" className="btn btn-primary btn-block" onClick={() => applyFilters()}>
+            Sonuçları Göster {previewCount !== null && `(${previewCount})`}
+          </button>}
         </div>
       </>
     );
@@ -430,25 +553,42 @@ export default function ProductToolbar({
 
   return (
     <>
-      <aside className="filter-sidebar filter-sidebar-desktop" aria-label="Filtreler" tabIndex={0}>{renderSidebarBody("desktop")}</aside>
-      <div className="catalog-results">
+      <aside className="filter-sidebar filter-sidebar-desktop" aria-label="Filtreler" tabIndex={0}
+        onChange={(event) => {
+          const target = event.target;
+          if (target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && target.type === "checkbox")) setInstant(true);
+        }}>{renderSidebarBody("desktop")}</aside>
+      <div className="catalog-results" aria-busy={pending}>
         <div className="catalog-sticky-toolbar">
           <div className="products-count-row">
-            <div className="products-count" aria-live="polite">{resultCount} adet ürün bulundu.</div>
-            <label className="catalog-sort-desktop">
-              <span>Sıralama</span>
-              <select className="form-control" value={initial.sort ?? ""} onChange={(event) => changeSort(event.target.value)}>
-                {SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-              </select>
-            </label>
+            <div className="catalog-results-label">
+              <h1>{heading}</h1>
+              <p className="products-count" aria-live="polite">{resultCount < 0 ? "Bağlantı hatası" : `${resultCount} adet ürün bulundu.`}</p>
+            </div>
+            <details className="catalog-sort-desktop" ref={desktopSort}
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && event.currentTarget.open) {
+                  event.preventDefault();
+                  closeDesktopSort();
+                }
+              }}>
+              <summary aria-label="Sıralama">
+                {SORT_OPTIONS.find(({ value }) => value === (initial.sort ?? ""))?.label ?? SORT_OPTIONS[0].label}
+                <i className="fas fa-chevron-down" aria-hidden="true" />
+              </summary>
+              <div className="catalog-sort-options">{sortOptions(true)}</div>
+            </details>
             <div className="catalog-mobile-actions">
               <button type="button" ref={filterTrigger} className="pt-filter-btn" aria-haspopup="dialog" aria-expanded={panel === "filters"}
-                onClick={() => { resetDraft(); setPanel("filters"); }}>Filtrele</button>
+                onClick={() => { resetDraft(); setPanel("filters"); }}>Filtrele{activeFilters.length ? ` (${activeFilters.length})` : ""}</button>
               <button type="button" ref={sortTrigger} className="pt-filter-btn" aria-haspopup="dialog" aria-expanded={panel === "sort"}
                 onClick={() => setPanel("sort")}>Sırala</button>
             </div>
           </div>
-          {chips(activeFilters, "pt-active-chips catalog-active-chips")}
+          {chips(activeFilters, true)}
         </div>
         {children}
       </div>
@@ -488,10 +628,7 @@ export default function ProductToolbar({
                     <button type="button" className="pt-panel-close" aria-label="Kapat" onClick={() => setPanel(null)}>×</button>
                   </div>
                   <div className="catalog-sort-options">
-                    {SORT_OPTIONS.map((option) => (
-                      <button type="button" key={option.value} aria-pressed={(initial.sort ?? "") === option.value}
-                        onClick={() => changeSort(option.value)}>{option.label}</button>
-                    ))}
+                    {sortOptions()}
                   </div>
                 </>
               )}
@@ -500,5 +637,16 @@ export default function ProductToolbar({
           document.body,
         )}
     </>
+  );
+}
+
+
+function FilterGroup({ title, children, count, initiallyOpen = false }: { count?: number; title: string; children: ReactNode; initiallyOpen?: boolean }) {
+  const [open, setOpen] = useState(initiallyOpen);
+  return (
+    <details className="catalog-filter-group" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary><span>{title}{!!count && <b className="selection-count" key={count} aria-label={`${count} seçim`}>{count}</b>}</span><i className="fas fa-chevron-down" aria-hidden="true" /></summary>
+      <div className="catalog-filter-content">{children}</div>
+    </details>
   );
 }

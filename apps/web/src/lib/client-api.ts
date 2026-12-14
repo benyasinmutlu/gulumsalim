@@ -170,8 +170,8 @@ export function trackContentDwell(contentType: "category" | "homepage_section", 
   navigator.sendBeacon?.("/api/analytics/track", blob);
 }
 
-export async function fetchJson<T>(path: string): Promise<T> {
-  const res = await fetch(`/api${path}`, { credentials: "include" });
+export async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(`/api${path}`, { credentials: "include", signal });
   if (!res.ok) {
     const errBody = (await res.json().catch(() => null)) as ApiErrorBody | null;
     throw errorFromBody(res.status, errBody, "İstek başarısız oldu");

@@ -71,24 +71,39 @@ export default async function VendorDashboardPage() {
         <div className="ch"><h2 id="vendor-work-heading">{individual ? "İlanlarım" : "Yapılacak İşler"}</h2></div>
         <div className="card-body">
           <div className="vendor-work-actions">
-            <Link href="/satici/panel/urunler/yeni" className="btn btn-pr">Ürün ekle</Link>
+            <Link href="/satici/panel/urunler/yeni" className="btn btn-pr">{individual ? "Ürün Sat" : "Ürün ekle"}</Link>
             {individual && profile && <ContinueListing vendorId={profile.id} draftId={drafts?.[0]?.id} />}
           </div>
           <div className="vendor-work-links">
             <Link href="/satici/panel/siparisler?status=processing">Gönderim bekleyen siparişler</Link>
             <Link href="/satici/panel/mesajlar">Mesajlar{unread && unread.messages > 0 ? ` · ${unread.messages} okunmamış` : ""}</Link>
+            {individual && <>
+              <Link href="/satici/panel/urunler?status=active">Yayındaki ürünlerim</Link>
+              <Link href="/satici/panel/siparisler?status=delivered">Teslim edilenler</Link>
+              <Link href="/satici/panel/finans">Kazançlarım</Link>
+              <Link href="/satici/panel/bildirimler">Bildirimler</Link>
+              <Link href="/yardim">Yardım ve destek</Link>
+            </>}
             {!individual && <Link href="/satici/panel/urunler?stock=low">Azalan stok{dashboard ? ` · ${stats.lowStockCount}` : ""}</Link>}
             <Link href="/satici/panel/urunler?status=draft">Taslaklar{drafts ? ` · ${drafts.length}` : ""}</Link>
           </div>
           {(!dashboard || !products || !unread) && <p role="alert">Bazı panel bilgileri yüklenemedi. Sayfayı yenileyip tekrar deneyin.</p>}
         </div>
       </section>
+      {individual && <section className="card" id="satis-kosullari">
+        <div className="ch"><h2>Satışa başlama şartları</h2></div>
+        <div className="card-body">
+          <p>İlanını göndermek için ürün fotoğrafı, kategori, durum, fiyat ve satılabilir stok gerekir. Kusurlu ürünlerde kusurun fotoğrafını da ekle.</p>
+          <Link href="/satici/panel/urunler/yeni">İlanı hazırla</Link>
+          <p>Ödeme bilgilerini <Link href="/satici/panel/finans">Kazançlarım</Link> bölümünden kontrol edebilirsin.</p>
+        </div>
+      </section>}
       {missingFields.length > 0 && (
         <div className="ga-alert" style={{ marginBottom: 20 }}>
           <i className="fas fa-triangle-exclamation" /> Mağaza profilinizde eksik bilgiler var: <strong>{missingFields.join(", ")}</strong>.
-          Yakında bu bilgiler olmadan satışa devam edilemeyecek,{" "}
+
           <Link href="/satici/panel/ayarlar" style={{ textDecoration: "underline" }}>
-            lütfen Ayarlar sayfasından tamamlayın
+            Ayarları aç
           </Link>
           .
         </div>

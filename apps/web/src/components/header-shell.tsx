@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { Category, CustomerProfile } from "../lib/types";
 import SearchBox from "./search-box";
-import CategoryDropdown from "./category-dropdown";
+import GuestAccountMenu from "./guest-account-menu";
 import NotificationBell from "./notification-bell";
 import AccountMenu from "./account-menu";
 
@@ -16,9 +16,6 @@ interface Props {
   siteName?: string;
 }
 
-// Header + kategori nav'ı birlikte "sticky" kalır, aşağı kaydırınca gizlenir,
-// yukarı kaydırınca geri gelir - gulumsalim.com'daki #stickyHeaderWrap
-// davranışının birebir karşılığı.
 export default function HeaderShell({ categories, customer, cartCount, favoriteCount = 0, siteName }: Props) {
   const [hidden, setHidden] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -29,6 +26,11 @@ export default function HeaderShell({ categories, customer, cartCount, favoriteC
   const favoritesHref = customer ? "/hesabim/favoriler" : "/giris?redirect=%2Fhesabim%2Ffavoriler";
 
   useEffect(() => {
+    const header = root.current;
+    const resize = new ResizeObserver(() => {
+      if (header) document.documentElement.style.setProperty("--measured-header", header.offsetHeight + "px");
+    });
+    if (header) resize.observe(header);
     const mobile = window.matchMedia("(max-width: 768px)");
     let lastY = window.scrollY;
     let distance = 0;
@@ -62,6 +64,7 @@ export default function HeaderShell({ categories, customer, cartCount, favoriteC
     window.addEventListener("scroll", onScroll, { passive: true });
     mobile.addEventListener("change", onResize);
     return () => {
+      resize.disconnect();
       window.removeEventListener("scroll", onScroll);
       mobile.removeEventListener("change", onResize);
     };
@@ -85,15 +88,12 @@ export default function HeaderShell({ categories, customer, cartCount, favoriteC
           </div>
 
           <div className="header-actions">
-            <Link href={accountHref} className="header-icon-labeled header-mobile-account" aria-label="Hesabım">
+            {customer ? <Link href={accountHref} className="header-icon-labeled header-mobile-account" aria-label="Hesabım">
               <span className="header-icon-wrap"><i className="far fa-user" aria-hidden="true" /></span>
-            </Link>
+            </Link> : <GuestAccountMenu loginHref={accountHref} mobile />}
             <div className="header-desktop-account">
               {customer ? <><NotificationBell /><AccountMenu customer={customer} /></> : (
-                <Link href={accountHref} className="header-icon-labeled" aria-label="Hesabım">
-                  <span className="header-icon-wrap"><i className="far fa-user" aria-hidden="true" /></span>
-                  <span>Hesabım</span>
-                </Link>
+                <GuestAccountMenu loginHref={accountHref} />
               )}
             </div>
             <Link href={favoritesHref} className="header-icon-labeled header-quick-link" aria-label="Favorilerim">
@@ -122,7 +122,7 @@ export default function HeaderShell({ categories, customer, cartCount, favoriteC
             <button autoFocus type="button" aria-label="Kapat" onClick={() => drawer.current?.close()}>×</button>
           </div>
           <nav aria-label="Mobil alışveriş kategorileri">
-            <Link href="/urunler" onClick={() => drawer.current?.close()}>Tüm Ürünler</Link>
+            <Link href="/urunler" onClick={() => drawer.current?.close()}>Tüm Kategoriler</Link>
             {topLevel.map((category) => (
               <Link key={category.id} href={`/${category.slug}`} onClick={() => drawer.current?.close()}>
                 {category.name}<i className="fas fa-chevron-right" aria-hidden="true" />
@@ -134,29 +134,6 @@ export default function HeaderShell({ categories, customer, cartCount, favoriteC
         </div>
       </dialog>
 
-      <nav className="main-nav" aria-label="Alışveriş kategorileri">
-        <div className="container-hero">
-          <ul className="nav-list">
-            <li className="shop-category-menu">
-              <CategoryDropdown categories={categories} />
-            </li>
-            {topLevel.slice(0, 4).map((category) => (
-              <li key={category.id}><Link href={`/${category.slug}`}>{category.name}</Link></li>
-            ))}
-            <li>
-              <Link href="/urunler?sort=newest">Yeni Gelenler</Link>
-            </li>
-            <li>
-              <Link href="/urunler?secondHand=true">Vintage &amp; 2. El</Link>
-            </li>
-            <li>
-              <Link href="/urunler?saleOnly=true" className="nav-sale">
-                İndirim
-              </Link>
-            </li>
-          </ul>
-        </div>
-      </nav>
     </div>
   );
 }

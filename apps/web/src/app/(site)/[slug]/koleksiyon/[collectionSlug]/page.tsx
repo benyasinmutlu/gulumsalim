@@ -12,11 +12,12 @@ interface Props {
 interface CollectionStorefront {
   vendor: PublicVendorProfile;
   collection: PublicVendorCollection;
+  total: number; nextCursor: string | null;
   products: ProductListItem[];
 }
 
 async function getCollection(slug: string, collectionSlug: string): Promise<CollectionStorefront | null> {
-  const res = await apiFetch(`/vendors/${slug}/koleksiyon/${collectionSlug}`);
+  const res = await apiFetch(`/vendors/${slug}/koleksiyon/${collectionSlug}?offset=0`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error("Mağaza koleksiyonu yüklenemedi");
   return res.json();
@@ -57,5 +58,5 @@ export default async function VendorCollectionPage({ params }: Props) {
   const { vendor, collection, products } = data;
 
   return <CollectionDetail name={collection.name} description={collection.description} coverImage={collection.coverImage}
-    products={products} parentHref={`/${vendor.storeSlug}`} parentLabel={vendor.storeName} />;
+    endpoint={`/vendors/${encodeURIComponent(slug)}/koleksiyon/${encodeURIComponent(collectionSlug)}`} total={data.total} nextCursor={data.nextCursor} products={products} parentHref={`/${vendor.storeSlug}`} parentLabel={vendor.storeName} />;
 }

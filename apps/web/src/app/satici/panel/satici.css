@@ -310,3 +310,7 @@ body { font-family: var(--font-primary); }
 .vendor-listing-preview .wizard-preview-img { object-fit: contain; background: var(--s2); }
 .wizard-nav { flex-wrap: wrap; gap: 8px; }
 .wizard-nav .btn { min-height: 44px; }
+@media(max-width: 600px) {
+  .wizard-steps { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:10px; padding:12px; }
+  .wizard-step:not(:last-child)::after { display:none; }
+}

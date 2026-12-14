@@ -1,3 +1,4 @@
+import HomeProductShelf from "./home-product-shelf";
 import Link from "next/link";
 import type { ProductListItem } from "../lib/types";
 import ProductCard from "./product-card";
@@ -13,11 +14,12 @@ export default function NewArrivalsRow({ products }: { products: ProductListItem
             Tümünü Gör <i className="fas fa-arrow-right" aria-hidden="true" />
           </Link>
         </div>
-        <div className="product-grid home-product-grid">
+        <HomeProductShelf title="Yeni Gelenler">
           {products.map((p) => (
             <ProductCard key={p.id} product={p} home />
           ))}
-        </div>
+          <Link className="home-shelf-more" href="/urunler?sort=newest">Tümünü Gör</Link>
+        </HomeProductShelf>
       </div>
     </section>
   );

@@ -15,6 +15,8 @@ export default function VendorRegisterForm() {
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
+  const [step, setStep] = useState(1);
+  const [show, setShow] = useState(false);
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [taxId, setTaxId] = useState("");
@@ -32,6 +34,17 @@ export default function VendorRegisterForm() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (loading) return;
+    if (step === 1) {
+      if (storeName.trim().length < 2 || slugify(storeSlug).length < 2) {
+        setError("Mağaza adı ve adresi en az iki karakter olmalı.");
+        return;
+      }
+      setError(null);
+      setStep(2);
+      requestAnimationFrame(() => document.getElementById("business-email")?.focus());
+      return;
+    }
     if (password !== passwordConfirm) {
       setError("Şifreler eşleşmiyor");
       return;
@@ -94,25 +107,27 @@ export default function VendorRegisterForm() {
   return (
     <form onSubmit={handleSubmit}>
       {error && (
-        <div className="ga-alert">
+        <div className="ga-alert" role="alert">
           <i className="fas fa-exclamation-circle" /> {error}
         </div>
       )}
 
+      <p aria-live="polite" className="business-step">Adım {step}/2 · {step === 1 ? "Mağaza ve iletişim" : "Güvenlik ve yasal bilgiler"}</p>
+      {step === 1 ? <>
       <div className="ga-fg">
-        <label>
+        <label htmlFor="business-storeName">
           Mağaza Adı <span className="req">*</span>
         </label>
         <div className="ga-input-wrap">
-          <input className="ga-input" required value={storeName} onChange={(e) => handleStoreNameChange(e.target.value)} />
+          <input id="business-storeName" autoComplete="organization"  className="ga-input" required value={storeName} onChange={(e) => handleStoreNameChange(e.target.value)} />
         </div>
       </div>
       <div className="ga-fg">
-        <label>
+        <label htmlFor="business-storeSlug">
           Mağaza Adresi (/{storeSlug || "magaza-adiniz"}) <span className="req">*</span>
         </label>
         <div className="ga-input-wrap">
-          <input
+          <input id="business-storeSlug" autoComplete="off"
             className="ga-input"
             required
             value={storeSlug}
@@ -128,40 +143,43 @@ export default function VendorRegisterForm() {
       <div className="ga-section-title">Kişisel Bilgiler</div>
       <div className="ga-row2">
         <div className="ga-fg">
-          <label>
+          <label htmlFor="business-fullName">
             Ad Soyad <span className="req">*</span>
           </label>
           <div className="ga-input-wrap">
-            <input className="ga-input" required value={fullName} onChange={(e) => setFullName(e.target.value)} />
+            <input id="business-fullName" autoComplete="name"  className="ga-input" required value={fullName} onChange={(e) => setFullName(e.target.value)} />
           </div>
         </div>
         <div className="ga-fg">
-          <label>Telefon</label>
+          <label htmlFor="business-phone">Telefon</label>
           <div className="ga-input-wrap">
-            <input className="ga-input" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <input id="business-phone" autoComplete="tel"  className="ga-input" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
           </div>
         </div>
       </div>
 
+      <button key="next" type="submit" className="ga-submit">Devam et</button>
+      </> : <>
+      <button type="button" className="business-back" disabled={loading} onClick={() => { setError(null); setStep(1); }}>Mağaza bilgilerini düzenle</button>
       <div className="ga-section-title">Hesap Güvenliği</div>
       <div className="ga-fg">
-        <label>
+        <label htmlFor="business-email">
           E-posta Adresi <span className="req">*</span>
         </label>
         <div className="ga-input-wrap">
           <i className="fas fa-envelope ga-ic" />
-          <input className="ga-input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input id="business-email" autoComplete="email"  className="ga-input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         </div>
       </div>
       <div className="ga-row2">
         <div className="ga-fg">
-          <label>
+          <label htmlFor="business-password">
             Şifre <span className="req">*</span>
           </label>
           <div className="ga-input-wrap">
-            <input
+            <input id="business-password"
               className="ga-input"
-              type="password"
+              type={show ? "text" : "password"} autoComplete="new-password"
               required
               minLength={8}
               value={password}
@@ -170,13 +188,13 @@ export default function VendorRegisterForm() {
           </div>
         </div>
         <div className="ga-fg">
-          <label>
+          <label htmlFor="business-passwordConfirm">
             Şifre Tekrar <span className="req">*</span>
           </label>
           <div className="ga-input-wrap">
-            <input
+            <input id="business-passwordConfirm"
               className="ga-input"
-              type="password"
+              type={show ? "text" : "password"} autoComplete="new-password"
               required
               value={passwordConfirm}
               onChange={(e) => setPasswordConfirm(e.target.value)}
@@ -185,21 +203,22 @@ export default function VendorRegisterForm() {
         </div>
       </div>
 
+      <label className="business-reveal"><input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} /> Şifreleri göster · En az 8 karakter</label>
       <div className="ga-section-title">Yasal Bilgiler</div>
       <div className="ga-fg">
-        <label>
+        <label htmlFor="business-taxId">
           Vergi No / MERSİS No / TCKN <span className="req">*</span>
         </label>
         <div className="ga-input-wrap">
-          <input className="ga-input" required value={taxId} onChange={(e) => setTaxId(e.target.value)} />
+          <input id="business-taxId" autoComplete="off"  className="ga-input" required value={taxId} onChange={(e) => setTaxId(e.target.value)} />
         </div>
       </div>
       <div className="ga-fg">
-        <label>
+        <label htmlFor="business-legalAddress">
           Adres <span className="req">*</span>
         </label>
         <div className="ga-input-wrap">
-          <input className="ga-input" required value={legalAddress} onChange={(e) => setLegalAddress(e.target.value)} />
+          <input id="business-legalAddress" autoComplete="street-address"  className="ga-input" required value={legalAddress} onChange={(e) => setLegalAddress(e.target.value)} />
         </div>
       </div>
 
@@ -221,6 +240,7 @@ export default function VendorRegisterForm() {
       <button className="ga-submit" type="submit" disabled={loading}>
         {loading ? "Gönderiliyor..." : "Başvuruyu Gönder"}
       </button>
+      </>}
     </form>
   );
 }

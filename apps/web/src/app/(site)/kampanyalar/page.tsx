@@ -113,7 +113,7 @@ export default async function CampaignsPage() {
                   {activeCampaigns.map((campaign) => {
                     const destination = campaignDestination(campaign);
                     return (
-                    <article key={campaign.id} className="discount-tier-card">
+                    <article key={campaign.id} id={`kampanya-${campaign.id}`} className="discount-tier-card">
                       <div className="discount-tier-percent">
                         {campaign.type === "percent" ? `%${campaign.value}` : <i className="fas fa-truck" aria-hidden />}
                       </div>

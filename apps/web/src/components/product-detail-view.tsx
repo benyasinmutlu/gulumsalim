@@ -304,6 +304,9 @@ export default async function ProductDetailView({
 
               <AddToCartButton
                 productId={product.id}
+                packageUnits={product.packageUnits}
+                badge={product.badge}
+                variantBadges={product.variantBadges}
                 variants={product.variants}
                 price={Number(product.basePrice)}
                 priceLabel={formatPriceLabel(price)}

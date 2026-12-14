@@ -1,5 +1,6 @@
 "use client";
 
+import CategoryFeatureFields from "../../category-feature-fields";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -45,7 +46,7 @@ interface EnrichResponse {
   sources: Record<string, "ai" | "ml" | "rule">;
 }
 
-const WIZARD_STEPS = ["Fotoğraflar", "Kategori ve durum", "Bilgiler ve fiyat", "Önizleme"];
+const WIZARD_STEPS = ["Fotoğraflar", "Ürün bilgileri", "Kategori", "Durum ve kusurlar", "Fiyat ve kargo", "Önizleme"];
 const MAX_PRODUCT_IMAGES = 8;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
@@ -61,6 +62,10 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
   // sadece render farklı).
   const isIndividual = useIsIndividualVendor();
   const [step, setStep] = useState(0);
+  const [wallet, setWallet] = useState<import("@/lib/types").VendorWallet | null>(null);
+  useEffect(() => {
+    if (isIndividual) fetchJson<import("@/lib/types").VendorWallet>("/vendor/wallet").then(setWallet).catch(() => setWallet(null));
+  }, [isIndividual]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoryId, setCategoryId] = useState<number | "">("");
   const [name, setName] = useState("");
@@ -68,6 +73,7 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
   const [slugTouched, setSlugTouched] = useState(false);
   const [description, setDescription] = useState("");
   const [brand, setBrand] = useState("");
+  const [packageUnits, setPackageUnits] = useState(1);
   const [basePrice, setBasePrice] = useState("");
   const [compareAtPrice, setCompareAtPrice] = useState("");
   // bkz. denetim raporu madde 1: "Ürün kondisyonu zorunlu olmalı" - artık
@@ -310,6 +316,9 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
       const value = aiFacts[factKey]?.trim();
       if (value) result[label] = value;
     }
+    for (const [key, value] of Object.entries(aiFacts)) {
+      if (key.startsWith("feature:") && value.trim()) result[key.slice(8)] = value.trim();
+    }
     return Object.keys(result).length > 0 ? result : undefined;
   }
 
@@ -468,6 +477,7 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
         hasDefect,
         defectDescription: hasDefect ? defectDescription : undefined,
         basePrice: Number(basePrice),
+        ...(!isIndividual ? { packageUnits } : {}),
         compareAtPrice: compareAtPrice ? Number(compareAtPrice) : undefined,
         isSecondHand: isIndividual ? isSecondHandCondition(condition) : false,
         stock: !isIndividual && colorRows.length === 0 ? Number(plainStock) : undefined,
@@ -821,6 +831,7 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
               </datalist>
             </div>
             <div className="fg">
+              <label>Paket başına parça<input className="fi" type="number" min={1} max={100} value={packageUnits} onChange={(event) => setPackageUnits(Number(event.target.value))} /></label>
               <label htmlFor="new-listing-price">Fiyat (₺)</label>
               <input id="new-listing-price" className="fi" type="number" required min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
             </div>
@@ -835,6 +846,8 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
             </small>
           </div>
 
+              <CategoryFeatureFields categoryId={categoryId} values={Object.fromEntries(Object.entries(aiFacts).filter(([key]) => key.startsWith("feature:")).map(([key, value]) => [key.slice(8), value]))}
+                update={(key, value) => updateAiFact(`feature:${key}`, value)} />
           {shippingBlock}
           {conditionBlock}
           {defectBlock}
@@ -855,7 +868,7 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
                       <input className="fi" value={row.size} onChange={(e) => updateColorRow(row.key, "size", e.target.value)} placeholder="ör. M" />
                     </div>
                     <div className="fg">
-                      <label>Stok</label>
+                      <label>{packageUnits > 1 ? "Stok (paket)" : "Stok"}</label>
                       <input className="fi" type="number" min={0} value={row.stock} onChange={(e) => updateColorRow(row.key, "stock", e.target.value)} />
                     </div>
                     <button type="button" className="btn btn-danger btn-sm" onClick={() => removeColorRow(row.key)}>
@@ -873,7 +886,7 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
             </div>
             {colorRows.length === 0 && (
               <div style={{ marginTop: 10 }}>
-                <label htmlFor="new-listing-stock">Stok Adedi</label>
+                <label htmlFor="new-listing-stock">{packageUnits > 1 ? "Stok (paket)" : "Stok Adedi"}</label>
                 <input id="new-listing-stock" className="fi" type="number" min={1} required value={plainStock} onChange={(e) => setPlainStock(e.target.value)} placeholder="ör. 20" />
                 <small style={{ color: "var(--tx3)" }}>Hiç renk eklemezseniz ürün tek seçenek olarak satılır, stok adedi girmeniz zorunludur.</small>
               </div>
@@ -938,15 +951,19 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
   }
 
   // --- Bireysel satıcı: adım adım sihirbaz ---
-  const canAdvance =
-    step === 0
-      ? images.length > 0
-      : step === 1
-        ? categoryId !== "" && name.trim().length > 1 && condition !== ""
-        : step === 2
-          ? basePrice !== "" && Number(basePrice) > 0
-          : true;
+  const canAdvance = [
+    images.length > 0,
+    name.trim().length > 1,
+    categoryId !== "",
+    condition !== "" && (!hasDefect || Boolean(defectDescription.trim())),
+    Number(basePrice) > 0,
+    true,
+  ][step];
   const categoryName = categories.find((c) => c.id === categoryId)?.name;
+  const selectedCategory = categories.find(category => category.id === categoryId);
+  const parent = categories.find(category => category.id === selectedCategory?.parentId);
+  const commission = wallet?.commissionOverride ?? wallet?.commissionTable?.find(row =>
+    row.slug === selectedCategory?.slug || row.slug === parent?.slug || row.slug === null)?.rate;
   const isLastStep = step === WIZARD_STEPS.length - 1;
 
   return (
@@ -976,17 +993,6 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
           {step === 1 && (
             <>
               <div className="fg">
-                <label htmlFor="new-listing-category">Kategori</label>
-                <select id="new-listing-category" className="fi" required value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
-                  <option value="">Seçin...</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="fg">
                 <label htmlFor="new-listing-name">Ürün Adı</label>
                 <input id="new-listing-name" className="fi" required maxLength={200} value={name} onChange={(e) => handleNameChange(e.target.value)} placeholder="ör. Çiçek Desenli Yazlık Elbise" />
               </div>
@@ -994,14 +1000,6 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
                 <label htmlFor="new-listing-brand">Marka</label>
                 <input id="new-listing-brand" className="fi" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Opsiyonel" />
               </div>
-              {conditionBlock}
-              <div className="row2">
-                <div className="fg"><label>Beden</label><input className="fi" value={aiFacts.size ?? ""} onChange={(e) => updateAiFact("size", e.target.value)} placeholder="ör. M / 38" /></div>
-                <div className="fg"><label>Renk</label><input className="fi" value={aiFacts.color ?? ""} onChange={(e) => updateAiFact("color", e.target.value)} placeholder="ör. lacivert" /></div>
-                <div className="fg"><label>Materyal</label><input className="fi" value={aiFacts.material ?? ""} onChange={(e) => updateAiFact("material", e.target.value)} placeholder="Yalnız etikette yazıyorsa" /></div>
-              </div>
-              <div className="fg"><label>Kullanım bilgisi</label><input className="fi" value={aiFacts.usage ?? ""} onChange={(e) => updateAiFact("usage", e.target.value)} placeholder="ör. iki kez kullanıldı" /></div>
-              {defectBlock}
               <div className="fg">
                 <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <span>Açıklama</span>
@@ -1020,8 +1018,37 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
               </div>
             </>
           )}
-
           {step === 2 && (
+            <>
+              <div className="fg">
+                <label htmlFor="new-listing-category">Kategori</label>
+                <select id="new-listing-category" className="fi" required value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
+                  <option value="">Seçin...</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <CategoryFeatureFields categoryId={categoryId} values={Object.fromEntries(Object.entries(aiFacts).filter(([key]) => key.startsWith("feature:")).map(([key, value]) => [key.slice(8), value]))}
+                update={(key, value) => updateAiFact(`feature:${key}`, value)} />
+              <div className="row2">
+                <div className="fg"><label>Beden</label><input className="fi" value={aiFacts.size ?? ""} onChange={(e) => updateAiFact("size", e.target.value)} placeholder="ör. M / 38" /></div>
+                <div className="fg"><label>Renk</label><input className="fi" value={aiFacts.color ?? ""} onChange={(e) => updateAiFact("color", e.target.value)} placeholder="ör. lacivert" /></div>
+                <div className="fg"><label>Materyal</label><input className="fi" value={aiFacts.material ?? ""} onChange={(e) => updateAiFact("material", e.target.value)} placeholder="Yalnız etikette yazıyorsa" /></div>
+              </div>
+            </>
+          )}
+          {step === 3 && (
+            <>
+              {conditionBlock}
+              <div className="fg"><label>Kullanım bilgisi</label><input className="fi" value={aiFacts.usage ?? ""} onChange={(e) => updateAiFact("usage", e.target.value)} placeholder="ör. iki kez kullanıldı" /></div>
+              {defectBlock}
+            </>
+          )}
+
+          {step === 4 && (
             <>
               <div className="fg">
                 <label htmlFor="new-listing-price">Fiyat (₺)</label>
@@ -1039,7 +1066,13 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
             </>
           )}
 
-          {step === 3 && (
+          {step === 4 && commission != null && Number(basePrice) > 0 && (
+            <p role="status">%{commission} komisyon sonrası tahmini tutar
+              {" "}{(Number(basePrice) * (1 - commission / 100)).toLocaleString("tr-TR", {style: "currency", currency: "TRY"})}.
+              Kargo ve diğer kesintiler hariç.
+            </p>
+          )}
+          {step === 5 && (
             <div className="wizard-preview">
               {images[0] && (
                 // eslint-disable-next-line @next/next/no-img-element

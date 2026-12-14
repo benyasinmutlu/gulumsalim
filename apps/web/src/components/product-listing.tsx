@@ -1,7 +1,7 @@
-import Link from "next/link";
+
 import { apiFetchJson } from "@/lib/api";
 import type { Category, ProductListResponse, PublicVendorListItem } from "@/lib/types";
-import ProductCard from "@/components/product-card";
+import ProductListingGrid from "./product-listing-grid";
 import ProductToolbar from "@/app/(site)/urunler/product-toolbar";
 import { CategoryNavSync } from "@/components/category-nav-context";
 
@@ -21,26 +21,30 @@ export interface ProductListingParams {
   size?: string;
   fitToMe?: string;
   color?: string;
+  features?: string;
   brand?: string;
   vendor?: string;
+  minRating?: string;
   minPrice?: string;
   maxPrice?: string;
   sort?: string;
   // bkz. denetim raporu madde 11: "Ürün Durumu, Satıcı tipi, Ücretsiz kargo".
   condition?: string;
+  campaignId?: string;
   freeShipping?: string;
   vendorType?: string;
 }
 
-async function getProducts(params: ProductListingParams): Promise<ProductListResponse> {
+async function getProducts(params: ProductListingParams): Promise<ProductListResponse & { failed?: boolean }> {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value && key !== "pc") query.set(key, value);
   }
   try {
+    query.set("includeTotal", "true");
     return await apiFetchJson<ProductListResponse>(`/products?${query.toString()}`);
   } catch {
-    return { items: [], nextCursor: null };
+    return { items: [], nextCursor: null, failed: true };
   }
 }
 
@@ -63,13 +67,26 @@ async function getVendors(): Promise<PublicVendorListItem[]> {
 // bkz. denetim raporu madde 11: "Marka" filtresi - sabit bir liste değil,
 // mevcut kategori/fiyat/vb. filtrelere göre GERÇEKTEN sonuç döndürecek
 // marka/renk değerleri (bkz. catalog.search.ts getProductFacets).
-async function getFacets(params: ProductListingParams): Promise<{ brands: string[]; colors: string[] }> {
+interface ListingFacets {
+  vendorIds?: number[];
+  priceRange?: { min: number; max: number };
+  counts?: Record<string, Record<string, number>>;
+  brands: string[];
+  colors: string[];
+  sizes?: string[];
+  features?: { key: string; values: string[] }[];
+  filterOrder?: string[];
+  conditions?: string[];
+  hasDiscounts?: boolean;
+  hasRatings?: boolean;
+}
+async function getFacets(params: ProductListingParams): Promise<ListingFacets> {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value && key !== "brand" && key !== "color" && key !== "sort" && key !== "cursor" && key !== "pc") query.set(key, value);
   }
   try {
-    return await apiFetchJson<{ brands: string[]; colors: string[] }>(`/products/facets?${query.toString()}`);
+    return await apiFetchJson<ListingFacets>(`/products/facets?${query.toString()}`);
   } catch {
     return { brands: [], colors: [] };
   }
@@ -96,11 +113,12 @@ export default async function ProductListing({
   beforeToolbar,
   themeClass,
 }: Props) {
-  const [{ items, nextCursor }, categories, vendors, facets] = await Promise.all([
+  const [{ items, nextCursor, total, failed }, categories, vendors, facets, campaigns] = await Promise.all([
     getProducts(params),
     getCategories(),
     getVendors(),
     getFacets(params),
+    apiFetchJson<{id:number; name:string}[]>("/campaigns").catch(() => []),
   ]);
 
   const matchedCategory = params.category ? categories.find((c) => c.slug === params.category) : undefined;
@@ -112,51 +130,8 @@ export default async function ProductListing({
         ? "İndirimli Ürünler"
         : params.secondHand
           ? "2. El Ürünleri"
-          : (matchedCategory?.name ?? (params.sort === "newest" ? "Yeni Gelenler" : "Tüm Koleksiyon")));
+          : (matchedCategory?.name ?? (params.sort === "newest" ? "Yeni Gelenler" : "Tüm Ürünler")));
 
-  const eyebrow = params.search
-    ? "Arama Sonuçları"
-    : params.saleOnly
-      ? "İndirim"
-      : params.secondHand
-        ? "Vintage & 2. El"
-        : matchedCategory
-          ? "Koleksiyon"
-          : "Tüm Ürünler";
-
-  const baseParams = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value && key !== "cursor" && key !== "pc") baseParams.set(key, value);
-  }
-
-  // bkz. kullanıcı isteği: "sonraki sayfaya geçtikten sonra önceki sayfaya
-  // geçiş yok, sonraki sayfaya geçiş olduğunda sağ altta sonraki sayfa
-  // olsun, önceki sayfaya geçiş mümkün olduğunda sol altta önceki sayfa
-  // olsun" - "0" ziyaret edilen bir sayfanın cursor'sız (ilk sayfa) olduğunu
-  // işaretleyen bir yer tutucudur (gerçek bir cursor/sayfa numarası hiçbir
-  // zaman "0" olamaz, bkz. catalog.service.ts/pagination.ts).
-  const FIRST_PAGE_TOKEN = "0";
-  const pcStack = params.pc ? params.pc.split(",") : [];
-
-  const nextPageParams = new URLSearchParams(baseParams);
-  if (nextCursor) {
-    nextPageParams.set("cursor", nextCursor);
-    nextPageParams.set("pc", [...pcStack, params.cursor || FIRST_PAGE_TOKEN].join(","));
-  }
-
-  const hasPrevPage = pcStack.length > 0;
-  const prevPageParams = new URLSearchParams(baseParams);
-  if (hasPrevPage) {
-    const prevToken = pcStack[pcStack.length - 1];
-    if (prevToken !== FIRST_PAGE_TOKEN) prevPageParams.set("cursor", prevToken);
-    const remainingStack = pcStack.slice(0, -1);
-    if (remainingStack.length > 0) prevPageParams.set("pc", remainingStack.join(","));
-  }
-
-  // bkz. kullanıcı isteği: "Tümünü Gör dediğimde headerın kategorileri
-  // gözükmeyecek sadece listelenen ürünlerden hangi kategoriler
-  // listeniyorsa onlar olacak" - header menüsü bu sonuç kümesindeki
-  // kategorilerle sınırlanır (bkz. category-nav-context.tsx).
   const resultCategorySlugs = new Set(items.map((p) => p.categorySlug));
   const resultCategories = categories.filter((c) => resultCategorySlugs.has(c.slug));
 
@@ -164,51 +139,31 @@ export default async function ProductListing({
     <main className={themeClass ? `main-content catalog-edit ${themeClass}` : "main-content catalog-edit"}>
       <CategoryNavSync categories={resultCategories} />
       <div className="container-hero products-page">
-        <span className="hero-tag products-page-eyebrow">{eyebrow}</span>
-        <h1 className="products-page-title">{heading}</h1>
-
         {beforeToolbar}
 
         <div className="products-layout">
           <ProductToolbar
             categories={categories}
-            vendors={vendors}
+            vendors={vendors.filter(v => !facets.vendorIds || facets.vendorIds.includes(v.id) || params.vendor?.split(",").includes(v.storeSlug))}
+            campaigns={campaigns}
+            counts={facets.counts}
+            priceRange={facets.priceRange}
             brands={facets.brands}
             colors={facets.colors}
+            sizes={facets.sizes}
+            featureOptions={facets.features}
+            filterOrder={facets.filterOrder}
+            conditions={facets.conditions}
+            hasDiscounts={facets.hasDiscounts}
+            hasRatings={facets.hasRatings}
             initial={params}
             basePath={basePath}
             lockedCategorySlug={lockedCategorySlug}
-            resultCount={items.length}
+            heading={heading}
+            resultCount={failed ? -1 : total ?? items.length}
           >
 
-            {items.length === 0 ? (
-              <p className="empty-state">Bu filtrede ürün bulunamadı.</p>
-            ) : (
-              <div className="product-grid" id="productGrid">
-                {items.map((p) => (
-                  <ProductCard key={p.id} product={p} />
-                ))}
-              </div>
-            )}
-
-            {(hasPrevPage || nextCursor) && (
-              <div className="product-pagination">
-                <div>
-                  {hasPrevPage && (
-                    <Link href={`${basePath}?${prevPageParams.toString()}`} className="btn btn-secondary">
-                      <i className="fas fa-arrow-left" /> Önceki Sayfa
-                    </Link>
-                  )}
-                </div>
-                <div>
-                  {nextCursor && (
-                    <Link href={`${basePath}?${nextPageParams.toString()}`} className="btn btn-secondary">
-                      Sonraki Sayfa <i className="fas fa-arrow-right" />
-                    </Link>
-                  )}
-                </div>
-              </div>
-            )}
+            {failed ? <p role="alert">Ürünler yüklenemedi. <a href={basePath + "?" + new URLSearchParams(Object.entries(params).filter(([,v]) => !!v) as [string,string][])}>Tekrar Dene</a></p> : <ProductListingGrid key={JSON.stringify(params)} params={params} initialItems={items} initialCursor={nextCursor} />}
           </ProductToolbar>
         </div>
       </div>

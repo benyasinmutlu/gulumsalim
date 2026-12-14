@@ -1,17 +1,20 @@
 import Link from "next/link";
-import ProductCard from "@/components/product-card";
+import ProductListingGrid from "./product-listing-grid";
 import StorefrontProductImage from "@/components/storefront-product-image";
 import type { ProductListItem } from "@/lib/types";
 
 export const collectionFallback = "/category-images/category-elbiseler.jpg";
 
 export default function CollectionDetail({
-  name, description, coverImage, products, parentHref, parentLabel,
+  name, description, coverImage, products, parentHref, parentLabel, endpoint, total, nextCursor,
 }: {
   name: string;
   description?: string | null;
   coverImage?: string | null;
   products: ProductListItem[];
+  endpoint?: string;
+  total?: number;
+  nextCursor?: string | null;
   parentHref: string;
   parentLabel: string;
 }) {
@@ -35,10 +38,8 @@ export default function CollectionDetail({
         </header>
         {products.length === 0 ? <p className="empty-state">Bu koleksiyonda henüz satışa açık ürün yok.</p> : (
           <section aria-label="Koleksiyon ürünleri">
-            <p className="collection-count">{products.length} ürün</p>
-            <div className="product-grid collection-products">
-              {products.map((product) => <ProductCard key={product.id} product={product} />)}
-            </div>
+            <p className="compact-list-heading">{name} · {total ?? products.length} ürün</p>
+            <ProductListingGrid key={endpoint} collection={endpoint} params={{}} initialItems={products} initialCursor={nextCursor ?? null} />
           </section>
         )}
       </div>

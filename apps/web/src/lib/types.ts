@@ -52,6 +52,7 @@ export interface CustomerOrderDetail {
   items: {
     id: number;
     productNameSnapshot: string;
+    packageUnits?: number;
     // bkz. satın alma denetimi PF-12: beden/renk ("M / Siyah").
     variantLabel: string | null;
     unitPrice: string;
@@ -165,7 +166,11 @@ export interface Category {
   isActive: boolean;
 }
 
+export type ProductBadge = { kind: "new" | "bestseller" | "low_stock"; rank?: number };
+
 export interface ProductListItem {
+  packageUnits?: number;
+  badge?: ProductBadge | null;
   id: number;
   name: string;
   slug: string;
@@ -212,6 +217,7 @@ export function productUrl(product: Pick<ProductListItem, "slug" | "categorySlug
 }
 
 export interface ProductListResponse {
+  total?: number;
   items: ProductListItem[];
   nextCursor: string | null;
 }
@@ -235,6 +241,9 @@ export interface ProductVariant {
 }
 
 export interface ProductDetail {
+  packageUnits?: number;
+  badge?: ProductBadge | null;
+  variantBadges?: Record<number, ProductBadge | null>;
   id: number;
   name: string;
   slug: string;
@@ -273,6 +282,7 @@ export interface ProductDetail {
 }
 
 export interface CartItem {
+  packageUnits?: number;
   productId: number;
   productName: string;
   productSlug: string;
@@ -415,6 +425,9 @@ export interface VendorProfile {
 }
 
 export interface VendorProduct {
+  rejectionReason?: string | null;
+  packageUnits?: number;
+  firstPublishedAt?: string | null;
   id: number;
   vendorId: number;
   categoryId: number;

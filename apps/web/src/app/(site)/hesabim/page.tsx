@@ -17,6 +17,8 @@ const quickLinks = [
 ];
 
 const utilityLinks = [
+  { href: "/hesabim/kuponlarim", label: "Kuponlarım", icon: "fa-ticket" },
+  { href: "/kampanyalar", label: "Kampanyalar", icon: "fa-tag" },
   { href: "/hesabim/degerlendirmelerim", label: "Değerlendirmelerim", icon: "fa-star" },
   { href: "/yardim", label: "Yardım ve Destek", icon: "fa-circle-question" },
   { href: "/hesabim/ayarlar", label: "Hesap Ayarları", icon: "fa-gear" },

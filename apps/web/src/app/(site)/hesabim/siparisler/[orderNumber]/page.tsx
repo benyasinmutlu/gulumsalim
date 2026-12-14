@@ -138,7 +138,7 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
               <div className="order-item-meta">
                 {/* bkz. satın alma denetimi PF-12: seçilen beden/renk. */}
                 {item.vendorStoreName} · {item.variantLabel ? `${item.variantLabel} · ` : ""}
-                {item.quantity} adet ·{" "}
+                {item.quantity} {(item.packageUnits ?? 1) > 1 ? `paket · ${item.quantity * item.packageUnits!} parça` : "adet"} ·{" "}
                 <span className={`status-badge status-badge-sm status-${item.vendorStatus}`}>
                   {ITEM_STATUS_LABEL[item.vendorStatus] ?? item.vendorStatus}
                 </span>

@@ -1,3 +1,4 @@
+import DiscoveryManager from "./discovery-manager";
 import SectionsManager from "./sections-manager";
 
 export default function AdminHomepageSectionsPage() {
@@ -7,6 +8,7 @@ export default function AdminHomepageSectionsPage() {
         Ana sayfada, sabit bölümlerin (Kategoriler, Kampanyalar, Keşfet) altında sırayla gösterilen ek ürün
         vitrinleri. Sadece dolu (ürün üreten) bölümler sitede görünür.
       </p>
+      <DiscoveryManager />
       <SectionsManager />
     </div>
   );

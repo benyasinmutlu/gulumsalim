@@ -3,10 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ClientApiError, mutateJson } from "@/lib/client-api";
-import type { CartResponse, ProductVariant } from "@/lib/types";
+import { productBadgeLabel } from "@/lib/product-badge";
+import type { CartResponse, ProductBadge, ProductVariant } from "@/lib/types";
 
 interface Props {
   productId: number;
+  packageUnits?: number;
+  badge?: ProductBadge | null;
+  variantBadges?: Record<number, ProductBadge | null>;
   variants: ProductVariant[];
   // Ürünün basePrice'ı - varyantın priceOverride'ı yoksa tahsil edilen fiyat.
   price: number;
@@ -95,7 +99,7 @@ function SizeChartModal({
 
 // gulumsalim.com'daki .detail-options / .size-options / .quantity-selector
 // yapısının birebir karşılığı.
-export default function AddToCartButton({ productId, variants, price, priceLabel, priceVaries, stock, sizeChart }: Props) {
+export default function AddToCartButton({ productId, packageUnits = 1, badge, variantBadges, variants, price, priceLabel, priceVaries, stock, sizeChart }: Props) {
   const router = useRouter();
   const sizes = useMemo(() => [...new Set(variants.map((v) => v.size).filter((s): s is string => !!s))], [variants]);
   const colors = useMemo(() => [...new Set(variants.map((v) => v.color).filter((c): c is string => !!c))], [variants]);
@@ -117,6 +121,7 @@ export default function AddToCartButton({ productId, variants, price, priceLabel
         (v) => (sizes.length === 0 || v.size === selectedSize) && (colors.length === 0 || v.color === selectedColor),
       )
     : undefined;
+  const selectedBadge = matchedVariant && variantBadges ? variantBadges[matchedVariant.id] : badge;
   const outOfStock = hasVariants ? !matchedVariant || matchedVariant.stock <= 0 : stock <= 0;
   // bkz. listeleme denetimi PL-13: sepetin tahsil ettiği fiyat (cart.service.ts
   // `priceOverride ?? basePrice`). Mobil yapışkan bar seçili seçeneğin
@@ -241,24 +246,11 @@ export default function AddToCartButton({ productId, variants, price, priceLabel
         </p>
       )}
 
-      {/* bkz. kullanıcı isteği (tasarım brief'i, 2026-08-02): "Stok Uyarısı:
-          'Stokta Son X Ürün!' rozeti" - sadece seçili varyantın stoğu azken
-          (ve tükenmemişken) gösterilir, aciliyet hissi yaratır. Varyantsız
-          üründe (bireysel satıcıda hep 1) aynı rozet ürün stoğuna göre. */}
-      {hasVariants
-        ? matchedVariant && matchedVariant.stock > 0 && matchedVariant.stock <= 5 && (
-            <p className="low-stock-badge">
-              <i className="fas fa-fire" /> Stokta Son {matchedVariant.stock} Ürün!
-            </p>
-          )
-        : stock > 0 && stock <= 5 && (
-            <p className="low-stock-badge">
-              <i className="fas fa-fire" /> Stokta Son {stock} Ürün!
-            </p>
-          )}
+      {packageUnits > 1 && <p>{packageUnits}’li paket{(!priceVaries || matchedVariant) && <> · Parça başı {((matchedVariant?.priceOverride ? Number(matchedVariant.priceOverride) : price) / packageUnits).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</>}</p>}
+      {selectedBadge && <p className="badge badge-new">{productBadgeLabel(selectedBadge)}</p>}
 
       <div className="option-group">
-        <div className="option-label">Miktar:</div>
+        <div className="option-label">{packageUnits > 1 ? "Paket adedi" : "Miktar"}</div>
         <div className="quantity-selector">
           <button type="button" className="qty-btn" onClick={() => setQuantity((q) => Math.max(1, q - 1))}>
             -
