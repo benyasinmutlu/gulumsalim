@@ -10189,7 +10189,7 @@ body:has(.shop-shell) { overflow-x: clip; }
     .catalog-results-label { display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; }
 }
 @media (max-width:768px) {
-    .shop-shell:has(.header-hidden:not(:focus-within):not(:has(dialog[open]))) { --list-anchor:0px; }
+    .shop-shell:has(.header-hidden):not(:has(.header-hidden :is(:focus-visible, dialog[open], .header-search:focus-within))) { --list-anchor:0px; }
     .shop-shell .catalog-edit .catalog-sticky-toolbar { padding-block:5px; }
     .catalog-results-label h1 { font-size:.96rem; }
     .catalog-sticky-toolbar .desktop-clear { display:none; }
