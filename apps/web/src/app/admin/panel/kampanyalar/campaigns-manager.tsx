@@ -39,6 +39,7 @@ export default function CampaignsManager() {
   const [scopeId, setScopeId] = useState("");
   const [value, setValue] = useState("");
   const [minimum, setMinimum] = useState("");
+  const [fundedBy, setFundedBy] = useState<"vendor" | "platform">("vendor");
   const [startsAt, setStartsAt] = useState("");
   const [endsAt, setEndsAt] = useState("");
   const [productSearch, setProductSearch] = useState("");
@@ -95,6 +96,7 @@ export default function CampaignsManager() {
         startsAt: toIso(startsAt),
         endsAt: toIso(endsAt),
         isActive: editingId ? undefined : true,
+        fundedBy,
       };
       if (editingId) await mutateJson(`/admin/campaigns/${editingId}`, "PATCH", body);
       else await mutateJson("/admin/campaigns", "POST", body);
@@ -121,6 +123,7 @@ export default function CampaignsManager() {
     setScopeId(campaign.scopeId == null ? "" : String(campaign.scopeId));
     setValue(campaign.type === "percent" ? String(Number(campaign.value)) : "");
     setMinimum(campaign.minOrderAmount == null ? "" : String(Number(campaign.minOrderAmount)));
+    setFundedBy(campaign.fundedBy === "platform" ? "platform" : "vendor");
     setStartsAt(toLocalInput(campaign.startsAt));
     setEndsAt(toLocalInput(campaign.endsAt));
     setProducts([]);
@@ -222,6 +225,15 @@ export default function CampaignsManager() {
                   {products.map((product) => <option key={product.id} value={product.id}>{product.name} — {product.vendorStoreName}</option>)}
                 </select>
               )}
+            </div>
+          )}
+          {type === "percent" && (
+            <div className="admin-form-group">
+              <label htmlFor="campaign-funded-by">İndirimi Karşılayan</label>
+              <select id="campaign-funded-by" className="admin-form-control" value={fundedBy} onChange={(event) => setFundedBy(event.target.value as "vendor" | "platform")}>
+                <option value="vendor">Satıcı (mağaza anlaşması - hakediş indirimli tutardan)</option>
+                <option value="platform">Platform (satıcı hakedişi etkilenmez)</option>
+              </select>
             </div>
           )}
           <div className="admin-form-group">

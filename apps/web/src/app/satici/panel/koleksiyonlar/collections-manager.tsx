@@ -2,21 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
+import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { VendorCollection, VendorCollectionProduct, VendorProduct, VendorProfile } from "@/lib/types";
-
-function slugify(value: string) {
-  return value
-    .toLocaleLowerCase("tr-TR")
-    .replace(/ç/g, "c")
-    .replace(/ğ/g, "g")
-    .replace(/ı/g, "i")
-    .replace(/ö/g, "o")
-    .replace(/ş/g, "s")
-    .replace(/ü/g, "u")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-}
+import { handleVendorApiError, slugify, slugifyDraft } from "@/app/satici/vendor-form-helpers";
 
 export default function CollectionsManager() {
   const [collections, setCollections] = useState<VendorCollection[] | null>(null);
@@ -48,17 +36,17 @@ export default function CollectionsManager() {
       setCollections(await fetchJson<VendorCollection[]>("/vendor/collections"));
     } catch (caught) {
       setCollections([]);
-      setError(caught instanceof ClientApiError ? caught.message : "Koleksiyonlar yüklenemedi");
+      setError(handleVendorApiError(caught, "Koleksiyonlar yüklenemedi"));
     }
   }
 
   useEffect(() => {
     load();
     fetchJson<VendorProduct[]>("/vendor/products").then(setProducts).catch((caught) => {
-      setError(caught instanceof ClientApiError ? caught.message : "Ürünler yüklenemedi");
+      setError(handleVendorApiError(caught, "Ürünler yüklenemedi"));
     });
     fetchJson<VendorProfile>("/vendor/auth/me").then((v) => setStoreSlug(v.storeSlug)).catch((caught) => {
-      setError(caught instanceof ClientApiError ? caught.message : "Mağaza bilgisi yüklenemedi");
+      setError(handleVendorApiError(caught, "Mağaza bilgisi yüklenemedi"));
     });
   }, []);
 
@@ -69,17 +57,30 @@ export default function CollectionsManager() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    // bkz. mağaza UI denetimi VU-14/VU-20: adres yazarken sondaki tire
+    // korunur, gönderirken normalize edilir; alan adını söyleyen Türkçe
+    // ön kontrol İngilizce Zod mesajlarının önüne geçer.
+    const normalizedSlug = slugify(slug);
+    setSlug(normalizedSlug);
+    if (name.trim().length < 2) {
+      setError("Koleksiyon adı en az 2 karakter olmalıdır.");
+      return;
+    }
+    if (normalizedSlug.length < 2) {
+      setError("Koleksiyon adresi en az 2 karakter olmalı; yalnızca küçük harf, rakam ve tire kullanın.");
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      await mutateJson("/vendor/collections", "POST", { name, slug, description: description || undefined });
+      await mutateJson("/vendor/collections", "POST", { name: name.trim(), slug: normalizedSlug, description: description || undefined });
       setName("");
       setSlug("");
       setDescription("");
       setSlugTouched(false);
       await load();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Oluşturulamadı");
+      setError(handleVendorApiError(err, "Oluşturulamadı"));
     } finally {
       setLoading(false);
     }
@@ -91,7 +92,7 @@ export default function CollectionsManager() {
       await mutateJson(`/vendor/collections/${c.id}`, "PATCH", { isActive: !c.isActive });
       await load();
     } catch (caught) {
-      setError(caught instanceof ClientApiError ? caught.message : "Durum güncellenemedi");
+      setError(handleVendorApiError(caught, "Durum güncellenemedi"));
     }
   }
 
@@ -104,7 +105,7 @@ export default function CollectionsManager() {
       if (editing?.id === id) setEditing(null);
       await load();
     } catch (caught) {
-      setError(caught instanceof ClientApiError ? caught.message : "Koleksiyon silinemedi");
+      setError(handleVendorApiError(caught, "Koleksiyon silinemedi"));
     }
   }
 
@@ -118,7 +119,7 @@ export default function CollectionsManager() {
       if (collectionRequestRef.current === requestId) setCollectionProducts(rows);
     } catch (caught) {
       if (collectionRequestRef.current === requestId) {
-        setError(caught instanceof ClientApiError ? caught.message : "Koleksiyon ürünleri yüklenemedi");
+        setError(handleVendorApiError(caught, "Koleksiyon ürünleri yüklenemedi"));
       }
     }
   }
@@ -134,6 +135,10 @@ export default function CollectionsManager() {
 
   async function saveEdit() {
     if (!editing) return;
+    if (editName.trim().length < 2) {
+      setError("Koleksiyon adı en az 2 karakter olmalıdır.");
+      return;
+    }
     setError(null);
     try {
       await mutateJson(`/vendor/collections/${editing.id}`, "PATCH", {
@@ -146,7 +151,7 @@ export default function CollectionsManager() {
       setEditing(null);
       await load();
     } catch (caught) {
-      setError(caught instanceof ClientApiError ? caught.message : "Koleksiyon güncellenemedi");
+      setError(handleVendorApiError(caught, "Koleksiyon güncellenemedi"));
     }
   }
 
@@ -161,7 +166,7 @@ export default function CollectionsManager() {
       if (imageInputRef.current) imageInputRef.current.value = "";
       await load();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Görsel yüklenemedi");
+      setError(handleVendorApiError(err, "Görsel yüklenemedi"));
     } finally {
       setUploadingImage(false);
     }
@@ -175,7 +180,7 @@ export default function CollectionsManager() {
       setCollectionProducts(await fetchJson<VendorCollectionProduct[]>(`/vendor/collections/${selected.id}/products`));
       setAddProductId("");
     } catch (caught) {
-      setError(caught instanceof ClientApiError ? caught.message : "Ürün eklenemedi");
+      setError(handleVendorApiError(caught, "Ürün eklenemedi"));
     }
   }
 
@@ -186,7 +191,7 @@ export default function CollectionsManager() {
       await mutateJson(`/vendor/collections/${selected.id}/products/${productId}`, "DELETE");
       setCollectionProducts(await fetchJson<VendorCollectionProduct[]>(`/vendor/collections/${selected.id}/products`));
     } catch (caught) {
-      setError(caught instanceof ClientApiError ? caught.message : "Ürün kaldırılamadı");
+      setError(handleVendorApiError(caught, "Ürün kaldırılamadı"));
     }
   }
 
@@ -198,7 +203,7 @@ export default function CollectionsManager() {
         await mutateJson<VendorCollectionProduct[]>(`/vendor/collections/${selected.id}/products/${productId}/move`, "POST", { direction }),
       );
     } catch (caught) {
-      setError(caught instanceof ClientApiError ? caught.message : "Ürün sırası güncellenemedi");
+      setError(handleVendorApiError(caught, "Ürün sırası güncellenemedi"));
     }
   }
 
@@ -225,8 +230,9 @@ export default function CollectionsManager() {
                 value={slug}
                 onChange={(e) => {
                   setSlugTouched(true);
-                  setSlug(slugify(e.target.value));
+                  setSlug(slugifyDraft(e.target.value));
                 }}
+                onBlur={() => setSlug((current) => slugify(current))}
               />
             </div>
           </div>
@@ -254,7 +260,7 @@ export default function CollectionsManager() {
           </div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="panel-records">
               <thead>
                 <tr>
                   <th></th>
@@ -276,12 +282,12 @@ export default function CollectionsManager() {
                         </div>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Ad">
                       <a href="#" onClick={(e) => { e.preventDefault(); openCollection(c); }}>
                         {c.name}
                       </a>
                     </td>
-                    <td>
+                    <td data-label="Durum">
                       <span className={`st ${c.isActive ? "st-success" : "st-muted"}`} style={{ cursor: "pointer" }} onClick={() => toggleActive(c)}>
                         {c.isActive ? "Aktif" : "Pasif"}
                       </span>

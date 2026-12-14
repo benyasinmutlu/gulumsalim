@@ -36,9 +36,21 @@ export default function VendorLoginForm() {
     }
   }
 
+  // bkz. mağaza UI denetimi VU-23: yeniden gönderim hatası (ör. 429) yutulup
+  // konsolda "Uncaught (in promise)" olarak kalıyordu.
   async function handleResendVerification() {
-    await mutateJson("/vendor/auth/resend-verification", "POST", { email });
-    setResendSent(true);
+    try {
+      await mutateJson("/vendor/auth/resend-verification", "POST", { email });
+      setResendSent(true);
+    } catch (err) {
+      setError(
+        err instanceof ClientApiError && err.status === 429
+          ? "Çok fazla deneme yaptınız. Lütfen birkaç dakika bekleyip tekrar deneyin."
+          : err instanceof ClientApiError
+            ? err.message
+            : "Doğrulama e-postası gönderilemedi. Lütfen tekrar deneyin.",
+      );
+    }
   }
 
   return (

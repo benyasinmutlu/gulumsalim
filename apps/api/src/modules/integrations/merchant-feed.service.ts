@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { decryptSecret } from "../../lib/crypto-secret";
 import { fetchFeed } from "./safe-feed-http";
-import { detectMerchantFeedColumns, parseMerchantFeed } from "./merchant-feed.parser";
+import { detectMerchantFeedColumns, parseMerchantFeed, summarizeFeedWarnings } from "./merchant-feed.parser";
 import type { FeedFieldMapping, FeedFormat } from "./merchant-feed.types";
 import {
   applyFeedItems,
@@ -149,20 +149,37 @@ export async function syncClaimedFeedSource(source: FeedSourceRow) {
     if (activeCount >= 20 && parsed.items.length < Math.ceil(activeCount * 0.5)) {
       throw new Error(`Feed ürün sayısı olağandışı düştü (${activeCount} → ${parsed.items.length}); mevcut katalog korunarak senkron durduruldu`);
     }
-    const counts = await applyFeedItems(source, parsed.items);
+    const { priceHolds, newPriceHolds, ...counts } = await applyFeedItems(source, parsed.items);
+    if (priceHolds.total > 0) {
+      console.warn(`[merchant-feed] kaynak ${source.id}: ${priceHolds.total} aktif üründe %50+ fiyat değişimi uygulanmadı`);
+    }
     await finishFeedRun(runId, {
       status: "success",
       httpStatus: response.status,
       contentHash,
       itemCount: parsed.items.length,
       ...counts,
+      // bkz. listeleme denetimi PL-14/PL-15: senkronu durdurmayan düzeltmeler
+      // (bekletilen fiyat sıçramaları, 5x tavanı aşan eski fiyat) başarılı
+      // çalışmanın kaydında görünür (ayrı bir uyarı kolonu yok, migration yok).
+      error: summarizeFeedWarnings(priceHolds, parsed.warnings),
     });
     await completeFeedSuccess(source, {
       etag: response.etag,
       lastModified: response.lastModified,
       contentHash,
     });
-    return { status: "success" as const, itemCount: parsed.items.length, ...counts };
+    if (newPriceHolds > 0) {
+      await createNotification(
+        source.vendorId,
+        "feed_warning",
+        "Feed fiyat değişimi bekletildi",
+        `${source.name}: ${newPriceHolds} aktif üründe %50'den büyük fiyat değişimi uygulanmadı (ör. ${priceHolds.messages[0] ?? ""}). ` +
+          "Kaynaktaki fiyat hatalıysa düzeltin; doğruysa yeni fiyatı ürün düzenleme ekranından girin.",
+        "/satici/panel/kanallar",
+      ).catch(() => undefined);
+    }
+    return { status: "success" as const, itemCount: parsed.items.length, ...counts, priceHoldCount: priceHolds.total };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Feed senkronizasyonu başarısız";
     const hardHttpFailure = httpStatus !== undefined && [401, 403, 404, 410].includes(httpStatus);

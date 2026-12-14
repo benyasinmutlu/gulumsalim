@@ -9,21 +9,30 @@ import {
   listVendorSocialPosts,
   listVendorStoreSlides,
 } from "./vendor-store-content.repository";
-import { externalHttpUrlSchema, publicLinkUrlSchema } from "../../lib/public-url";
+import { externalHttpUrlSchema, isSocialPlatformUrl, publicLinkUrlSchema } from "../../lib/public-url";
+import { isOwnedStoredObject } from "../../lib/storage";
+import { socialPostImagePrefixes } from "../../lib/media-references";
 
+// bkz. mağaza denetimi VB-13: metin alanlarına cömert üst sınırlar.
 const slideQuerySchema = z.object({
-  title: z.string().optional(),
-  subtitle: z.string().optional(),
-  buttonText: z.string().optional(),
+  title: z.string().max(200).optional(),
+  subtitle: z.string().max(500).optional(),
+  buttonText: z.string().max(80).optional(),
   linkUrl: publicLinkUrlSchema.optional(),
 });
 
-const socialPostSchema = z.object({
-  platform: z.enum(["instagram", "tiktok", "youtube"]),
-  postUrl: externalHttpUrlSchema,
-  image: z.string().optional(),
-  caption: z.string().max(500).optional(),
-});
+const socialPostSchema = z
+  .object({
+    platform: z.enum(["instagram", "tiktok", "youtube"]),
+    postUrl: externalHttpUrlSchema,
+    image: z.string().optional(),
+    caption: z.string().max(500).optional(),
+  })
+  // bkz. mağaza denetimi VB-14: bağlantı seçilen platformun alan adında olmalı.
+  .refine((data) => isSocialPlatformUrl(data.platform, data.postUrl), {
+    message: "Gönderi bağlantısı seçilen platforma (Instagram, TikTok veya YouTube) ait olmalı",
+    path: ["postUrl"],
+  });
 
 const idParamsSchema = z.object({ id: z.coerce.number().int().positive() });
 
@@ -82,6 +91,13 @@ const vendorStoreContentRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/vendor/social-posts", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const input = socialPostSchema.parse(request.body);
+    // bkz. güvenlik denetimi C1: kapak görseli yalnızca bu satıcının
+    // /vendor/social-posts/upload-image ile yüklediği dosya olabilir - başka
+    // bir ürünün/satıcının görsel URL'si (hesap silinince o dosya da
+    // silinirdi) veya harici bir adres kabul edilmez.
+    if (input.image && !isOwnedStoredObject(input.image, socialPostImagePrefixes(request.session.vendorId!))) {
+      return reply.status(400).send({ error: { message: "Geçersiz görsel; lütfen görseli bu ekrandan yükleyin" } });
+    }
     const post = await insertVendorSocialPost(request.session.vendorId!, input);
     return reply.status(201).send(post);
   });

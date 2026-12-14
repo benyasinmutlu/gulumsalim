@@ -1,6 +1,6 @@
 import { FastifyPluginAsync } from "fastify";
 import { recordAdminAction } from "./admin-audit.repository";
-import { confirmRefundReleaseAfterProviderCheck, countRefundsByStatus, listRefunds, resetRefundReleaseClaim, MissingPaymentInfoError, RefundNotFoundError, InvalidRefundStateError } from "./admin-refunds.repository";
+import { confirmRefundReleaseAfterProviderCheck, countRefundsByStatus, listRefunds, resetRefundReleaseClaim, InvalidRefundAmountError, MissingPaymentInfoError, RefundNotFoundError, InvalidRefundStateError } from "./admin-refunds.repository";
 import { RefundApiError, releaseRefund } from "./admin-refunds.service";
 import { refundIdParamsSchema, refundListQuerySchema, refundReconcileSchema } from "./admin-refunds.schemas";
 
@@ -33,6 +33,9 @@ const adminRefundsRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof MissingPaymentInfoError) {
         return reply.status(409).send({ error: { message: "Bu sipariş için ödeme işlem kimliği bulunamadı" } });
+      }
+      if (err instanceof InvalidRefundAmountError) {
+        return reply.status(409).send({ error: { message: "Bu kalem için iade edilebilir bir tutar bulunamadı; iyzico panelinden kontrol edin" } });
       }
       if (err instanceof RefundApiError) {
         return reply.status(502).send({ error: { message: err.message } });

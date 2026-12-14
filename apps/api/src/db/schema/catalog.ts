@@ -63,6 +63,10 @@ export const products = pgTable("products", {
   // Ürün tanıtım videosu (opsiyonel) - satıcı panelinden yüklenir, S3'e gider,
   // ürün detay sayfasında oynatılır. Nullable: çoğu üründe olmayacak.
   videoUrl: text("video_url"),
+  // Video platformun yapay zekâ üretimiyle (fal.ai) mi oluşturuldu? Ürün
+  // sayfasında "Yapay zekâ ile üretildi" etiketi bu bayrakla gösterilir
+  // (yanıltıcı ürün sunumu kuralı). Elle yüklenen video bayrağı sıfırlar.
+  videoAiGenerated: boolean("video_ai_generated").notNull().default(false),
   // bkz. kullanıcı isteği: "admin paneli ve satıcı paneli üzerinden her
   // ürüne ... kargo ... düzenleyeceğimiz alanlar olsun". Site genelinde tek
   // bir kargo ücreti/ücretsiz kargo eşiği zaten settings'te var (bkz.
@@ -120,9 +124,13 @@ export const products = pgTable("products", {
   widthCm: numeric("width_cm", { precision: 6, scale: 1 }),
   heightCm: numeric("height_cm", { precision: 6, scale: 1 }),
   lengthCm: numeric("length_cm", { precision: 6, scale: 1 }),
+  packageUnits: integer("package_units").notNull().default(1),
+  rejectionReason: text("rejection_reason"),
+  firstPublishedAt: timestamp("first_published_at", { withTimezone: true, precision: 3 }),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
+  packageUnitsCheck: check("product_package_units_check", sql`${table.packageUnits} BETWEEN 1 AND 100`),
   // Ana ürün gözat sorgusu: kategori + fiyat aralığı, sadece aktif ürünler.
   // Partial index tutar: küçük kalır, katalog 1M+'a çıksa bile hızlı.
   activeListingIdx: index("idx_products_active_listing")

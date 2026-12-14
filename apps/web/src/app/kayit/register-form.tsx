@@ -65,55 +65,55 @@ export default function RegisterForm() {
   return (
     <form onSubmit={handleSubmit}>
       {error && (
-        <div className="ga-alert">
+        <div className="ga-alert" role="alert">
           <i className="fas fa-exclamation-circle" /> {error}
         </div>
       )}
 
       <div className="ga-row2">
         <div className="ga-fg">
-          <label>
+          <label htmlFor="kayit-first-name">
             Adınız <span className="req">*</span>
           </label>
           <div className="ga-input-wrap">
-            <input className="ga-input" type="text" required value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+            <input id="kayit-first-name" className="ga-input" type="text" required value={firstName} onChange={(e) => setFirstName(e.target.value)} />
           </div>
         </div>
         <div className="ga-fg">
-          <label>
+          <label htmlFor="kayit-last-name">
             Soyadınız <span className="req">*</span>
           </label>
           <div className="ga-input-wrap">
-            <input className="ga-input" type="text" required value={lastName} onChange={(e) => setLastName(e.target.value)} />
+            <input id="kayit-last-name" className="ga-input" type="text" required value={lastName} onChange={(e) => setLastName(e.target.value)} />
           </div>
         </div>
       </div>
 
       <div className="ga-fg">
-        <label>
+        <label htmlFor="kayit-email">
           E-Posta Adresi <span className="req">*</span>
         </label>
         <div className="ga-input-wrap">
           <i className="fas fa-envelope ga-ic" />
-          <input className="ga-input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input id="kayit-email" className="ga-input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         </div>
       </div>
 
       <div className="ga-fg">
-        <label>Telefon Numarası</label>
+        <label htmlFor="kayit-phone">Telefon Numarası</label>
         <div className="ga-input-wrap">
           <i className="fas fa-phone ga-ic" />
-          <input className="ga-input" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
+          <input id="kayit-phone" className="ga-input" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
         </div>
       </div>
 
       <div className="ga-row2">
         <div className="ga-fg">
-          <label>
+          <label htmlFor="kayit-password">
             Şifre <span className="req">*</span>
           </label>
           <div className="ga-input-wrap">
-            <input
+            <input id="kayit-password"
               className="ga-input"
               type={showPassword ? "text" : "password"}
               required
@@ -127,11 +127,11 @@ export default function RegisterForm() {
           </div>
         </div>
         <div className="ga-fg">
-          <label>
+          <label htmlFor="kayit-password-confirm">
             Şifre Tekrar <span className="req">*</span>
           </label>
           <div className="ga-input-wrap">
-            <input
+            <input id="kayit-password-confirm"
               className="ga-input"
               type={showPassword ? "text" : "password"}
               required

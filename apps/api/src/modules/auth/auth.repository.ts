@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   cookieConsents,
@@ -22,9 +22,28 @@ import {
   vendors,
 } from "../../db/schema/index";
 import type { SizePrefs } from "../../db/schema/customers";
+import { deactivateCustomerCouponsTx } from "../orders/reward-coupon";
+
+// bkz. satın alma denetimi PF-14: yeni satırlar küçük harfle yazılır (giriş
+// şemaları ve aşağıdaki create* fonksiyonları), ama eski satırlarda karışık
+// harfli e-posta kalmış olabilir. Arama boşluk ve harf büyüklüğüne duyarsızdır:
+// önce birebir eşleşme (benzersiz index), yoksa lower(email) eşleşmesi
+// (idx_customers_email_lower). Yalnız harf büyüklüğüyle ayrışan birden fazla
+// eski satır varsa en eskisi (en küçük id) döner.
+export function normalizeEmailForLookup(email: string): string {
+  return email.trim().toLowerCase();
+}
 
 export async function findCustomerByEmail(email: string) {
-  const [row] = await db.select().from(customers).where(eq(customers.email, email)).limit(1);
+  const trimmed = email.trim();
+  const [exact] = await db.select().from(customers).where(eq(customers.email, trimmed)).limit(1);
+  if (exact) return exact;
+  const [row] = await db
+    .select()
+    .from(customers)
+    .where(sql`lower(${customers.email}) = ${normalizeEmailForLookup(trimmed)}`)
+    .orderBy(asc(customers.id))
+    .limit(1);
   return row ?? null;
 }
 
@@ -42,7 +61,8 @@ export async function findCustomerByGoogleId(googleId: string) {
 // onay henüz alınmamıştır (bkz. auth.service.ts loginWithGoogle,
 // completeGoogleConsent).
 export async function createGoogleCustomer(data: { email: string; fullName: string; googleId: string; emailVerifiedAt: Date; avatarUrl?: string }) {
-  const [row] = await db.insert(customers).values(data).returning();
+  // PF-14: Google bazı (Workspace) hesaplarda e-postayı büyük harfle döndürebilir.
+  const [row] = await db.insert(customers).values({ ...data, email: normalizeEmailForLookup(data.email) }).returning();
   if (!row) throw new Error("Müşteri oluşturulamadı");
   return row;
 }
@@ -73,18 +93,62 @@ export async function setCustomerConsent(
 // için emailVerifiedAt de bu vesileyle dolduruluyor. avatarUrl de sadece
 // müşterinin hiç fotoğrafı yoksa doldurulur (COALESCE) - kendi yüklediği bir
 // fotoğraf varsa Google'ınkiyle sessizce değiştirilmez.
-export async function linkGoogleId(id: number, googleId: string, avatarUrl: string | null) {
-  const [row] = await db
-    .update(customers)
-    .set({
-      googleId,
-      emailVerifiedAt: sql`COALESCE(${customers.emailVerifiedAt}, now())`,
-      avatarUrl: avatarUrl ? sql`COALESCE(${customers.avatarUrl}, ${avatarUrl})` : customers.avatarUrl,
-    })
-    .where(eq(customers.id, id))
-    .returning();
-  if (!row) throw new Error("Müşteri bulunamadı");
-  return row;
+//
+// bkz. güvenlik denetimi H1 ("pre-account takeover"): e-postası HİÇ
+// doğrulanmamış bir hesapta şifrenin e-posta sahibine ait olduğu asla
+// kanıtlanmadı - saldırgan kurbanın e-postasıyla kayıt olup şifreyi kendisi
+// seçmiş olabilir; Google bağlandığı an hesap doğrulanmış sayılacağı için o
+// şifreyle girip kurbanın verisini görürdü. Bu yüzden bağlanan hesap
+// doğrulanmamışsa şifresi, bekleyen sıfırlama/doğrulama token'ları ve kayıt
+// formundaki onayları (e-posta sahibi vermemiş olabilir; /uyelik-tamamla'da
+// yeniden alınır) temizlenir; bağlı bireysel satıcı hesabına kopyalanmış
+// şifre de (bkz. vendor-auth.service.ts becomeIndividualSeller)
+// kimsenin bilmediği rastgele bir hash'le değiştirilir. Açık oturum
+// kalmaz: doğrulanmamış (misafir olmayan) hesap giriş yapamaz, misafir
+// checkout'u da müşteri oturumu açmaz (oturumlar kullanıcıya göre
+// listelenemiyor - bkz. redis-session-store.ts).
+export function unprovenAccountResetFields(emailVerifiedAt: Date | null) {
+  if (emailVerifiedAt !== null) return {};
+  return {
+    passwordHash: null,
+    passwordResetTokenHash: null,
+    passwordResetExpiresAt: null,
+    emailVerificationTokenHash: null,
+    emailVerificationExpiresAt: null,
+    membershipConsentAt: null,
+    marketingConsentAt: null,
+    analyticsConsentAt: null,
+  };
+}
+
+export async function linkGoogleId(id: number, googleId: string, avatarUrl: string | null, replacementVendorPasswordHash: string) {
+  return db.transaction(async (tx) => {
+    const [current] = await tx
+      .select({ emailVerifiedAt: customers.emailVerifiedAt })
+      .from(customers)
+      .where(eq(customers.id, id))
+      .limit(1)
+      .for("update");
+    if (!current) throw new Error("Müşteri bulunamadı");
+    const [row] = await tx
+      .update(customers)
+      .set({
+        googleId,
+        emailVerifiedAt: sql`COALESCE(${customers.emailVerifiedAt}, now())`,
+        avatarUrl: avatarUrl ? sql`COALESCE(${customers.avatarUrl}, ${avatarUrl})` : customers.avatarUrl,
+        ...unprovenAccountResetFields(current.emailVerifiedAt),
+      })
+      .where(eq(customers.id, id))
+      .returning();
+    if (!row) throw new Error("Müşteri bulunamadı");
+    if (current.emailVerifiedAt === null) {
+      await tx
+        .update(vendors)
+        .set({ passwordHash: replacementVendorPasswordHash, passwordResetTokenHash: null, passwordResetExpiresAt: null })
+        .where(eq(vendors.customerId, id));
+    }
+    return row;
+  });
 }
 
 export async function createCustomer(data: {
@@ -96,13 +160,13 @@ export async function createCustomer(data: {
   marketingConsentAt?: Date;
   analyticsConsentAt?: Date;
 }) {
-  const [row] = await db.insert(customers).values(data).returning();
+  const [row] = await db.insert(customers).values({ ...data, email: normalizeEmailForLookup(data.email) }).returning();
   if (!row) throw new Error("Müşteri oluşturulamadı");
   return row;
 }
 
 export async function createGuestCustomer(data: { email: string; passwordHash: string; fullName: string; phone?: string }) {
-  const [row] = await db.insert(customers).values({ ...data, isGuest: true }).returning();
+  const [row] = await db.insert(customers).values({ ...data, email: normalizeEmailForLookup(data.email), isGuest: true }).returning();
   if (!row) throw new Error("Müşteri oluşturulamadı");
   return row;
 }
@@ -208,6 +272,8 @@ export async function deleteCustomerAccountData(id: number): Promise<DeleteCusto
     await tx.delete(productFavorites).where(eq(productFavorites.customerId, id));
     await tx.delete(vendorFollowers).where(eq(vendorFollowers.customerId, id));
     await tx.delete(customerNotifications).where(eq(customerNotifications.customerId, id));
+    // Kişiye özel (ödül) kuponlar hesapla birlikte geçersizleşir.
+    await deactivateCustomerCouponsTx(tx, id);
     await tx.delete(discoverFeedback).where(eq(discoverFeedback.customerId, id));
     await tx.update(discoverEvents).set({ customerId: null }).where(eq(discoverEvents.customerId, id));
     await tx.update(fitFeedback).set({ customerId: null }).where(eq(fitFeedback.customerId, id));

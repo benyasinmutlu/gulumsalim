@@ -49,6 +49,7 @@ import adminCategoriesRoutes from "./modules/admin/admin-categories.routes";
 import adminProductsRoutes from "./modules/admin/admin-products.routes";
 import adminCustomersRoutes from "./modules/admin/admin-customers.routes";
 import adminOrdersRoutes from "./modules/admin/admin-orders.routes";
+import adminVendorAdjustmentsRoutes from "./modules/admin/admin-vendor-adjustments.routes";
 import adminRefundsRoutes from "./modules/admin/admin-refunds.routes";
 import adminContactMessagesRoutes from "./modules/admin/admin-contact-messages.routes";
 import messagingRoutes from "./modules/messaging/messaging.routes";
@@ -76,6 +77,8 @@ import brandsRoutes from "./modules/catalog/brands.routes";
 import presenceRoutes from "./modules/analytics/presence.routes";
 import supportRoutes from "./modules/support/support.routes";
 import pttShippingRoutes from "./modules/shipping/ptt-shipping.routes";
+import adminAccountingRoutes from "./modules/accounting/admin-accounting.routes";
+import aiMediaRoutes from "./modules/ai-media/ai-media.routes";
 import { env } from "./config/env";
 import { buildCorsAllowlist, isCorsOriginAllowed } from "./lib/cors-origin";
 
@@ -157,6 +160,7 @@ export function buildApp() {
   app.register(adminProductsRoutes);
   app.register(adminCustomersRoutes);
   app.register(adminOrdersRoutes);
+  app.register(adminVendorAdjustmentsRoutes);
   app.register(adminRefundsRoutes);
   app.register(adminContactMessagesRoutes);
   app.register(messagingRoutes);
@@ -184,6 +188,8 @@ export function buildApp() {
   app.register(presenceRoutes);
   app.register(supportRoutes);
   app.register(pttShippingRoutes);
+  app.register(adminAccountingRoutes);
+  app.register(aiMediaRoutes);
 
   // Deploy sonrası doğrulama ve systemd/uptime izleme için: hem Postgres
   // hem Redis'e gerçekten bağlanabildiğini kontrol eder, sadece process'in

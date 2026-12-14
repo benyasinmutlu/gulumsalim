@@ -42,7 +42,7 @@ export function categoryBackgroundIcons(category: Pick<Category, "icon" | "name"
 const SECTION_ICONS: Record<string, string> = {
   manual: "fa-layer-group",
   featured: "fa-star",
-  new_arrivals: "fa-sparkles",
+  new_arrivals: "fa-wand-magic-sparkles",
   best_sellers: "fa-fire",
   weekly_best: "fa-trophy",
   vendor_carousel: "fa-store",

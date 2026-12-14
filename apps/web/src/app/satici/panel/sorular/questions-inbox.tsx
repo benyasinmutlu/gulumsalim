@@ -1,9 +1,12 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorQuestion } from "@/lib/types";
 import { CATEGORY_META, classifyMessage, REPLY_TEMPLATES } from "@/lib/message-moderation";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 
 type Filter = "pending" | "answered" | "all";
 
@@ -12,22 +15,41 @@ export default function QuestionsInbox() {
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
   const [filter, setFilter] = useState<Filter>("pending");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [answerErrors, setAnswerErrors] = useState<Record<number, string>>({});
 
+  // bkz. mağaza UI denetimi VU-5: yükleme hatasında sonsuz "Yükleniyor..."
+  // yerine hata + "Tekrar Dene"; 401'de giriş sayfasına yönlendirilir.
   async function load() {
-    setQuestions(await fetchJson<VendorQuestion[]>("/vendor/questions"));
+    try {
+      setQuestions(await fetchJson<VendorQuestion[]>("/vendor/questions"));
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(handleVendorApiError(err, "Sorular yüklenemedi"));
+    }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
+  // bkz. mağaza UI denetimi VU-9: iletişim bilgisi filtresi cevabı 400 ile
+  // reddeder; API mesajı sorunun altında gösterilir, taslak korunur.
   async function answer(id: number) {
     const text = (drafts[id] ?? "").trim();
     if (!text) return;
     setBusyId(id);
+    setAnswerErrors((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     try {
       await mutateJson(`/vendor/questions/${id}`, "PATCH", { answer: text });
       await load();
+    } catch (err) {
+      setAnswerErrors((prev) => ({ ...prev, [id]: handleVendorApiError(err, "Cevap gönderilemedi") }));
     } finally {
       setBusyId(null);
     }
@@ -43,6 +65,13 @@ export default function QuestionsInbox() {
     questions === null
       ? null
       : questions.filter((q) => (filter === "pending" ? !q.answer : filter === "answered" ? !!q.answer : true));
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
+  }
 
   return (
     <>
@@ -69,7 +98,18 @@ export default function QuestionsInbox() {
           )}
         </div>
         {visible === null ? (
-          <div className="card-body">Yükleniyor...</div>
+          <div className="card-body">
+            {loadError ? (
+              <div className="alert alert-er" role="alert">
+                <i className="fas fa-exclamation-circle" /> {loadError}
+                <button type="button" className="btn btn-sec btn-sm" onClick={() => void load()} style={{ marginLeft: 12 }}>
+                  Tekrar Dene
+                </button>
+              </div>
+            ) : (
+              "Yükleniyor..."
+            )}
+          </div>
         ) : visible.length === 0 ? (
           <div className="empty">
             <i className="fas fa-question-circle" />
@@ -127,9 +167,15 @@ export default function QuestionsInbox() {
                         className="fi"
                         rows={2}
                         placeholder="Cevabınızı yazın..."
+                        maxLength={2000}
                         value={drafts[q.id] ?? ""}
                         onChange={(e) => setDrafts((d) => ({ ...d, [q.id]: e.target.value }))}
                       />
+                      {answerErrors[q.id] && (
+                        <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: 6 }}>
+                          {answerErrors[q.id]}
+                        </p>
+                      )}
                       <button className="btn btn-pr btn-sm" style={{ marginTop: "8px" }} onClick={() => answer(q.id)} disabled={busyId === q.id}>
                         {busyId === q.id ? "Gönderiliyor..." : "Cevapla"}
                       </button>

@@ -51,6 +51,7 @@ export default function AdminSidebarNav() {
         <Link href="/admin/panel/iadeler" className={cls("/admin/panel/iadeler")}>
           <i className="fas fa-undo" />
           <span>İadeler</span>
+          <AdminUnreadBadge kind="refundAttention" />
         </Link>
         <Link href="/admin/panel/musteriler" className={cls("/admin/panel/musteriler")}>
           <i className="fas fa-users" />
@@ -77,6 +78,10 @@ export default function AdminSidebarNav() {
           <i className="fas fa-wallet" />
           <span>Ödemeler</span>
           <AdminUnreadBadge kind="pendingPayouts" />
+        </Link>
+        <Link href="/admin/panel/yapay-zeka" className={cls("/admin/panel/yapay-zeka")}>
+          <i className="fas fa-magic" />
+          <span>Yapay Zekâ Kullanımı</span>
         </Link>
         <Link href="/admin/panel/satici-mesajlari" className={cls("/admin/panel/satici-mesajlari")}>
           <i className="fas fa-comments" />

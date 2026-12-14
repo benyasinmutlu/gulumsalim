@@ -1,6 +1,7 @@
 import { and, avg, count, desc, eq, isNull } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, orderItems, orders, vendorReviews, vendors } from "../../db/schema/index";
+import { maskPersonName } from "../../lib/name-case";
 
 // vendor-store.php'deki mağaza değerlendirmesi formunun karşılığı - ürün
 // değerlendirmesindeki "doğrulanmış satın alma" kuralının mağaza
@@ -24,14 +25,30 @@ export async function findReviewableVendor(customerId: number, vendorId: number)
   return row ?? null;
 }
 
+// bkz. mağaza denetimi VU-23: findReviewableVendor "zaten değerlendirmiş" ile
+// "teslim alınmış siparişi yok" durumlarını ayırt etmiyordu; mağazayı daha
+// önce değerlendiren müşteriye yanlışlıkla "önce bir siparişinizi teslim
+// almış olmalısınız" deniyordu.
+export async function hasCustomerReviewedVendor(customerId: number, vendorId: number): Promise<boolean> {
+  const [row] = await db
+    .select({ id: vendorReviews.id })
+    .from(vendorReviews)
+    .where(and(eq(vendorReviews.vendorId, vendorId), eq(vendorReviews.customerId, customerId)))
+    .limit(1);
+  return Boolean(row);
+}
+
 export async function insertVendorReview(data: { vendorId: number; customerId: number; rating: number; comment?: string }) {
   const [row] = await db.insert(vendorReviews).values(data).returning();
   if (!row) throw new Error("Değerlendirme kaydedilemedi");
   return row;
 }
 
+// bkz. mağaza denetimi VB-11: herkese açık liste - değerlendiren müşterinin
+// tam adı yerine maskelenmiş ad ("Ayşe Y.") döner. Admin moderasyon listesi
+// (listPendingVendorReviews) tam adı görmeye devam eder.
 export async function listApprovedVendorReviews(vendorId: number) {
-  return db
+  const rows = await db
     .select({
       id: vendorReviews.id,
       rating: vendorReviews.rating,
@@ -43,6 +60,7 @@ export async function listApprovedVendorReviews(vendorId: number) {
     .innerJoin(customers, eq(vendorReviews.customerId, customers.id))
     .where(and(eq(vendorReviews.vendorId, vendorId), eq(vendorReviews.status, "approved")))
     .orderBy(desc(vendorReviews.createdAt));
+  return rows.map((row) => ({ ...row, customerName: maskPersonName(row.customerName) }));
 }
 
 export async function getVendorReviewSummary(vendorId: number) {

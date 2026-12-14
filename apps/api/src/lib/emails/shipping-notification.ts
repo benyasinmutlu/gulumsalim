@@ -4,6 +4,8 @@
 // aksi halde ürün adına gömülü bir <script>/<img> müşterinin mail
 // istemcisinde HTML enjeksiyonuna yol açabilirdi.
 
+import { escapeHtml } from "../escape-html";
+
 export interface ShippingNotificationInput {
   orderNumber: string;
   productName: string;
@@ -12,15 +14,6 @@ export interface ShippingNotificationInput {
   trackingNumber: string;
   // Config'ten gelir (env.SITE_URL) - domain hardcode edilmez.
   siteUrl?: string;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }
 
 export function renderShippingNotification(input: ShippingNotificationInput): { subject: string; html: string } {

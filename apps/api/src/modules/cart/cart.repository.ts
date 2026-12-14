@@ -1,15 +1,15 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { productImages, products, productVariants, vendors } from "../../db/schema/index";
 
-export async function fetchProductsForCart(productIds: number[]) {
-  if (productIds.length === 0) return [];
+function selectProductsForCart(productIds: number[]) {
   return db
     .select({
       id: products.id,
       name: products.name,
       slug: products.slug,
       basePrice: products.basePrice,
+      packageUnits: products.packageUnits,
       status: products.status,
       vendorId: products.vendorId,
       categoryId: products.categoryId,
@@ -17,10 +17,24 @@ export async function fetchProductsForCart(productIds: number[]) {
       vendorStatus: vendors.status,
       freeShipping: products.freeShipping,
       stock: products.stock,
+      // bkz. satın alma denetimi PF-5: varyantlı bir ürün varyantsız satırla
+      // (basePrice + bayat ürün stoğu) satın alınamasın.
+      hasVariants: sql<boolean>`exists (select 1 from ${productVariants} where ${productVariants.productId} = ${products.id})`,
     })
     .from(products)
     .innerJoin(vendors, eq(products.vendorId, vendors.id))
     .where(inArray(products.id, productIds));
+}
+
+type CartProductRow = Omit<Awaited<ReturnType<typeof selectProductsForCart>>[number], "hasVariants" | "packageUnits"> & {
+  packageUnits?: number;
+  // Eski test fikstürleri/çağıranlar için opsiyonel; yoksa "varyant yok" sayılır.
+  hasVariants?: boolean;
+};
+
+export async function fetchProductsForCart(productIds: number[]): Promise<CartProductRow[]> {
+  if (productIds.length === 0) return [];
+  return selectProductsForCart(productIds);
 }
 
 export async function fetchVariantsForCart(variantIds: number[]) {

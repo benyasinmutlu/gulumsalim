@@ -1,9 +1,16 @@
+import { discoveryTargets, readDiscovery, resolveDiscovery } from "./homepage-discovery";
+import { z } from "zod";
 import { FastifyPluginAsync } from "fastify";
 import { getPublicSiteStats } from "./homepage-sections.repository";
-import { DEFAULT_COMMISSION_RATE } from "../vendors/commission";
-import { resolveHomepageSections, resolveSectionBySlug } from "./homepage-sections.service";
+import { commissionTable, DEFAULT_COMMISSION_RATE } from "../vendors/commission";
+import { resolveHomepageSections, resolveSectionBySlug, resolveSectionListing } from "./homepage-sections.service";
 
 const homepageSectionsRoutes: FastifyPluginAsync = async (app) => {
+  app.get("/homepage-discovery", async () => {
+    const config = await readDiscovery();
+    return resolveDiscovery(config, await discoveryTargets());
+  });
+
   // bkz. denetim raporu madde 4: pazarlama metinlerindeki ("binlerce ürün",
   // "milyonlarca müşteri" vb.) sabit sayıların yerini alacak, herkese açık
   // gerçek platform sayaçları.
@@ -13,7 +20,7 @@ const homepageSectionsRoutes: FastifyPluginAsync = async (app) => {
       return reply.send(stats);
     } catch (err) {
       request.log.warn({ err }, "site istatistikleri alınamadı");
-      return reply.send({ activeVendors: 0, activeProducts: 0, customers: 0, defaultCommissionRate: DEFAULT_COMMISSION_RATE });
+      return reply.send({ activeVendors: 0, activeProducts: 0, customers: 0, defaultCommissionRate: DEFAULT_COMMISSION_RATE, commissionTable: commissionTable() });
     }
   });
 
@@ -26,6 +33,14 @@ const homepageSectionsRoutes: FastifyPluginAsync = async (app) => {
       request.log.warn({ err }, "anasayfa bölümleri hesaplanamadı");
       return reply.send([]);
     }
+  });
+
+  app.get("/homepage-sections/:id/products", async (request, reply) => {
+    const { id } = z.object({ id: z.coerce.number().int().positive().safe() }).parse(request.params);
+    const { page } = z.object({ page: z.coerce.number().int().min(1).max(10_000).default(1) }).parse(request.query);
+    const section = await resolveSectionListing(app.redis, id, page);
+    if (!section) return reply.status(404).send({ error: { message: "Seçki bulunamadı" } });
+    return reply.send(section);
   });
 
   // [slug]/page.tsx zincirinin son adımı için - bir bölümün kendi kök

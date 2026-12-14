@@ -1,6 +1,7 @@
-import { and, avg, count, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, avg, count, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { outer } from "../../lib/sql-helpers";
+import { maskPersonName } from "../../lib/name-case";
 import { createNotification } from "../notifications/notifications.repository";
 import { customers, orderItems, orders, productImages, productReviews, products, vendors } from "../../db/schema/index";
 
@@ -57,17 +58,23 @@ export async function insertReview(data: {
 }) {
   const [row] = await db.insert(productReviews).values(data).returning();
   if (!row) throw new Error("Değerlendirme kaydedilemedi");
-
-  const [product] = await db.select({ vendorId: products.vendorId, name: products.name }).from(products).where(eq(products.id, data.productId)).limit(1);
-  if (product) {
-    await createNotification(product.vendorId, "new_review", "Yeni Ürün Değerlendirmesi", `"${product.name}" için yeni bir değerlendirme var.`, "/satici/panel/degerlendirmeler");
-  }
-
+  // bkz. mağaza denetimi VU-23: satıcı bildirimi artık gönderimde değil,
+  // admin onayında gider (notifyVendorOfApprovedReview) - gelen kutusu
+  // yalnız onaylı değerlendirmeleri listelediği için bildirim boşa çıkıyordu.
   return row;
 }
 
+export async function notifyVendorOfApprovedReview(productId: number) {
+  const [product] = await db.select({ vendorId: products.vendorId, name: products.name }).from(products).where(eq(products.id, productId)).limit(1);
+  if (product) {
+    await createNotification(product.vendorId, "new_review", "Yeni Ürün Değerlendirmesi", `"${product.name}" için yeni bir değerlendirme yayınlandı.`, "/satici/panel/degerlendirmeler");
+  }
+}
+
+// bkz. mağaza denetimi VB-11: herkese açık listede müşterinin tam adı yerine
+// "Ayşe Y." (mağaza değerlendirmeleriyle aynı maskeleme).
 export async function listApprovedReviews(productId: number) {
-  return db
+  const rows = await db
     .select({
       id: productReviews.id,
       rating: productReviews.rating,
@@ -80,6 +87,7 @@ export async function listApprovedReviews(productId: number) {
     .innerJoin(customers, eq(productReviews.customerId, customers.id))
     .where(and(eq(productReviews.productId, productId), eq(productReviews.status, "approved")))
     .orderBy(desc(productReviews.createdAt));
+  return rows.map((row) => ({ ...row, customerName: maskPersonName(row.customerName) }));
 }
 
 export async function getReviewSummary(productId: number) {
@@ -145,17 +153,28 @@ export async function countReviewsByStatus() {
 }
 
 export async function deleteReview(reviewId: number) {
-  const result = await db.delete(productReviews).where(eq(productReviews.id, reviewId)).returning({ id: productReviews.id });
-  return result.length > 0;
+  const [row] = await db
+    .delete(productReviews)
+    .where(eq(productReviews.id, reviewId))
+    .returning({ id: productReviews.id, productId: productReviews.productId, status: productReviews.status });
+  return row ?? null;
 }
 
+// `changed` yalnız durum gerçekten değiştiyse true - aynı işlemin tekrarı
+// (çift tıklama) bildirim/indeks senkronunu yinelemesin.
 export async function updateReviewStatus(reviewId: number, status: "approved" | "rejected" | "pending") {
-  const [row] = await db
+  const [updated] = await db
     .update(productReviews)
     .set({ status })
+    .where(and(eq(productReviews.id, reviewId), ne(productReviews.status, status)))
+    .returning({ id: productReviews.id, productId: productReviews.productId });
+  if (updated) return { ...updated, changed: true };
+  const [existing] = await db
+    .select({ id: productReviews.id, productId: productReviews.productId })
+    .from(productReviews)
     .where(eq(productReviews.id, reviewId))
-    .returning({ id: productReviews.id });
-  return row ?? null;
+    .limit(1);
+  return existing ? { ...existing, changed: false } : null;
 }
 
 // vendor/reviews.php'nin karşılığı - satıcının kendi ürünlerine gelen

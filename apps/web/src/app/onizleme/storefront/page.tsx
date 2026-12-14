@@ -1,4 +1,6 @@
 import Link from "next/link";
+import HeroSlider, { type HeroSlide } from "@/components/hero-slider";
+import HeroMobileCarousel from "@/components/hero-mobile-carousel";
 import ProductCard from "@/components/product-card";
 import SectionHeading from "@/components/storefront/section-heading";
 import type { ProductListItem } from "@/lib/types";
@@ -8,9 +10,13 @@ import styles from "@/components/storefront/storefront.module.css";
 // Onaylanınca gerçek (site)/page.tsx'e (veya /kesfet'e) bağlanır.
 
 const NAMES = ["Çiçekli Yazlık Elbise", "Saten V-Yaka Gömlek", "Palazzo Pantolon", "Triko Hırka", "İpek Eşarp", "Dantel Bluz", "Blazer Ceket", "Midi Etek"];
+const PHOTOS = ["elbiseler", "bluzlar", "pantolonlar", "ceketler", "aksesuarlar", "ust-giyim", "dis-giyim", "etekler"];
+const photo = (name: string) => `/category-images/category-${name}.jpg`;
+
 function mock(i: number): ProductListItem {
   const price = 259.9 + i * 45;
   const onSale = i % 2 === 0;
+  const image = i === 7 ? null : photo(PHOTOS[i]!);
   return {
     id: i + 1,
     name: NAMES[i % NAMES.length]!,
@@ -21,8 +27,8 @@ function mock(i: number): ProductListItem {
     vendorStoreName: ["Moda Butik", "Ela Concept", "Nar Çiçeği", "Beyaz Zambak"][i % 4]!,
     vendorSlug: "magaza",
     categorySlug: "elbise",
-    primaryImageUrl: `https://picsum.photos/seed/gsf${i + 1}/500/667`,
-    imageUrls: [`https://picsum.photos/seed/gsf${i + 1}/500/667`, `https://picsum.photos/seed/gsfb${i + 1}/500/667`],
+    primaryImageUrl: image,
+    imageUrls: image ? [image, photo(PHOTOS[(i + 1) % PHOTOS.length]!)] : [],
     avgRating: i % 2 === 0 ? 4.6 : null,
     reviewCount: i * 4,
     viewCount: 120 + i * 20,
@@ -34,32 +40,38 @@ function mock(i: number): ProductListItem {
 }
 const products = Array.from({ length: 8 }, (_, i) => mock(i));
 
+const slides: HeroSlide[] = products.slice(0, 3).map((product, i) => ({
+  id: product.id,
+  kind: "product",
+  image: product.primaryImageUrl ?? "",
+  title: product.name,
+  subtitle: `${Number(product.basePrice).toLocaleString("tr-TR")} ₺`,
+  linkUrl: null,
+  buttonText: null,
+  textColor: null,
+  textPosition: null,
+  sortOrder: i,
+  isActive: true,
+}));
+
 const CATEGORIES = [
-  { name: "Elbise", seed: "cat-dress" },
-  { name: "Bluz & Gömlek", seed: "cat-blouse" },
-  { name: "Alt Giyim", seed: "cat-pants" },
-  { name: "Dış Giyim", seed: "cat-coat" },
-  { name: "Aksesuar", seed: "cat-acc" },
+  { name: "Elbise", seed: "elbiseler" },
+  { name: "Bluz & Gömlek", seed: "bluzlar" },
+  { name: "Alt Giyim", seed: "pantolonlar" },
+  { name: "Dış Giyim", seed: "ceketler" },
+  { name: "Aksesuar", seed: "aksesuarlar" },
 ];
 
 export default function StorefrontPreview() {
   return (
     <div className={styles.page}>
-      <div className="container" style={{ paddingTop: "1.75rem" }}>
-        {/* ===== KAMPANYA HERO (admin slider'ının premium karşılığı) ===== */}
-        <div className={styles.campaign}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="https://picsum.photos/seed/gs-campaign/1600/560" alt="Yeni sezon kampanyası" />
-          <div className={styles.campaignOverlay} />
-          <div className={styles.campaignText}>
-            <div className={styles.headEyebrow}>Yeni Sezon</div>
-            <h2>Sonbaharın en zarif parçaları</h2>
-            <Link href="/urunler" className={styles.btnPrimary}>
-              Alışverişe Başla <i className="fas fa-arrow-right" />
-            </Link>
-          </div>
+      <section className="container-hero preview-showcase" aria-label="Öne çıkan ürünler">
+        <div className="hero-desktop-only"><HeroSlider slides={slides} /></div>
+        <div className="hero-mobile-grid">
+          <h1 className="deal-shelf-title">Öne Çıkanlar</h1>
+          <HeroMobileCarousel products={products} preview />
         </div>
-      </div>
+      </section>
 
       {/* ===== TRUST BAND ===== */}
       <section className={styles.section} style={{ paddingBottom: 0 }}>
@@ -85,13 +97,14 @@ export default function StorefrontPreview() {
         </div>
       </section>
 
+      <div id="preview-products" />
       {/* ===== SENİN İÇİN (kişiselleştirme / discovery) ===== */}
       <section className={styles.section}>
         <div className="container">
-          <SectionHeading eyebrow="Senin için" title="Yasin, sana özel seçtik" subtitle="Zevkine ve son gezdiklerine göre." ctaHref="/sana-ozel" />
+          <SectionHeading eyebrow="Senin için" title="Sana özel seçtik" subtitle="Zevkine ve son gezdiklerine göre." ctaHref="/sana-ozel" />
           <div className={styles.gridWrap}>
             {products.slice(0, 4).map((p) => (
-              <ProductCard key={p.id} product={p} />
+              <ProductCard key={p.id} product={p} preview />
             ))}
           </div>
         </div>
@@ -105,7 +118,7 @@ export default function StorefrontPreview() {
             {CATEGORIES.map((c) => (
               <Link key={c.name} href="/urunler" className={styles.bentoTile}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={`https://picsum.photos/seed/${c.seed}/600/600`} alt={c.name} />
+                <img src={photo(c.seed)} alt="" />
                 <div className={styles.bentoOverlay} />
                 <div className={styles.bentoLabel}>
                   <b>{c.name}</b>
@@ -125,7 +138,7 @@ export default function StorefrontPreview() {
           <SectionHeading eyebrow="Fırsatlar" title="İndirimli ürünler" ctaHref="/urunler?saleOnly=true" />
           <div className={styles.gridWrap}>
             {products.slice(4, 8).map((p) => (
-              <ProductCard key={p.id} product={p} />
+              <ProductCard key={p.id} product={p} preview />
             ))}
           </div>
         </div>

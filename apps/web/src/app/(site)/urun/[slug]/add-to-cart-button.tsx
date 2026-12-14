@@ -2,13 +2,23 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { mutateJson } from "@/lib/client-api";
-import type { CartResponse, ProductVariant } from "@/lib/types";
+import { ClientApiError, mutateJson } from "@/lib/client-api";
+import { productBadgeLabel } from "@/lib/product-badge";
+import type { CartResponse, ProductBadge, ProductVariant } from "@/lib/types";
 
 interface Props {
   productId: number;
+  packageUnits?: number;
+  badge?: ProductBadge | null;
+  variantBadges?: Record<number, ProductBadge | null>;
   variants: ProductVariant[];
+  // Ürünün basePrice'ı - varyantın priceOverride'ı yoksa tahsil edilen fiyat.
   price: number;
+  // bkz. listeleme denetimi PL-13: seçenek eşleşmediğinde gösterilecek etkin
+  // fiyat etiketi ("100,00 – 150,00 ₺") ve fiyatın seçeneğe göre değişip
+  // değişmediği.
+  priceLabel: string;
+  priceVaries: boolean;
   // bkz. kullanıcı isteği (2026-08-03): "kurumsal satıcıların stokları
   // zorunlu olarak girilmeli bireysel satıcıların ise stoğu 1 olacak" -
   // varyantsız ürünlerde artık gerçek bir stok var, sadece variants boşken
@@ -89,7 +99,7 @@ function SizeChartModal({
 
 // gulumsalim.com'daki .detail-options / .size-options / .quantity-selector
 // yapısının birebir karşılığı.
-export default function AddToCartButton({ productId, variants, price, stock, sizeChart }: Props) {
+export default function AddToCartButton({ productId, packageUnits = 1, badge, variantBadges, variants, price, priceLabel, priceVaries, stock, sizeChart }: Props) {
   const router = useRouter();
   const sizes = useMemo(() => [...new Set(variants.map((v) => v.size).filter((s): s is string => !!s))], [variants]);
   const colors = useMemo(() => [...new Set(variants.map((v) => v.color).filter((c): c is string => !!c))], [variants]);
@@ -111,7 +121,20 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
         (v) => (sizes.length === 0 || v.size === selectedSize) && (colors.length === 0 || v.color === selectedColor),
       )
     : undefined;
+  const selectedBadge = matchedVariant && variantBadges ? variantBadges[matchedVariant.id] : badge;
   const outOfStock = hasVariants ? !matchedVariant || matchedVariant.stock <= 0 : stock <= 0;
+  // bkz. listeleme denetimi PL-13: sepetin tahsil ettiği fiyat (cart.service.ts
+  // `priceOverride ?? basePrice`). Mobil yapışkan bar seçili seçeneğin
+  // fiyatını gösterir; seçenek eşleşmiyorsa ürünün fiyat aralığı.
+  const selectedPrice = matchedVariant
+    ? matchedVariant.priceOverride !== null
+      ? Number(matchedVariant.priceOverride)
+      : price
+    : hasVariants
+      ? null
+      : price;
+  const selectedPriceLabel =
+    selectedPrice !== null ? `${selectedPrice.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺` : priceLabel;
   // bkz. kullanıcı isteği: "stok durumu sürekli kontrol ettirilmeli ... 14
   // tane şort etek var 30 tane alabiliyorum bu olmamalı" - varyantlı
   // ürünlerde miktar seçili varyantın gerçek stoğuyla sınırlanır. Varyantsız
@@ -135,8 +158,9 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
       setJustAdded(true);
       window.setTimeout(() => setJustAdded(false), 2500);
       router.refresh();
-    } catch {
-      setMessage("Sepete eklenemedi, tekrar deneyin.");
+    } catch (err) {
+      // Sunucu mesajı (ör. sepet satır sınırı, beden/renk seçimi) gösterilir.
+      setMessage(err instanceof ClientApiError ? err.message : "Sepete eklenemedi, tekrar deneyin.");
     } finally {
       setLoading(false);
     }
@@ -151,15 +175,19 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
     setBuyNowLoading(true);
     setMessage(null);
     try {
+      // bkz. satın alma denetimi PF-17: "Hemen Al" sepetteki aynı satırın
+      // adedine EKLEMEZ, seçilen adede eşitler (sepette 2 adet varken 1 adet
+      // "Hemen Al" 3 adet tahsil ediyordu).
       await mutateJson<CartResponse>("/cart/items", "POST", {
         productId,
         variantId: matchedVariant?.id,
         quantity,
+        mode: "set",
       });
       const key = `${productId}:${matchedVariant?.id ?? 0}`;
       router.push(`/odeme?selected=${encodeURIComponent(key)}`);
-    } catch {
-      setMessage("Sepete eklenemedi, tekrar deneyin.");
+    } catch (err) {
+      setMessage(err instanceof ClientApiError ? err.message : "Sepete eklenemedi, tekrar deneyin.");
       setBuyNowLoading(false);
     }
   }
@@ -181,6 +209,7 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
                 key={size}
                 type="button"
                 className={`size-btn${selectedSize === size ? " active" : ""}`}
+                aria-pressed={selectedSize === size}
                 onClick={() => setSelectedSize(size)}
               >
                 {size}
@@ -201,6 +230,7 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
                 key={color}
                 type="button"
                 className={`size-btn${selectedColor === color ? " active" : ""}`}
+                aria-pressed={selectedColor === color}
                 onClick={() => setSelectedColor(color)}
               >
                 {color}
@@ -210,30 +240,17 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
         </div>
       )}
 
-      {matchedVariant?.priceOverride && (
+      {matchedVariant && (priceVaries || matchedVariant.priceOverride !== null) && (
         <p style={{ fontSize: "0.85rem", color: "var(--color-text-light)", marginBottom: "0.75rem" }}>
-          Bu seçenek için fiyat: {Number(matchedVariant.priceOverride).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
+          Bu seçenek için fiyat: {selectedPriceLabel}
         </p>
       )}
 
-      {/* bkz. kullanıcı isteği (tasarım brief'i, 2026-08-02): "Stok Uyarısı:
-          'Stokta Son X Ürün!' rozeti" - sadece seçili varyantın stoğu azken
-          (ve tükenmemişken) gösterilir, aciliyet hissi yaratır. Varyantsız
-          üründe (bireysel satıcıda hep 1) aynı rozet ürün stoğuna göre. */}
-      {hasVariants
-        ? matchedVariant && matchedVariant.stock > 0 && matchedVariant.stock <= 5 && (
-            <p className="low-stock-badge">
-              <i className="fas fa-fire" /> Stokta Son {matchedVariant.stock} Ürün!
-            </p>
-          )
-        : stock > 0 && stock <= 5 && (
-            <p className="low-stock-badge">
-              <i className="fas fa-fire" /> Stokta Son {stock} Ürün!
-            </p>
-          )}
+      {packageUnits > 1 && <p>{packageUnits}’li paket{(!priceVaries || matchedVariant) && <> · Parça başı {((matchedVariant?.priceOverride ? Number(matchedVariant.priceOverride) : price) / packageUnits).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₺</>}</p>}
+      {selectedBadge && <p className="badge badge-new">{productBadgeLabel(selectedBadge)}</p>}
 
       <div className="option-group">
-        <div className="option-label">Miktar:</div>
+        <div className="option-label">{packageUnits > 1 ? "Paket adedi" : "Miktar"}</div>
         <div className="quantity-selector">
           <button type="button" className="qty-btn" onClick={() => setQuantity((q) => Math.max(1, q - 1))}>
             -
@@ -276,26 +293,9 @@ export default function AddToCartButton({ productId, variants, price, stock, siz
           </button>
         )}
       </div>
-      {message && <p style={{ marginTop: "0.5rem", fontSize: "0.9rem" }}>{message}</p>}
+      {message && <p role="status" style={{ marginTop: "0.5rem", fontSize: "0.9rem" }}>{message}</p>}
     </div>
 
-    {/* bkz. kullanıcı isteği (tasarım brief'i, 2026-08-02): "Mobil görünümde
-        alt kısımda sabit (sticky) satın alma barı" - sadece mobilde (bkz.
-        globals.css @media max-width:768px), fiyat + tek dokunuşla sepete
-        ekleme her zaman ekranda kalsın diye. Aynı handleClick'i kullanır ki
-        yukarıdaki butonla state/davranış tutarlı olsun. */}
-    <div className="mobile-sticky-buy">
-      <div className="mobile-sticky-buy-price">
-        <span className="price-current">{price.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
-      </div>
-      <button
-        className={`btn btn-lg ${justAdded ? "btn-added" : "btn-primary"}`}
-        onClick={handleClick}
-        disabled={loading || buyNowLoading || outOfStock}
-      >
-        {outOfStock ? "Stokta Yok" : justAdded ? "Eklendi" : loading ? "Ekleniyor..." : "Sepete Ekle"}
-      </button>
-    </div>
     </>
   );
 }

@@ -1,8 +1,70 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "../../db/client";
-import { customers, orderItems, orders, products, vendors } from "../../db/schema/index";
+import { customers, orderItems, orders, products, productVariants, shipments, vendorAdjustments, vendors } from "../../db/schema/index";
+import { lockOrderRowForItem, resolveOrderItemVariantLabel, syncProductsToIndexAfterCommit } from "../orders/order.repository";
+import { finalizeOrderItemCancellationTx, findShipmentProviderStatus, isPttLocked } from "../vendors/vendor-orders.repository";
 
 export class OrderNotFoundError extends Error {}
+export class AdminOrderItemNotFoundError extends Error {}
+export class AdminItemCancelNotAllowedError extends Error {}
+
+const CANCELLABLE_ITEM_STATUSES = ["pending", "processing"] as const;
+
+// bkz. satıcı denetimi VB-1: satıcı askıya alınmış/kapanmış ya da yanıt
+// vermiyorsa ödenmiş kalemi iptal edecek kimse yoktu. Admin, yalnız
+// hazırlanmayı bekleyen/hazırlanan (pending/processing) ve ödemesi alınmış
+// bir kalemi iptal edebilir. Satıcı iptaliyle AYNI paylaşılan fonksiyon
+// (finalizeOrderItemCancellationTx) AYNI transaction'da çalışır: stok geri
+// yüklenir, iade yükümlülüğü (order_refunds source='admin', item_received)
+// + muhasebe olayı açılır, sipariş durumu ve Shipment senkronlanır. Para
+// iadesi yine admin "İadeler" ekranından ayrıca tetiklenir.
+// PTT ön kabulü oluşmuşsa iptal YİNE yapılır (admin son çaredir) ama yanıt,
+// ön kabulün PTT tarafında elle iptal edilmesi gerektiği uyarısını taşır.
+export async function cancelOrderItemByAdmin(orderItemId: number, reason: string) {
+  let reindex: number[] = [];
+  const outcome = await db.transaction(async (tx) => {
+    // bkz. satıcı denetimi VB-9: önce sipariş satırı kilitlenir.
+    const lockedOrder = await lockOrderRowForItem(tx, orderItemId);
+    if (!lockedOrder) throw new AdminOrderItemNotFoundError();
+    if (lockedOrder.paymentStatus !== "paid") {
+      throw new AdminItemCancelNotAllowedError("Yalnız ödemesi alınmış siparişlerin kalemleri iptal edilebilir");
+    }
+    const [current] = await tx
+      .select({ vendorStatus: orderItems.vendorStatus, shipmentId: orderItems.shipmentId })
+      .from(orderItems)
+      .where(eq(orderItems.id, orderItemId))
+      .limit(1)
+      .for("update");
+    if (!current) throw new AdminOrderItemNotFoundError();
+    if (!(CANCELLABLE_ITEM_STATUSES as readonly string[]).includes(current.vendorStatus)) {
+      throw new AdminItemCancelNotAllowedError("Yalnız hazırlanmayı bekleyen veya hazırlanan kalemler iptal edilebilir");
+    }
+    const providerStatus = await findShipmentProviderStatus(tx, current.shipmentId);
+
+    const changedAt = new Date();
+    const [row] = await tx
+      .update(orderItems)
+      .set({ vendorStatus: "cancelled", cancelledAt: changedAt })
+      .where(and(eq(orderItems.id, orderItemId), inArray(orderItems.vendorStatus, [...CANCELLABLE_ITEM_STATUSES])))
+      .returning();
+    if (!row) throw new AdminItemCancelNotAllowedError("Kalem başka bir işlem tarafından güncellendi, sayfayı yenileyin");
+    reindex = await finalizeOrderItemCancellationTx(tx, row, changedAt, { source: "admin", reason: `Yönetici iptali: ${reason}` });
+
+    const [order] = await tx
+      .select({ orderNumber: orders.orderNumber, customerId: orders.customerId })
+      .from(orders)
+      .where(eq(orders.id, row.orderId))
+      .limit(1);
+    return {
+      item: row,
+      orderNumber: order?.orderNumber ?? "",
+      customerId: order?.customerId ?? null,
+      pttProviderStatus: isPttLocked(providerStatus) ? providerStatus : null,
+    };
+  });
+  syncProductsToIndexAfterCommit(reindex);
+  return outcome;
+}
 
 // bkz. kullanıcı isteği: "ürünü hazırlama kargolama iptal ve iade
 // işlemleri satıcıda olmalı" - admin artık orders.status'u veya
@@ -10,7 +72,8 @@ export class OrderNotFoundError extends Error {}
 // edilen mantık hatası: admin panel satıcının işini tekrarlıyordu).
 // Genel sipariş durumu satıcıların kendi kalem durumlarından otomatik
 // hesaplanır (bkz. order.repository.ts recomputeOrderStatus). Bu modül
-// artık sadece SALT OKUNUR bir genel bakış sunar.
+// artık sadece SALT OKUNUR bir genel bakış sunar - tek istisna, satıcı
+// iptal edemiyorken ödenmiş kalemin son çare iptalidir (cancelOrderItemByAdmin, VB-1).
 export async function listAllOrders(status?: string) {
   const base = db
     .select({
@@ -41,6 +104,8 @@ export async function findOrderDetail(id: number) {
       paymentStatus: orders.paymentStatus,
       paymentProvider: orders.paymentProvider,
       subtotal: orders.subtotal,
+      // bkz. satın alma denetimi PF-6: toplamlar indirim satırıyla tutsun.
+      discountAmount: orders.discountAmount,
       shippingFee: orders.shippingFee,
       total: orders.total,
       shippingAddress: orders.shippingAddress,
@@ -57,7 +122,7 @@ export async function findOrderDetail(id: number) {
 
   // trackingCarrier/trackingNumber satıcı tarafından girilir (bkz.
   // vendor-orders.service.ts) - admin burada sadece görüntüler, değiştiremez.
-  const items = await db
+  const rows = await db
     .select({
       id: orderItems.id,
       productNameSnapshot: orderItems.productNameSnapshot,
@@ -70,11 +135,40 @@ export async function findOrderDetail(id: number) {
       trackingCarrier: orderItems.trackingCarrier,
       trackingNumber: orderItems.trackingNumber,
       shippedAt: orderItems.shippedAt,
+      // bkz. satın alma denetimi PF-12 ve satıcı denetimi VB-1: beden/renk ve
+      // PTT kayıt durumu (admin iptalinde elle PTT iptali uyarısı için).
+      variantLabelSnapshot: orderItems.variantLabel,
+      variantSize: productVariants.size,
+      variantColor: productVariants.color,
+      shipmentProviderStatus: shipments.providerStatus,
+      paidAmount: orderItems.paidAmount,
+      campaignDiscount: orderItems.campaignDiscount,
     })
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
     .innerJoin(products, eq(orderItems.productId, products.id))
+    .leftJoin(productVariants, eq(productVariants.id, orderItems.variantId))
+    .leftJoin(shipments, eq(shipments.id, orderItems.shipmentId))
     .where(eq(orderItems.orderId, id));
 
+  // Kalemlere yazılmış satıcı kesintileri (ceza vb.) - admin iptal edebilir.
+  const itemIds = rows.map((row) => row.id);
+  const adjustmentRows = itemIds.length === 0 ? [] : await db
+    .select({
+      id: vendorAdjustments.id,
+      orderItemId: vendorAdjustments.orderItemId,
+      kind: vendorAdjustments.kind,
+      amount: vendorAdjustments.amount,
+      status: vendorAdjustments.status,
+      reason: vendorAdjustments.reason,
+      createdAt: vendorAdjustments.createdAt,
+    })
+    .from(vendorAdjustments)
+    .where(inArray(vendorAdjustments.orderItemId, itemIds));
+  const items = rows.map(({ variantLabelSnapshot, variantSize, variantColor, ...item }) => ({
+    ...item,
+    variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
+    adjustments: adjustmentRows.filter((adjustment) => adjustment.orderItemId === item.id),
+  }));
   return { ...order, items };
 }

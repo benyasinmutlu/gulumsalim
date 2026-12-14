@@ -2,10 +2,20 @@ import { FastifyPluginAsync } from "fastify";
 import { deleteObject } from "../../lib/storage";
 import { recordAdminAction } from "./admin-audit.repository";
 import { countVendorsByStatus, countVendorsByType, listVendorsByStatus, updateVendorCommission } from "./admin-vendors.repository";
-import { updateVendorCommissionSchema, updateVendorStatusSchema, vendorIdParamsSchema, vendorStatusFilterSchema } from "./admin-vendors.schemas";
+import {
+  updateVendorCommissionSchema,
+  updateVendorLegalIdentitySchema,
+  updateVendorStatusSchema,
+  vendorIdParamsSchema,
+  vendorStatusFilterSchema,
+} from "./admin-vendors.schemas";
+import { findVendorById } from "../vendors/vendor.repository";
 import {
   applyVendorAction,
+  InvalidVendorTaxIdError,
   removeVendor,
+  updateVendorLegalIdentity,
+  VendorActionNotAllowedError,
   VendorHasBusinessHistoryError,
   VendorNotFoundError,
   VendorProfileIncompleteError,
@@ -42,6 +52,10 @@ const adminVendorsRoutes: FastifyPluginAsync = async (app) => {
       if (err instanceof VendorStatusChangedError) {
         return reply.status(409).send({ error: { message: "Bu satıcı başvurusu başka bir yönetici tarafından zaten işlenmiş" } });
       }
+      // bkz. mağaza denetimi VB-15.
+      if (err instanceof VendorActionNotAllowedError) {
+        return reply.status(409).send({ error: { message: err.message } });
+      }
       throw err;
     }
   });
@@ -49,9 +63,57 @@ const adminVendorsRoutes: FastifyPluginAsync = async (app) => {
   app.patch("/admin/vendors/:id/commission", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
     const { id } = vendorIdParamsSchema.parse(request.params);
     const { commissionRate } = updateVendorCommissionSchema.parse(request.body);
+    const before = await findVendorById(id);
+    if (!before) return reply.status(404).send({ error: { message: "Satıcı bulunamadı" } });
     const updated = await updateVendorCommission(id, commissionRate);
     if (!updated) return reply.status(404).send({ error: { message: "Satıcı bulunamadı" } });
+    // bkz. mağaza denetimi VB-15: komisyon oranı teslimatta okunduğundan
+    // (bekleyen tüm kalemleri yeniden fiyatlar) değişiklik denetim kaydına yazılır.
+    const describeRate = (rate: string | null) => (rate === null ? "varsayılan" : `%${rate}`);
+    recordAdminAction(
+      request.session.adminId!,
+      "commission",
+      "vendor",
+      id,
+      `"${before.storeName}" mağazasının komisyon oranı ${describeRate(before.commissionRate)} -> ${describeRate(updated.commissionRate)} olarak değiştirildi`,
+    ).catch(() => {});
     return reply.send(updated);
+  });
+
+  // bkz. mağaza denetimi VB-6: onaylı satıcının yasal kimlik alanları
+  // (ad soyad / ticari ad, vergi-TC no, yasal adres) yalnız buradan değişir.
+  app.patch("/admin/vendors/:id/legal-identity", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
+    const { id } = vendorIdParamsSchema.parse(request.params);
+    const input = updateVendorLegalIdentitySchema.parse(request.body);
+    try {
+      const { before, updated, changedFields } = await updateVendorLegalIdentity(id, input);
+      if (changedFields.length > 0) {
+        // Değerler (TCKN, ev adresi) denetim özetine yazılmaz; yalnız alan adları.
+        await recordAdminAction(
+          request.session.adminId!,
+          "legal_identity",
+          "vendor",
+          id,
+          `"${before.storeName}" mağazasının yasal kimlik bilgileri güncellendi: ${changedFields.join(", ")}`,
+        );
+      }
+      return reply.send({
+        id,
+        storeName: updated.storeName,
+        fullName: updated.fullName,
+        taxId: updated.taxId,
+        legalAddress: updated.legalAddress,
+        changedFields,
+      });
+    } catch (err) {
+      if (err instanceof VendorNotFoundError) {
+        return reply.status(404).send({ error: { message: "Satıcı bulunamadı" } });
+      }
+      if (err instanceof InvalidVendorTaxIdError) {
+        return reply.status(400).send({ error: { message: "Geçerli bir TC Kimlik No giriniz (bireysel satıcılar için 11 hane)" } });
+      }
+      throw err;
+    }
   });
 
   app.delete("/admin/vendors/:id", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {

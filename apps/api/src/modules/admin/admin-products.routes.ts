@@ -4,7 +4,14 @@ import { deleteObject } from "../../lib/storage";
 import { findProductsByIds } from "../catalog/catalog.repository";
 import { removeProductFromIndex, syncProductToIndex } from "../catalog/search-index.service";
 import { recordAdminAction } from "./admin-audit.repository";
-import { countProductsByStatus, deleteProduct, listAllProducts, ProductHasOrdersError, updateProductStatus } from "./admin-products.repository";
+import {
+  countProductsByStatus,
+  deleteProduct,
+  listAllProducts,
+  ProductHasFeedLinkError,
+  ProductHasOrdersError,
+  updateProductStatus,
+} from "./admin-products.repository";
 import { productIdParamsSchema, productListQuerySchema, updateProductStatusSchema } from "./admin-products.schemas";
 import { assertProductReadyForPublication, ProductNotReadyError } from "../catalog/product-readiness.repository";
 
@@ -27,7 +34,7 @@ const adminProductsRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch("/admin/products/:id", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
     const { id } = productIdParamsSchema.parse(request.params);
-    const { status } = updateProductStatusSchema.parse(request.body);
+    const { status, rejectionReason } = updateProductStatusSchema.parse(request.body);
     if (status === "active") {
       try {
         await assertProductReadyForPublication(id);
@@ -38,9 +45,12 @@ const adminProductsRoutes: FastifyPluginAsync = async (app) => {
         throw err;
       }
     }
-    const row = await updateProductStatus(id, status);
+    const row = await updateProductStatus(id, status, rejectionReason);
     if (!row) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
-    recordAdminAction(request.session.adminId!, status, "product", id, `"${row.name}" ürününün durumu "${status}" olarak değiştirildi`).catch(() => {});
+    // bkz. güvenlik denetimi M2: bu kayıt aynı zamanda ürünün moderasyon
+    // durumudur (bkz. product-moderation.repository.ts) - satıcının admin
+    // kararını geri alamaması buna bağlı olduğu için ateşle-unut değil.
+    await recordAdminAction(request.session.adminId!, status, "product", id, `"${row.name}" ürününün durumu "${status}" olarak değiştirildi`);
     syncProductToIndex(id).catch(() => {});
     return reply.send(row);
   });
@@ -57,6 +67,12 @@ const adminProductsRoutes: FastifyPluginAsync = async (app) => {
     } catch (err) {
       if (err instanceof ProductHasOrdersError) {
         return reply.status(409).send({ error: { message: "Bu ürünün sipariş geçmişi var, kalıcı olarak silinemez. Bunun yerine pasife alabilirsiniz." } });
+      }
+      // bkz. listeleme denetimi PL-9
+      if (err instanceof ProductHasFeedLinkError) {
+        return reply.status(409).send({
+          error: { message: "Bu ürün satıcının aktif bir XML/feed kaynağından geliyor; önce kaynaktan kaldırılmalı. Bunun yerine pasife alabilirsiniz." },
+        });
       }
       throw err;
     }

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
 import type { AdminVendorRow, AdminVendorsResponse } from "@/lib/types";
+import { DEFAULT_COMMISSION_TABLE, formatCommissionTable } from "@/lib/commission-table";
 
 const STATUS_LABEL: Record<AdminVendorRow["status"], string> = {
   pending: "Onay Bekliyor",
@@ -34,10 +35,6 @@ const TYPE_LABEL: Record<AdminVendorRow["vendorType"], string> = {
   individual: "Bireysel",
 };
 
-// apps/api/src/modules/vendors/commission.ts'deki DEFAULT_COMMISSION_RATE
-// ile senkron tutulmalı - satıcıya özel bir oran atanmamışsa (bkz.
-// admin-vendors.repository.ts updateVendorCommission) bu değer kullanılır.
-const DEFAULT_COMMISSION_RATE = 10;
 
 export default function VendorsTable() {
   const [data, setData] = useState<AdminVendorsResponse | null>(null);
@@ -46,6 +43,10 @@ export default function VendorsTable() {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [editingCommissionId, setEditingCommissionId] = useState<number | null>(null);
   const [commissionDraft, setCommissionDraft] = useState("");
+  // bkz. mağaza denetimi VB-6: onaylı satıcı yasal kimlik alanlarını panelden
+  // değiştiremez; düzeltme buradan yapılır ve işlem loguna yazılır.
+  const [editingIdentityId, setEditingIdentityId] = useState<number | null>(null);
+  const [identityDraft, setIdentityDraft] = useState({ storeName: "", fullName: "", taxId: "", legalAddress: "" });
 
   async function load(status: string, vendorType: string) {
     const params = new URLSearchParams();
@@ -84,7 +85,8 @@ export default function VendorsTable() {
 
   function startEditCommission(v: AdminVendorRow) {
     setEditingCommissionId(v.id);
-    setCommissionDraft(v.commissionRate ?? String(DEFAULT_COMMISSION_RATE));
+    // Boş taslak = özel oran yok, kategori tablosu uygulanır.
+    setCommissionDraft(v.commissionRate ?? "");
   }
 
   // bkz. kullanıcı isteği: "her satıcıya admin üzerinden farklı komisyon
@@ -102,6 +104,35 @@ export default function VendorsTable() {
       await mutateJson(`/admin/vendors/${id}/commission`, "PATCH", { commissionRate: rate });
       setEditingCommissionId(null);
       await load(filter, typeFilter);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function startEditIdentity(v: AdminVendorRow) {
+    setEditingIdentityId(v.id);
+    setIdentityDraft({ storeName: v.storeName, fullName: v.fullName, taxId: v.taxId ?? "", legalAddress: v.legalAddress ?? "" });
+  }
+
+  async function saveIdentity(v: AdminVendorRow) {
+    const current = { storeName: v.storeName, fullName: v.fullName, taxId: v.taxId ?? "", legalAddress: v.legalAddress ?? "" };
+    const changes = Object.fromEntries(
+      (Object.keys(identityDraft) as (keyof typeof identityDraft)[])
+        .filter((key) => identityDraft[key].trim() !== current[key].trim())
+        .map((key) => [key, identityDraft[key].trim()]),
+    );
+    if (Object.keys(changes).length === 0) {
+      setEditingIdentityId(null);
+      return;
+    }
+    if (!confirm(`"${v.storeName}" için sözleşmelerde kullanılan kimlik bilgileri değiştirilsin mi?`)) return;
+    setBusyId(v.id);
+    try {
+      await mutateJson(`/admin/vendors/${v.id}/legal-identity`, "PATCH", changes);
+      setEditingIdentityId(null);
+      await load(filter, typeFilter);
+    } catch (err) {
+      alert(err instanceof ClientApiError ? err.message : "Kimlik bilgileri kaydedilemedi");
     } finally {
       setBusyId(null);
     }
@@ -183,7 +214,8 @@ export default function VendorsTable() {
             </thead>
             <tbody>
               {data.vendors.map((v) => (
-                <tr key={v.id}>
+                <Fragment key={v.id}>
+                <tr>
                   <td>
                     <div style={{ fontWeight: 600 }}>
                       {v.storeName}
@@ -223,7 +255,7 @@ export default function VendorsTable() {
                           style={{ width: 70, fontSize: "0.8rem", padding: "4px 6px" }}
                           value={commissionDraft}
                           onChange={(e) => setCommissionDraft(e.target.value)}
-                          placeholder={String(DEFAULT_COMMISSION_RATE)}
+                          placeholder="Kategori"
                         />
                         <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === v.id} onClick={() => saveCommission(v.id)}>
                           <i className="fas fa-check" />
@@ -236,10 +268,9 @@ export default function VendorsTable() {
                       <a
                         href="#"
                         onClick={(e) => { e.preventDefault(); startEditCommission(v); }}
-                        title="Komisyon oranını değiştir"
+                        title={`Satıcıya özel komisyon oranı (boş = kategori tablosu: ${formatCommissionTable(DEFAULT_COMMISSION_TABLE)})`}
                       >
-                        %{v.commissionRate ?? DEFAULT_COMMISSION_RATE}
-                        {v.commissionRate === null && <span style={{ color: "var(--admin-text-muted)" }}> (varsayılan)</span>}
+                        {v.commissionRate !== null ? `%${v.commissionRate} (özel)` : "Kategori tablosu"}
                       </a>
                     )}
                   </td>
@@ -269,6 +300,9 @@ export default function VendorsTable() {
                           Yasakla
                         </button>
                       )}
+                      <button className="admin-btn admin-btn-secondary admin-btn-sm" disabled={busyId === v.id} onClick={() => startEditIdentity(v)} title="Yasal kimlik bilgilerini düzenle">
+                        <i className="fas fa-id-card" />
+                      </button>
                       <a href={`/${v.storeSlug}`} target="_blank" rel="noreferrer" className="admin-btn admin-btn-secondary admin-btn-sm" title="Mağazayı Gör">
                         <i className="fas fa-external-link-alt" />
                       </a>
@@ -280,6 +314,39 @@ export default function VendorsTable() {
                     </div>
                   </td>
                 </tr>
+                {editingIdentityId === v.id && (
+                  <tr>
+                    <td colSpan={8}>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 8, alignItems: "end" }}>
+                        <label style={{ fontSize: "0.8rem" }}>
+                          {v.vendorType === "individual" ? "Görünen ad" : "Ticari ad (sözleşmede)"}
+                          <input className="admin-form-control" value={identityDraft.storeName} onChange={(e) => setIdentityDraft((d) => ({ ...d, storeName: e.target.value }))} />
+                        </label>
+                        <label style={{ fontSize: "0.8rem" }}>
+                          {v.vendorType === "individual" ? "Ad soyad (sözleşmede)" : "Yetkili ad soyad"}
+                          <input className="admin-form-control" value={identityDraft.fullName} onChange={(e) => setIdentityDraft((d) => ({ ...d, fullName: e.target.value }))} />
+                        </label>
+                        <label style={{ fontSize: "0.8rem" }}>
+                          Vergi / TC Kimlik No
+                          <input className="admin-form-control" value={identityDraft.taxId} onChange={(e) => setIdentityDraft((d) => ({ ...d, taxId: e.target.value }))} />
+                        </label>
+                        <label style={{ fontSize: "0.8rem" }}>
+                          Yasal adres
+                          <textarea className="admin-form-control" rows={2} value={identityDraft.legalAddress} onChange={(e) => setIdentityDraft((d) => ({ ...d, legalAddress: e.target.value }))} />
+                        </label>
+                        <div style={{ display: "flex", gap: 4 }}>
+                          <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === v.id} onClick={() => saveIdentity(v)}>
+                            Kaydet
+                          </button>
+                          <button className="admin-btn admin-btn-secondary admin-btn-sm" onClick={() => setEditingIdentityId(null)}>
+                            Vazgeç
+                          </button>
+                        </div>
+                      </div>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))}
             </tbody>
           </table>

@@ -7,14 +7,16 @@ import type { AdminCategory, AdminHomepageCollection, AdminHomepageSection } fro
 import ProductPicker from "./product-picker";
 import SectionBannersManager from "./section-banners-manager";
 
-const ALGO_OPTIONS: { value: string; label: string; usesProductIds?: boolean; usesLimit?: boolean; usesVendor?: boolean; usesPinExclude?: boolean; usesBanners?: boolean; usesEndsAt?: boolean; usesCategory?: boolean }[] = [
-  { value: "manual", label: "Elle Seçilmiş", usesProductIds: true },
+const ALGO_OPTIONS: { value: string; label: string; usesProductIds?: boolean; usesLimit?: boolean; usesVendor?: boolean; usesPinExclude?: boolean; usesBanners?: boolean; usesEndsAt?: boolean; usesCategory?: boolean; usesCollection?: boolean; usesSort?: boolean }[] = [
+  { value: "manual", label: "Elle Seçilmiş", usesProductIds: true, usesLimit: true, usesSort: true },
+  { value: "collection", label: "Koleksiyon", usesCollection: true, usesLimit: true, usesSort: true },
+  { value: "sale", label: "İndirimli Ürünler", usesLimit: true, usesSort: true },
   { value: "featured", label: "Öne Çıkanlar", usesProductIds: true },
   { value: "flash_sale", label: "Flaş İndirim (Geri Sayımlı)", usesProductIds: true, usesEndsAt: true },
-  { value: "new_arrivals", label: "Yeni Gelenler", usesLimit: true, usesPinExclude: true },
+  { value: "new_arrivals", label: "Yeni Gelenler", usesLimit: true, usesPinExclude: true, usesSort: true },
   { value: "best_sellers", label: "Çok Satanlar", usesLimit: true, usesPinExclude: true },
   { value: "weekly_best", label: "Bu Haftanın En İyileri", usesLimit: true, usesPinExclude: true },
-  { value: "category", label: "Kategori Vitrini", usesLimit: true, usesCategory: true },
+  { value: "category", label: "Kategori Vitrini", usesLimit: true, usesCategory: true, usesSort: true },
   { value: "vendor_carousel", label: "Mağaza Vitrini (Kayan Kartlar)", usesLimit: true, usesVendor: true, usesPinExclude: true },
   { value: "vendor_products", label: "Seçili Mağazanın Ürünleri", usesLimit: true, usesVendor: true },
   { value: "promo_banners", label: "Kampanya Bannerları", usesBanners: true },
@@ -54,6 +56,13 @@ function algoMeta(value: string) {
   return ALGO_OPTIONS.find((o) => o.value === value) ?? ALGO_OPTIONS[0]!;
 }
 
+function sourceType(section: AdminHomepageSection) {
+  const config = section.config as SectionConfig;
+  if (section.algoType === "manual" && config?.collectionId) return "collection";
+  if (section.algoType === "new_arrivals" && config?.saleOnly) return "sale";
+  return section.algoType;
+}
+
 function slugify(value: string) {
   return value
     .toLocaleLowerCase("tr-TR")
@@ -69,6 +78,8 @@ function slugify(value: string) {
 
 interface SectionConfig {
   productIds?: number[];
+  collectionId?: number;
+  productSort?: "newest" | "price-asc" | "price-desc";
   pinnedProductIds?: number[];
   excludedProductIds?: number[];
   limit?: number;
@@ -114,7 +125,9 @@ export default function SectionsManager() {
   const [productIds, setProductIds] = useState<number[]>([]);
   const [pinnedProductIds, setPinnedProductIds] = useState<number[]>([]);
   const [excludedProductIds, setExcludedProductIds] = useState<number[]>([]);
-  const [limit, setLimit] = useState(8);
+  const [limit, setLimit] = useState(20);
+  const [productSort, setProductSort] = useState<SectionConfig["productSort"] | "">("");
+  const [collectionId, setCollectionId] = useState("");
   const [vendorId, setVendorId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [saleOnly, setSaleOnly] = useState(false);
@@ -156,7 +169,9 @@ export default function SectionsManager() {
     setProductIds([]);
     setPinnedProductIds([]);
     setExcludedProductIds([]);
-    setLimit(8);
+    setLimit(20);
+    setProductSort("");
+    setCollectionId("");
     setVendorId("");
     setCategoryId("");
     setSaleOnly(false);
@@ -180,11 +195,13 @@ export default function SectionsManager() {
     const config = (section.config ?? {}) as SectionConfig;
     setEditing(section);
     setTitle(section.title);
-    setAlgoType(section.algoType);
+    setAlgoType(sourceType(section));
+    setCollectionId(config.collectionId ? String(config.collectionId) : "");
+    setProductSort(config.productSort ?? "");
     setProductIds(config.productIds ?? []);
     setPinnedProductIds(config.pinnedProductIds ?? []);
     setExcludedProductIds(config.excludedProductIds ?? []);
-    setLimit(config.limit ?? 8);
+    setLimit(Math.min(20, config.limit ?? 20));
     setVendorId(config.vendorId ? String(config.vendorId) : "");
     setCategoryId(config.categoryId ? String(config.categoryId) : "");
     setSaleOnly(config.saleOnly ?? false);
@@ -210,6 +227,10 @@ export default function SectionsManager() {
 
     const meta = algoMeta(algoType);
     const config: SectionConfig = {};
+    const savedType = algoType === "sale" ? "new_arrivals" : algoType === "collection" ? "manual" : algoType;
+    if (algoType === "sale") config.saleOnly = true;
+    if (meta.usesCollection) config.collectionId = Number(collectionId);
+    if (meta.usesSort && productSort) config.productSort = productSort;
     if (meta.usesProductIds) config.productIds = productIds;
     if (meta.usesLimit) config.limit = limit;
     if (meta.usesVendor && vendorId) config.vendorId = Number(vendorId);
@@ -237,7 +258,7 @@ export default function SectionsManager() {
       if (editing) {
         await mutateJson(`/admin/homepage-sections/${editing.id}`, "PATCH", {
           title,
-          algoType,
+          algoType: savedType,
           config,
           sortOrder,
           seoSlug: seoSlug || null,
@@ -245,7 +266,7 @@ export default function SectionsManager() {
       } else {
         await mutateJson("/admin/homepage-sections", "POST", {
           title,
-          algoType,
+          algoType: savedType,
           config,
           sortOrder,
           seoSlug: seoSlug || undefined,
@@ -400,7 +421,7 @@ export default function SectionsManager() {
                       )}
                     </td>
                     <td style={{ fontSize: "0.8rem" }}>
-                      {item.kind === "section" ? algoMeta(item.section.algoType).label : "Koleksiyon"}
+                      {item.kind === "section" ? algoMeta(sourceType(item.section)).label : "Koleksiyon"}
                     </td>
                     <td>
                       <button
@@ -431,8 +452,8 @@ export default function SectionsManager() {
           </div>
         <form className="admin-card-body" onSubmit={handleSubmit}>
           <div className="admin-form-group">
-            <label>Başlık</label>
-            <input className="admin-form-control" required value={title} onChange={(e) => setTitle(e.target.value)} />
+            <label htmlFor="homepage-shelf-title">Başlık</label>
+            <input id="homepage-shelf-title" className="admin-form-control" required value={title} onChange={(e) => setTitle(e.target.value)} />
           </div>
           <div className="admin-form-group">
             <label>Alt Başlık (opsiyonel)</label>
@@ -485,8 +506,8 @@ export default function SectionsManager() {
             />
           </div>
           <div className="admin-form-group">
-            <label>Tür</label>
-            <select className="admin-form-control" value={algoType} onChange={(e) => setAlgoType(e.target.value)}>
+            <label htmlFor="homepage-shelf-source">Kaynak</label>
+            <select id="homepage-shelf-source" className="admin-form-control" value={algoType} onChange={(e) => setAlgoType(e.target.value)}>
               {ALGO_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -498,7 +519,31 @@ export default function SectionsManager() {
           {meta.usesLimit && (
             <div className="admin-form-group">
               <label>Ürün Sayısı</label>
-              <input className="admin-form-control" type="number" min={1} max={24} value={limit} onChange={(e) => setLimit(Number(e.target.value))} />
+              <input className="admin-form-control" type="number" min={1} max={20} value={limit} onChange={(e) => setLimit(Number(e.target.value))} />
+            </div>
+          )}
+          {meta.usesSort && (
+            <div className="admin-form-group">
+              <label htmlFor="homepage-shelf-order">Ürün sıralaması</label>
+              <select id="homepage-shelf-order" className="admin-form-control" value={productSort}
+                onChange={(e) => setProductSort(e.target.value as SectionConfig["productSort"] | "")}>
+                <option value="">{meta.usesProductIds || meta.usesCollection ? "Seçim sırası" : "En yeni"}</option>
+                {(meta.usesProductIds || meta.usesCollection) && <option value="newest">En yeni</option>}
+                <option value="price-asc">Artan fiyat</option>
+                <option value="price-desc">Azalan fiyat</option>
+              </select>
+            </div>
+          )}
+          {algoType === "best_sellers" && <p>Ürünler ödenmiş siparişlerdeki satış adedine göre sıralanır.</p>}
+          {meta.usesCollection && (
+            <div className="admin-form-group">
+              <label htmlFor="homepage-shelf-collection">Koleksiyon</label>
+              <select id="homepage-shelf-collection" className="admin-form-control" required value={collectionId} onChange={(e) => setCollectionId(e.target.value)}>
+                <option value="">Koleksiyon seçin</option>
+                {(collections ?? []).filter((collection) => collection.isActive).map((collection) => (
+                  <option key={collection.id} value={collection.id}>{collection.title}</option>
+                ))}
+              </select>
             </div>
           )}
           {meta.usesVendor && (
@@ -566,8 +611,8 @@ export default function SectionsManager() {
           )}
 
           <div className="admin-form-group">
-            <label>Sıra</label>
-            <input className="admin-form-control" type="number" value={sortOrder} onChange={(e) => setSortOrder(Number(e.target.value))} />
+            <label htmlFor="homepage-shelf-position">Sıra</label>
+            <input id="homepage-shelf-position" className="admin-form-control" type="number" value={sortOrder} onChange={(e) => setSortOrder(Number(e.target.value))} />
           </div>
           {error && <p className="error-text" style={{ color: "var(--admin-error)" }}>{error}</p>}
           <div style={{ display: "flex", gap: "0.6rem" }}>

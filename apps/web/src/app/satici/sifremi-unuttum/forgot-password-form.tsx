@@ -1,7 +1,20 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { mutateJson } from "@/lib/client-api";
+import { ClientApiError, mutateJson } from "@/lib/client-api";
+
+// bkz. mağaza UI denetimi VU-23: 429 (çok fazla deneme) ve 400 (geçersiz
+// e-posta) dahil her hata "internet bağlantınızı kontrol edin" diyordu.
+function forgotPasswordError(err: unknown): string {
+  if (!(err instanceof ClientApiError)) {
+    return "Bağlantı kurulamadı. Lütfen internet bağlantınızı kontrol edip tekrar deneyin.";
+  }
+  if (err.status === 429) return "Çok fazla deneme yaptınız. Lütfen birkaç dakika bekleyip tekrar deneyin.";
+  if (err.status === 400) return "Lütfen geçerli bir e-posta adresi girin.";
+  if (err.status === 403) return "Oturum doğrulanamadı. Sayfayı yenileyip tekrar deneyin.";
+  if (err.status >= 500) return "Sunucuda geçici bir sorun var. Lütfen biraz sonra tekrar deneyin.";
+  return err.message || "İstek gönderilemedi. Lütfen tekrar deneyin.";
+}
 
 export default function VendorForgotPasswordForm() {
   const [email, setEmail] = useState("");
@@ -16,8 +29,8 @@ export default function VendorForgotPasswordForm() {
     try {
       await mutateJson("/vendor/auth/forgot-password", "POST", { email });
       setSent(true);
-    } catch {
-      setError("Bağlantı kurulamadı. Lütfen internet bağlantınızı kontrol edip tekrar deneyin.");
+    } catch (err) {
+      setError(forgotPasswordError(err));
     } finally {
       setLoading(false);
     }

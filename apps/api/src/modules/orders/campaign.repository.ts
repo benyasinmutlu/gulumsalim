@@ -2,6 +2,7 @@ import { and, desc, eq, gte, isNull, lte, or } from "drizzle-orm";
 import { db } from "../../db/client";
 import { campaigns, categories, products, vendors } from "../../db/schema/index";
 import type { Campaign, CampaignScope } from "./campaign.service";
+import { hasPgErrorCode } from "./order-concurrency";
 
 function toCampaign(row: typeof campaigns.$inferSelect): Campaign {
   return {
@@ -14,12 +15,19 @@ function toCampaign(row: typeof campaigns.$inferSelect): Campaign {
     startsAt: row.startsAt,
     endsAt: row.endsAt,
     isActive: row.isActive,
+    fundedBy: row.fundedBy === "platform" ? "platform" : "vendor",
   };
 }
 
 export async function listActiveCampaigns(): Promise<Campaign[]> {
   const rows = await db.select().from(campaigns).where(eq(campaigns.isActive, true));
   return rows.map(toCampaign);
+}
+
+// bkz. satın alma denetimi PF-6: sözleşmedeki indirim satırı kampanya adını gösterir.
+export async function findCampaignNameById(id: number): Promise<string | null> {
+  const [row] = await db.select({ name: campaigns.name }).from(campaigns).where(eq(campaigns.id, id)).limit(1);
+  return row?.name ?? null;
 }
 
 export async function listLiveCampaignRows() {
@@ -108,7 +116,8 @@ export async function deleteCampaignIfUnused(id: number): Promise<"deleted" | "i
     const rows = await db.delete(campaigns).where(eq(campaigns.id, id)).returning({ id: campaigns.id });
     return rows.length ? "deleted" : "not_found";
   } catch (error) {
-    if ((error as { code?: string })?.code === "23503") return "in_use";
+    // DrizzleQueryError: pg kodu err.cause'ta (bkz. hasPgErrorCode).
+    if (hasPgErrorCode(error, "23503")) return "in_use";
     throw error;
   }
 }

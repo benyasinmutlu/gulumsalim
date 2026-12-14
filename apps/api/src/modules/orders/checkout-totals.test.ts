@@ -4,10 +4,13 @@ vi.mock("../content/content.repository", () => ({
   getPublicSettings: vi.fn(async () => ({ shipping_cost: "49.90", free_shipping_limit: "500" })),
 }));
 vi.mock("./campaign.repository", () => ({ listActiveCampaigns: vi.fn() }));
-vi.mock("./coupon.service", () => ({ validateAndComputeDiscount: vi.fn() }));
+vi.mock("./coupon.service", async (importActual) => ({
+  ...(await importActual<typeof import("./coupon.service")>()),
+  validateAndComputeDiscount: vi.fn(),
+}));
 
 import { listActiveCampaigns } from "./campaign.repository";
-import { validateAndComputeDiscount } from "./coupon.service";
+import { CouponMinOrderError, validateAndComputeDiscount } from "./coupon.service";
 import { resolveCheckoutTotals } from "./checkout-totals";
 
 const productMap = new Map([
@@ -61,5 +64,16 @@ describe("resolveCheckoutTotals", () => {
     expect(totals.shippingFee).toBe(0);
     expect(totals.shippingBreakdown).toEqual([{ storeName: "Test Mağaza", fee: "0.00", free: true }]);
     expect(totals.total).toBe(100);
+  });
+
+  // bkz. satın alma denetimi PF-18: alt küme fiyatlanırken uymayan kupon
+  // hata vermez, yalnız uygulanmaz; tam sepette hata davranışı aynı kalır.
+  it("skips an invalid coupon only when asked (subset view)", async () => {
+    vi.mocked(validateAndComputeDiscount).mockRejectedValue(new CouponMinOrderError(500));
+
+    const subset = await resolveCheckoutTotals([{ productId: 1, lineTotal: "100.00" }], productMap, "MIN500", 5, { ignoreInvalidCoupon: true });
+    expect(subset).toMatchObject({ discountAmount: 0, couponCode: null, couponIgnored: true, total: 149.9 });
+
+    await expect(resolveCheckoutTotals([{ productId: 1, lineTotal: "100.00" }], productMap, "MIN500", 5)).rejects.toBeInstanceOf(CouponMinOrderError);
   });
 });

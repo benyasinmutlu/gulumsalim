@@ -6,15 +6,17 @@ import type { EnrichmentContext, EnrichmentProvider } from "./provider";
 
 // Başlık anahtar kelimesi -> kategori slug'ı. Slug DB'de yoksa resolveCategory
 // null döner ve öneri yapılmaz (güvenli).
+// bkz. listeleme denetimi PL-8: slug'lar 0076 kanonik ağacına göre
+// (gomlek/pantolon/etek/tisort/ayakkabi/canta hiç yoktu, öneri çıkmıyordu).
 const CATEGORY_KEYWORDS: { pattern: RegExp; slug: string }[] = [
   { pattern: /\belbise\b/i, slug: "elbise" },
-  { pattern: /\b(g[öo]mlek|bluz)\b/i, slug: "gomlek" },
-  { pattern: /\b(pantolon|jean|kot)\b/i, slug: "pantolon" },
-  { pattern: /\b(etek)\b/i, slug: "etek" },
+  { pattern: /\b(g[öo]mlek|bluz)\b/i, slug: "ust-giyim" },
+  { pattern: /\b(pantolon|jean|kot)\b/i, slug: "alt-giyim" },
+  { pattern: /\b(etek)\b/i, slug: "alt-giyim" },
   { pattern: /\b(ceket|mont|kaban)\b/i, slug: "dis-giyim" },
-  { pattern: /\b(t-?shirt|ti[sş][öo]rt|tishort)\b/i, slug: "tisort" },
-  { pattern: /\b(ayakkab[ıi]|bot|topuklu|sneaker)\b/i, slug: "ayakkabi" },
-  { pattern: /\b([cç]anta)\b/i, slug: "canta" },
+  { pattern: /\b(t-?shirt|ti[sş][öo]rt|tishort)\b/i, slug: "ust-giyim" },
+  { pattern: /\b(ayakkab[ıi]|bot|topuklu|sneaker)\b/i, slug: "ayakkabilar" },
+  { pattern: /\b([cç]anta)\b/i, slug: "cantalar" },
   { pattern: /\b([sş]al|fular|e[sş]arp)\b/i, slug: "aksesuar" },
 ];
 

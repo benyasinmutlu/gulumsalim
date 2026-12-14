@@ -35,7 +35,7 @@ export default function ResetPasswordForm() {
 
   if (!token) {
     return (
-      <div className="ga-alert">
+      <div className="ga-alert" role="alert">
         <i className="fas fa-exclamation-circle" /> Geçersiz bağlantı. Lütfen e-postanızdaki bağlantıyı tekrar açın.
       </div>
     );
@@ -53,16 +53,16 @@ export default function ResetPasswordForm() {
   return (
     <form onSubmit={handleSubmit}>
       {error && (
-        <div className="ga-alert">
+        <div className="ga-alert" role="alert">
           <i className="fas fa-exclamation-circle" /> {error}
         </div>
       )}
 
       <div className="ga-fg">
-        <label>Yeni Şifre</label>
+        <label htmlFor="sifre-sifirla-password">Yeni Şifre</label>
         <div className="ga-input-wrap">
           <i className="fas fa-lock ga-ic" />
-          <input
+          <input id="sifre-sifirla-password"
             className="ga-input"
             type={showPassword ? "text" : "password"}
             required
@@ -77,10 +77,10 @@ export default function ResetPasswordForm() {
       </div>
 
       <div className="ga-fg">
-        <label>Yeni Şifre (Tekrar)</label>
+        <label htmlFor="sifre-sifirla-password-confirm">Yeni Şifre (Tekrar)</label>
         <div className="ga-input-wrap">
           <i className="fas fa-lock ga-ic" />
-          <input
+          <input id="sifre-sifirla-password-confirm"
             className="ga-input"
             type={showPassword ? "text" : "password"}
             required

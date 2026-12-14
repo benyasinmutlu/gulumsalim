@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isValidTurkishIban, normalizeIban } from "../../lib/iban";
 import { toTitleCaseTr } from "../../lib/name-case";
+import { isValidTckn } from "../../lib/tckn";
 
 const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const fullNameSchema = z.string().trim().min(2).max(120).transform(toTitleCaseTr);
@@ -10,10 +11,18 @@ const passwordSchema = z
   .min(8, "Şifre en az 8 karakter olmalı")
   .max(72, "Şifre en fazla 72 karakter olabilir")
   .refine((value) => Buffer.byteLength(value, "utf8") <= 72, "Şifre en fazla 72 bayt olabilir");
-const corporateTaxIdSchema = z
+// Profil güncellemesi yalnız biçimi doğrular: formlar her kayıtta mevcut
+// değeri yeniden gönderir ve eski (sağlama hanesi tutmayan) bir kayıt her
+// kaydetmeyi 400'e düşürmesin. Değişen değerin TCKN sağlaması
+// vendor-auth.service.ts updateVendorAccount içinde yapılır (bkz. VB-6).
+const taxIdFormatSchema = z
   .string()
   .trim()
   .regex(/^(?:\d{10}|\d{11}|\d{16})$/, "10 haneli VKN, 11 haneli TCKN veya 16 haneli MERSİS No giriniz");
+const TCKN_INVALID_MESSAGE = "Geçerli bir TC Kimlik No giriniz";
+// bkz. mağaza denetimi VB-6: 11 hane TCKN demektir ve resmî sağlama
+// hanelerini tutmalıdır (yeni kayıtta).
+const corporateTaxIdSchema = taxIdFormatSchema.refine((value) => value.length !== 11 || isValidTckn(value), TCKN_INVALID_MESSAGE);
 
 export const vendorRegisterSchema = z.object({
   storeName: z.string().trim().min(2).max(120),
@@ -40,7 +49,7 @@ export const vendorRegisterSchema = z.object({
 // zorunlu.
 export const becomeIndividualSellerSchema = z.object({
   storeName: z.string().trim().min(2).max(120),
-  taxId: z.string().trim().regex(/^\d{11}$/, "11 haneli TCKN giriniz"),
+  taxId: z.string().trim().regex(/^\d{11}$/, "11 haneli TCKN giriniz").refine(isValidTckn, TCKN_INVALID_MESSAGE),
   legalAddress: z.string().trim().min(10, "Açık adres giriniz").max(500),
   consentAccepted: z.literal(true, {
     error: "Satıcı Üyelik ve Hizmet Sözleşmesi'ni kabul etmelisiniz",
@@ -65,12 +74,15 @@ export const vendorResetPasswordSchema = z.object({
 // profili ve hesap ayarları tek PATCH /vendor/auth/me altında, frontend'de
 // iki ayrı sayfaya (Mağaza Profili / Ayarlar) bölünüyor.
 export const updateVendorProfileSchema = z.object({
-  storeName: z.string().min(2).optional(),
+  // bkz. mağaza denetimi VB-13: kayıt şemasıyla aynı üst sınırlar (yalnız yazmada).
+  storeName: z.string().min(2).max(120).optional(),
   fullName: z.string().trim().min(2).max(120).transform(toTitleCaseTr).optional(),
-  phone: z.string().optional(),
+  phone: z.string().max(30).optional(),
   about: z.string().max(2000).optional(),
-  logo: z.string().optional(),
-  coverImage: z.string().optional(),
+  // logo/coverImage bilerek YOK (bkz. güvenlik denetimi C1): yalnızca
+  // /vendor/profile/logo ve /vendor/profile/cover yükleme uçları yazar.
+  // Serbest metin kabul edilseydi satıcı başka bir ürünün görsel URL'sini
+  // kendi logosu yapıp hesabını silerek o dosyayı depodan sildirebilirdi.
   city: z.string().max(120).optional(),
   whatsapp: z.string().max(30).optional(),
   instagram: z.string().max(255).optional(),
@@ -89,7 +101,9 @@ export const updateVendorProfileSchema = z.object({
     .refine((value) => value === "" || isValidTurkishIban(value), "Geçerli bir Türkiye IBAN'ı giriniz")
     .optional(),
   bankAccountHolder: z.string().trim().max(120).optional(),
-  taxId: corporateTaxIdSchema.optional(),
+  // Biçim yalnız DEĞİŞEN değerde kontrol edilir (assertValidChangedTaxId):
+  // form kayıtlı değeri hep yeniden gönderir, eski biçimsiz kayıt kaydetmeyi kilitlemesin.
+  taxId: z.string().trim().max(32).optional(),
   legalAddress: z.string().trim().min(10, "Açık adres giriniz").max(500).optional(),
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10): legalAddress'ten
   // AYRI operasyonel kargo çıkış adresi - customerAddresses (customers.ts)
@@ -100,6 +114,9 @@ export const updateVendorProfileSchema = z.object({
   shippingDistrict: z.string().trim().min(2).max(120).optional(),
   shippingAddressLine: z.string().trim().min(5).max(500).optional(),
   currentPassword: z.string().max(72).optional(),
+  // Şifresi olmayan (Google ile kayıtlı) bireysel satıcının banka değişikliği
+  // için e-postasına gönderilen tek kullanımlık kod (bkz. vendor-bank-otp.ts).
+  emailOtp: z.string().trim().regex(/^d{6}$/, "6 haneli doğrulama kodunu giriniz").optional(),
   bankOwnershipConfirmed: z.boolean().optional(),
   newPassword: passwordSchema.optional(),
 }).superRefine((data, ctx) => {

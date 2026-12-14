@@ -5,7 +5,7 @@ import { apiFetch, apiFetchJson } from "@/lib/api";
 import { SITE_ORIGIN } from "@/lib/env";
 import type { Category, ResolvedHomepageSection, SiteSettings } from "@/lib/types";
 import ContactForm from "./contact-form";
-import VendorStorefrontView, { getVendorMetaTitle } from "@/components/vendor-storefront";
+import VendorStorefrontView, { getVendorMeta } from "@/components/vendor-storefront";
 import ProductCard from "@/components/product-card";
 import PromoBannerImage from "@/components/promo-banner-image";
 import PromoBannerLink from "@/components/promo-banner-link";
@@ -16,7 +16,7 @@ import ScrollReveal from "@/components/scroll-reveal";
 import TitleBackgroundIcons from "@/components/title-background-icons";
 import { sectionIcon } from "@/lib/title-icon";
 import LegalPagePrintButton from "@/components/legal-page-print-button";
-import { resolveLegacyCategorySlug } from "@/lib/category-redirects";
+import { legacyCategoryRedirectPath } from "@/lib/category-redirects";
 
 interface CmsPage {
   id: number;
@@ -123,8 +123,8 @@ async function getSectionBySlug(slug: string): Promise<ResolvedHomepageSection |
 // değişirse/aynı içeriğe iki path'ten erişilirse diye açıkça belirtiliyor.
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
-  const redirectedSlug = resolveLegacyCategorySlug(slug);
-  if (redirectedSlug) permanentRedirect(`/${redirectedSlug}`);
+  const redirectPath = legacyCategoryRedirectPath(slug);
+  if (redirectPath) permanentRedirect(redirectPath);
   const canonical = `${SITE_ORIGIN}/${slug}`;
   const page = await getPage(slug);
   if (page) {
@@ -133,13 +133,26 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       alternates: { canonical },
     };
   }
-  const vendorTitle = await getVendorMetaTitle(slug);
-  if (vendorTitle) {
+  const vendor = await getVendorMeta(slug);
+  if (vendor) {
+    // bkz. mağaza UI denetimi VU-13: panelde girilen SEO başlığı/açıklaması
+    // artık kullanılıyor; paylaşım kartı için mağaza logosu OG görseli olur.
+    const title = vendor.seoTitle || `${vendor.storeName} | Gülüm Şalım`;
+    const description =
+      vendor.seoDescription ||
+      (vendor.about ? vendor.about.replace(/\s+/g, " ").trim().slice(0, 160) : "") ||
+      `${vendor.storeName} mağazasının ürünlerini Gülüm Şalım'da keşfedin.`;
     return {
-      title: `${vendorTitle} | Gülüm Şalım`,
-      description: `${vendorTitle} mağazasının ürünlerini Gülüm Şalım'da keşfedin.`,
+      title,
+      description,
       alternates: { canonical },
-      openGraph: { title: vendorTitle, type: "website", url: canonical },
+      openGraph: {
+        title,
+        description,
+        type: "website",
+        url: canonical,
+        ...(vendor.logo ? { images: [{ url: vendor.logo, alt: vendor.storeName }] } : {}),
+      },
     };
   }
   const section = await getSectionBySlug(slug);
@@ -250,8 +263,8 @@ async function SectionPage({ section }: { section: ResolvedHomepageSection }) {
 // şeklinde olmasın direkt /elbiseler olsun") - hiçbiri yoksa 404.
 export default async function CatchAllRoute({ params, searchParams }: Props) {
   const { slug } = await params;
-  const redirectedSlug = resolveLegacyCategorySlug(slug);
-  if (redirectedSlug) permanentRedirect(`/${redirectedSlug}`);
+  const redirectPath = legacyCategoryRedirectPath(slug);
+  if (redirectPath) permanentRedirect(redirectPath);
   const page = await getPage(slug);
 
   if (!page) {

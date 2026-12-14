@@ -1,5 +1,6 @@
 import { FastifyPluginAsync } from "fastify";
 import { InvalidImageError, saveImage } from "../../lib/image-upload";
+import { isUniqueViolation } from "../../lib/pg-errors";
 import {
   addProductToCollection,
   createCollection,
@@ -32,7 +33,9 @@ const vendorCollectionsRoutes: FastifyPluginAsync = async (app) => {
     try {
       return reply.status(201).send(await createCollection(request.session.vendorId!, input));
     } catch (err) {
-      if ((err as { code?: string })?.code === "23505") {
+      // bkz. mağaza denetimi VB-12: drizzle sürücü hatasını DrizzleQueryError
+      // içine sardığı için düz err.code kontrolü hiç eşleşmiyordu (500).
+      if (isUniqueViolation(err)) {
         return reply.status(409).send({ error: { message: "Bu adreste bir koleksiyon zaten var" } });
       }
       throw err;
@@ -49,7 +52,7 @@ const vendorCollectionsRoutes: FastifyPluginAsync = async (app) => {
       try {
         row = await updateCollection(request.session.vendorId!, id, input);
       } catch (err) {
-        if ((err as { code?: string })?.code === "23505") {
+        if (isUniqueViolation(err)) {
           return reply.status(409).send({ error: { message: "Bu adreste bir koleksiyon zaten var" } });
         }
         throw err;

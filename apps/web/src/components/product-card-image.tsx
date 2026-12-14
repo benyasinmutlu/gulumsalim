@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import StorefrontProductImage from "./storefront-product-image";
 import { useRef, useState } from "react";
 
 interface Props {
   href: string;
   images: string[];
   alt: string;
+  eager?: boolean;
 }
 
 const SNAP_THRESHOLD_RATIO = 0.18;
@@ -18,7 +20,7 @@ const DRAG_IGNORE_CLICK_PX = 6;
 // çözümlerden yap") - ok/nokta yerine gerçek zamanlı sürükleme: parmak/fare
 // hareket ettikçe track anında takip eder, bırakınca en yakın slayta
 // yapışır. Pointer Events dokunmatik ve fare için tek bir kod yolu sağlar.
-export default function ProductCardImage({ href, images, alt }: Props) {
+export default function ProductCardImage({ href, images, alt, eager = false }: Props) {
   const [active, setActive] = useState(0);
   const [dragPx, setDragPx] = useState(0);
   const [dragWidth, setDragWidth] = useState(1);
@@ -32,7 +34,7 @@ export default function ProductCardImage({ href, images, alt }: Props) {
   }
 
   function handlePointerDown(e: React.PointerEvent) {
-    if (images.length < 2) return;
+    if (images.length < 2 || e.currentTarget.closest(".home-railed-track")) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     startX.current = e.clientX;
     movedPastClickThreshold.current = false;
@@ -62,7 +64,8 @@ export default function ProductCardImage({ href, images, alt }: Props) {
   }
 
   function handleClick(e: React.MouseEvent) {
-    if (movedPastClickThreshold.current) {
+    if (e.detail > 0 && movedPastClickThreshold.current) {
+      movedPastClickThreshold.current = false;
       e.preventDefault();
     }
   }
@@ -74,12 +77,13 @@ export default function ProductCardImage({ href, images, alt }: Props) {
     <div className="product-image-carousel">
       <Link
         href={href}
+        aria-label={alt}
         onClick={handleClick}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        style={{ touchAction: images.length > 1 ? "pan-y" : undefined }}
+        className={images.length > 1 ? "gallery-swipe" : undefined}
       >
         <div
           ref={trackRef}
@@ -91,8 +95,7 @@ export default function ProductCardImage({ href, images, alt }: Props) {
         >
           {images.map((url, i) => (
             <div className="product-image-slide" key={url + i}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={url} alt={`${alt} - ${i + 1}`} draggable={false} loading="lazy" decoding="async" />
+              <StorefrontProductImage src={url} alt="" loading={i === 0 && eager ? "eager" : "lazy"} />
             </div>
           ))}
         </div>

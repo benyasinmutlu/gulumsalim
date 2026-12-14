@@ -1,15 +1,20 @@
 import { randomBytes } from "node:crypto";
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
+  channelListings,
+  orderItems,
   productFavorites,
   productImages,
   productSlugHistory,
   products,
   productVariants,
+  vendorFeedItems,
 } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
 import { deleteProductSafely } from "../catalog/product-deletion.repository";
+import { adminTakedownSql } from "../catalog/product-moderation.repository";
+import { pgErrorInfo, variantIdentityKey } from "./vendor-products.rules";
 
 // bkz. kullanıcı isteği: "satıcı panelinde ... ürünlerine kaç kişi baktı
 // ... favorideyse de göster" - viewCount zaten products tablosunda vardı
@@ -31,6 +36,7 @@ export async function listVendorProducts(vendorId: number) {
       basePrice: products.basePrice,
       compareAtPrice: products.compareAtPrice,
       videoUrl: products.videoUrl,
+      videoAiGenerated: products.videoAiGenerated,
       freeShipping: products.freeShipping,
       isSecondHand: products.isSecondHand,
       condition: products.condition,
@@ -38,6 +44,8 @@ export async function listVendorProducts(vendorId: number) {
       defectDescription: products.defectDescription,
       defectPhotoUrl: sql<string | null>`(SELECT ${productImages.url} FROM ${productImages} WHERE ${productImages.productId} = ${outer(products.id)} AND ${productImages.isDefectPhoto} = true LIMIT 1)`,
       status: products.status,
+      rejectionReason: products.rejectionReason,
+      packageUnits: products.packageUnits,
       viewCount: products.viewCount,
       createdAt: products.createdAt,
       updatedAt: products.updatedAt,
@@ -57,6 +65,16 @@ export async function listVendorProducts(vendorId: number) {
       ),
       hasVariants: sql<boolean>`EXISTS (SELECT 1 FROM ${productVariants} WHERE ${productVariants.productId} = ${outer(products.id)})`,
       primaryImageUrl: sql<string | null>`(SELECT ${productImages.url} FROM ${productImages} WHERE ${productImages.productId} = ${outer(products.id)} ORDER BY ${productImages.isPrimary} DESC, ${productImages.sortOrder} ASC LIMIT 1)`,
+      // bkz. listeleme denetimi PL-6: admin "Pasife Al"/"Reddet" kararı altındaki
+      // ürünü panel ayırt edebilsin ("Aktif Et" yerine "Onaya Gönder" göstersin).
+      // Alt sorgu yalnız pasif/reddedilmiş satırlarda çalışır (CASE kısa devre).
+      underAdminTakedown: sql<boolean>`(CASE WHEN ${outer(products.status)} IN ('inactive', 'rejected') THEN ${adminTakedownSql(outer(products.id))} ELSE false END)`,
+      // Düzenleme formu bu alanları liste yanıtından okuyor ama liste hiç
+      // döndürmüyordu - kayıtlı kargo ölçüleri formda hep boş görünüyordu.
+      weightGrams: products.weightGrams,
+      widthCm: products.widthCm,
+      heightCm: products.heightCm,
+      lengthCm: products.lengthCm,
     })
     .from(products)
     .where(eq(products.vendorId, vendorId))
@@ -97,7 +115,8 @@ interface ProductWriteInput {
   attributes?: Record<string, string>;
   brand?: string;
   basePrice?: string;
-  compareAtPrice?: string;
+  // null = eski (üstü çizili) fiyatı kaldır (bkz. listeleme denetimi PL-5).
+  compareAtPrice?: string | null;
   status?: "draft" | "pending" | "active" | "inactive";
   freeShipping?: boolean;
   isSecondHand?: boolean;
@@ -105,8 +124,10 @@ interface ProductWriteInput {
   hasDefect?: boolean;
   defectDescription?: string;
   videoUrl?: string | null;
+  videoAiGenerated?: boolean;
   stock?: number;
   sizeChart?: ProductSizeChartInput;
+  packageUnits?: number;
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10) - bkz. catalog.ts yorumu.
   weightGrams?: number;
   widthCm?: string;
@@ -133,6 +154,7 @@ interface ProductCreateInput {
   status?: "draft" | "pending";
   stock?: number;
   sizeChart?: ProductSizeChartInput;
+  packageUnits?: number;
   // Ürün-zeka yakın-kopya parmak izi (product-intelligence/dedupe). Kopya
   // tespiti için insert'te saklanır; opsiyonel (eski akışlar boş bırakabilir).
   fingerprint?: string;
@@ -186,15 +208,39 @@ export async function updateVendorProduct(vendorId: number, productId: number, d
 export async function deleteVendorProduct(
   vendorId: number,
   productId: number,
-): Promise<{ deleted: boolean; blockedByOrders?: boolean; imageUrls?: string[] }> {
+): Promise<{ deleted: boolean; blockedByOrders?: boolean; blockedByFeed?: boolean; imageUrls?: string[] }> {
   const result = await deleteProductSafely(productId, vendorId);
   if (result.status === "blocked_by_orders") return { deleted: false, blockedByOrders: true };
+  if (result.status === "blocked_by_feed") return { deleted: false, blockedByFeed: true };
   if (result.status !== "deleted") return { deleted: false };
   return { deleted: true, imageUrls: result.mediaUrls };
 }
 
 export async function listProductImages(productId: number) {
-  return db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder);
+  return db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder, productImages.id);
+}
+
+export async function reorderVendorProductImages(vendorId: number, productId: number, imageIds: number[]) {
+  return db.transaction(async (tx) => {
+    const [owned] = await tx.select({ id: products.id }).from(products)
+      .where(and(eq(products.id, productId), eq(products.vendorId, vendorId))).for("update");
+    if (!owned) return "not_found" as const;
+
+    const gallery = await tx.select({ id: productImages.id }).from(productImages)
+      .where(and(eq(productImages.productId, productId), eq(productImages.isDefectPhoto, false)))
+      .orderBy(productImages.id).for("update");
+    const currentIds = new Set(gallery.map((image) => image.id));
+    if (imageIds.length !== currentIds.size || new Set(imageIds).size !== imageIds.length ||
+        imageIds.some((id) => !currentIds.has(id))) {
+      return "changed" as const;
+    }
+
+    const order = sql.join(imageIds.map((id, index) => sql`when ${id} then ${index}::integer`), sql` `);
+    await tx.update(productImages)
+      .set({ sortOrder: sql`case ${productImages.id} ${order} else ${productImages.sortOrder} end` })
+      .where(and(eq(productImages.productId, productId), eq(productImages.isDefectPhoto, false)));
+    return "ok" as const;
+  });
 }
 
 export async function insertProductImage(
@@ -207,6 +253,32 @@ export async function insertProductImage(
   const [row] = await db.insert(productImages).values({ productId, url, isPrimary, sortOrder, isDefectPhoto }).returning();
   if (!row) throw new Error("Görsel kaydedilemedi");
   return row;
+}
+
+export const MAX_PRODUCT_IMAGES = 8;
+
+// bkz. listeleme denetimi PL-26: görsel sayısı sınırı ürün satırı kilidi
+// altında sayılır ve eklenir. Eskiden sayım dosya kaydedildikten sonra,
+// kilitsiz yapılıyordu; eşzamanlı yüklemeler ikisi de "7 görsel var" görüp
+// sınırı aşabiliyordu. Aynı ürüne gelen yüklemeler bu transaction'da sıraya
+// girer. Sınır doluysa null döner (çağıran kaydettiği dosyayı siler).
+export async function insertProductImageWithinCap(productId: number, url: string, isDefectPhoto = false, cap = MAX_PRODUCT_IMAGES) {
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select({ id: products.id }).from(products).where(eq(products.id, productId)).for("update");
+    if (!locked) return null;
+    const [counted] = await tx
+      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .from(productImages)
+      .where(eq(productImages.productId, productId));
+    const existing = counted?.count ?? 0;
+    if (existing >= cap) return null;
+    const [row] = await tx
+      .insert(productImages)
+      .values({ productId, url, isPrimary: existing === 0, sortOrder: existing, isDefectPhoto })
+      .returning();
+    if (!row) throw new Error("Görsel kaydedilemedi");
+    return row;
+  });
 }
 
 // bkz. denetim raporu madde 2: "kusur ise fotoğraf zorunlu olsun" - ürün
@@ -309,6 +381,57 @@ export async function insertVendorProductWithVariants(
   });
 }
 
+// bkz. listeleme denetimi PL-11: aynı ürüne aynı beden+renk ikinci kez
+// eklenemez (ikinci satırın stoğu hiçbir zaman satın alınamıyordu, bkz.
+// add-to-cart-button ilk eşleşeni seçer).
+export class DuplicateVariantError extends Error {
+  constructor() {
+    super("Bu beden/renk seçeneği zaten var");
+  }
+}
+
+// Ürün satırını kilitleyip (FOR UPDATE) mevcut seçenekleri okur - aynı ürüne
+// eşzamanlı iki varyant isteği kopya kontrolünü ve PF-5 stok sıfırlamasını
+// birlikte atlayamasın diye her iki iş bu kilidin altında yapılır.
+async function lockProductVariants(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], productId: number) {
+  await tx.select({ id: products.id }).from(products).where(eq(products.id, productId)).limit(1).for("update");
+  return tx
+    .select({ id: productVariants.id, size: productVariants.size, color: productVariants.color })
+    .from(productVariants)
+    .where(eq(productVariants.productId, productId));
+}
+
+export async function duplicateVendorProduct(vendorId: number, sourceId: number, requestId: string) {
+  const slug = `taslak-${sourceId}-${requestId}`;
+  return db.transaction(async (tx) => {
+    const [source] = await tx.select().from(products)
+      .where(and(eq(products.id, sourceId), eq(products.vendorId, vendorId))).limit(1);
+    if (!source) return null;
+    const [copy] = await tx.insert(products).values({
+      vendorId, slug, name: `${source.name.slice(0, 183)} (taslak kopyası)`,
+      categoryId: source.categoryId, description: source.description, attributes: source.attributes,
+      brand: source.brand, basePrice: source.basePrice, compareAtPrice: source.compareAtPrice,
+      packageUnits: source.packageUnits,
+      condition: source.condition, freeShipping: source.freeShipping, sizeChart: source.sizeChart,
+      weightGrams: source.weightGrams, widthCm: source.widthCm, heightCm: source.heightCm, lengthCm: source.lengthCm,
+      status: "draft", stock: 0,
+    }).onConflictDoNothing({ target: products.slug }).returning({ id: products.id, status: products.status });
+    if (!copy) {
+      const [existing] = await tx.select({ id: products.id, status: products.status }).from(products)
+        .where(and(eq(products.slug, slug), eq(products.vendorId, vendorId))).limit(1);
+      return existing ?? null;
+    }
+    const variants = await tx.select().from(productVariants).where(eq(productVariants.productId, sourceId));
+    if (variants.length > 0) {
+      await tx.insert(productVariants).values(variants.map((variant) => ({
+        productId: copy.id, size: variant.size, color: variant.color, priceOverride: variant.priceOverride, stock: 0,
+        sku: generateVariantSku(copy.id, variant.size ?? undefined, variant.color ?? undefined),
+      })));
+    }
+    return copy;
+  });
+}
+
 // SKU'nun UNIQUE kısıtlaması var - rastgele son ek çakışması istatistiksel
 // olarak neredeyse imkansız ama yine de birkaç deneme ile kendini onarır,
 // tek seferlik bir hataya karşı satıcının işlemi tekrar denemesini istemez.
@@ -317,14 +440,25 @@ export async function insertProductVariant(productId: number, data: VariantWrite
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const sku = data.sku?.trim() || generateVariantSku(productId, data.size, data.color);
     try {
-      const [row] = await db
-        .insert(productVariants)
-        .values({ ...data, sku, productId })
-        .returning();
-      if (!row) throw new Error("Varyant oluşturulamadı");
-      return row;
+      return await db.transaction(async (tx) => {
+        const existing = await lockProductVariants(tx, productId);
+        const key = variantIdentityKey(data.size, data.color);
+        if (existing.some((variant) => variantIdentityKey(variant.size, variant.color) === key)) throw new DuplicateVariantError();
+        const [row] = await tx
+          .insert(productVariants)
+          .values({ ...data, sku, productId })
+          .returning();
+        if (!row) throw new Error("Varyant oluşturulamadı");
+        // bkz. satın alma denetimi PF-5: ürünün İLK varyantı eklenince ürün
+        // seviyesindeki stok anlamsızlaşır (stok kaynağı artık varyant
+        // toplamı) - eski stok kalırsa varyant seçmeden satın alınabiliyordu.
+        if (existing.length === 0) {
+          await tx.update(products).set({ stock: 0, updatedAt: new Date() }).where(eq(products.id, productId));
+        }
+        return row;
+      });
     } catch (err) {
-      const isUniqueViolation = (err as { code?: string })?.code === "23505";
+      const isUniqueViolation = pgErrorInfo(err).code === "23505";
       // Satıcının kendi girdiği SKU çakıştıysa tekrar denemek anlamsız -
       // ona anlamlı bir hata dönmesi gerekir, otomatik üretilen SKU
       // çakıştıysa (son derece nadir) sessizce yeni bir tane denenir.
@@ -338,9 +472,12 @@ export async function insertProductVariant(productId: number, data: VariantWrite
 // kontrolü ayrı bir sorguyla yapılır, sonra sade bir id'ye göre yazma
 // işlemi çalışır - drizzle'da UPDATE...FROM join'i belirsiz olduğundan
 // bu iki adımlı yaklaşım daha güvenilir.
+// bkz. listeleme denetimi PL-26: productId de döner ki route, URL'deki
+// ürünle varyantın ürünü eşleşmiyorsa 404 verebilsin (aksi halde yanlış
+// ürünün arama dokümanı tazeleniyordu).
 export async function findVariantOwnedByVendor(vendorId: number, variantId: number) {
   const [row] = await db
-    .select({ id: productVariants.id })
+    .select({ id: productVariants.id, productId: productVariants.productId, size: productVariants.size, color: productVariants.color })
     .from(productVariants)
     .innerJoin(products, eq(productVariants.productId, products.id))
     .where(and(eq(productVariants.id, variantId), eq(products.vendorId, vendorId)))
@@ -348,11 +485,57 @@ export async function findVariantOwnedByVendor(vendorId: number, variantId: numb
   return row ?? null;
 }
 
-export async function updateProductVariant(variantId: number, data: Partial<VariantWriteInput>) {
-  const [row] = await db.update(productVariants).set(data).where(eq(productVariants.id, variantId)).returning();
-  return row ?? null;
+export async function updateProductVariant(variantId: number, data: Partial<Omit<VariantWriteInput, "priceOverride">> & { priceOverride?: string | null }) {
+  // Beden/renk değişmiyorsa kopya kontrolü ve kilit gerekmez (stok güncellemesi sık).
+  if (data.size === undefined && data.color === undefined) {
+    const [row] = await db.update(productVariants).set(data).where(eq(productVariants.id, variantId)).returning();
+    return row ?? null;
+  }
+  return db.transaction(async (tx) => {
+    const [target] = await tx
+      .select({ productId: productVariants.productId, size: productVariants.size, color: productVariants.color })
+      .from(productVariants)
+      .where(eq(productVariants.id, variantId))
+      .limit(1);
+    if (!target) return null;
+    const existing = await lockProductVariants(tx, target.productId);
+    const key = variantIdentityKey(data.size ?? target.size, data.color ?? target.color);
+    if (existing.some((variant) => variant.id !== variantId && variantIdentityKey(variant.size, variant.color) === key)) {
+      throw new DuplicateVariantError();
+    }
+    const [row] = await tx.update(productVariants).set(data).where(eq(productVariants.id, variantId)).returning();
+    return row ?? null;
+  });
 }
 
-export async function deleteProductVariant(variantId: number) {
-  await db.delete(productVariants).where(eq(productVariants.id, variantId));
+export type DeleteVariantResult = { status: "deleted" } | { status: "blocked"; reason: "orders" | "feed" | "channel" };
+
+// bkz. listeleme denetimi PL-9: düz DELETE, sipariş/feed/kanal satırlarının
+// foreign key'i yüzünden 500 veriyordu (satıcı panelinde hiçbir mesaj
+// çıkmıyordu). Sipariş geçmişi, aktif feed bağlantısı veya pazaryeri kanal
+// eşleşmesi varsa silme engellenir (satıcı stoğu 0 yapabilir); yalnız artık
+// aktif olmayan (kaynaktan kalkmış) feed bağlantıları silinip devam edilir.
+export async function deleteProductVariant(variantId: number): Promise<DeleteVariantResult> {
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.select({ id: productVariants.id }).from(productVariants).where(eq(productVariants.id, variantId)).limit(1).for("update");
+      const [orderRow] = await tx.select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.variantId, variantId)).limit(1);
+      if (orderRow) return { status: "blocked", reason: "orders" } as const;
+      const [activeFeedRow] = await tx
+        .select({ id: vendorFeedItems.id })
+        .from(vendorFeedItems)
+        .where(and(eq(vendorFeedItems.variantId, variantId), eq(vendorFeedItems.active, true)))
+        .limit(1);
+      if (activeFeedRow) return { status: "blocked", reason: "feed" } as const;
+      const [listingRow] = await tx.select({ id: channelListings.id }).from(channelListings).where(eq(channelListings.variantId, variantId)).limit(1);
+      if (listingRow) return { status: "blocked", reason: "channel" } as const;
+      await tx.delete(vendorFeedItems).where(and(eq(vendorFeedItems.variantId, variantId), ne(vendorFeedItems.active, true)));
+      await tx.delete(productVariants).where(eq(productVariants.id, variantId));
+      return { status: "deleted" } as const;
+    });
+  } catch (err) {
+    // Kontrol ile DELETE arasında yeni bir sipariş satırı oluştuysa (yarış).
+    if (pgErrorInfo(err).code === "23503") return { status: "blocked", reason: "orders" };
+    throw err;
+  }
 }

@@ -231,12 +231,12 @@ export default function CollectionsManager() {
           </div>
           <form className="admin-card-body" onSubmit={handleSubmit}>
             <div className="admin-form-group">
-              <label>Başlık</label>
-              <input className="admin-form-control" required value={title} onChange={(e) => setTitle(e.target.value)} />
+              <label htmlFor="homepage-collection-title">Başlık</label>
+              <input id="homepage-collection-title" className="admin-form-control" required value={title} onChange={(e) => setTitle(e.target.value)} />
             </div>
             <div className="admin-form-group">
-              <label>Alt Başlık</label>
-              <input className="admin-form-control" value={subtitle} onChange={(e) => setSubtitle(e.target.value)} />
+              <label htmlFor="homepage-collection-subtitle">Alt Başlık</label>
+              <input id="homepage-collection-subtitle" className="admin-form-control" value={subtitle} onChange={(e) => setSubtitle(e.target.value)} />
             </div>
             <div className="admin-form-row">
               <div className="admin-form-group">

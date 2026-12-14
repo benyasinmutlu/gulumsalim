@@ -27,13 +27,32 @@ import {
   VendorBannedError,
   VendorClosedError,
   VendorHasOpenOrdersError,
+  VendorHasOpenRefundsError,
+  VendorHasWithdrawableBalanceError,
   VendorNotFoundError,
   verifyVendorCredentials,
   verifyVendorEmailWithToken,
   WrongCurrentPasswordError,
   BankAccountOwnerMismatchError,
   BankAccountConfirmationError,
+  InvalidTcknError,
+  InvalidTaxIdFormatError,
+  lockedLegalIdentityFields,
+  VendorLegalIdentityLockedError,
+  type LegalIdentityField,
+  bankChangeAuthMethod,
+  BankOtpNotApplicableError,
+  InvalidBankOtpError,
+  sendBankChangeOtp,
 } from "./vendor-auth.service";
+import { BankOtpRateLimitedError, issueBankOtp, verifyBankOtp, type BankOtpRedis } from "./vendor-bank-otp";
+
+const LEGAL_IDENTITY_LABELS: Record<LegalIdentityField, string> = {
+  storeName: "mağaza (ticari) adı",
+  fullName: "ad soyad",
+  taxId: "vergi / TC kimlik numarası",
+  legalAddress: "yasal adres",
+};
 
 function publicVendor(v: {
   id: number;
@@ -79,6 +98,8 @@ function publicVendor(v: {
     whatsapp, instagram, facebook, twitter, youtube, tiktok, website, seoTitle, seoDescription,
     bankName, bankIban, bankAccountHolder, taxId, legalAddress,
     shippingContactName, shippingContactPhone, shippingCity, shippingDistrict, shippingAddressLine,
+    // bkz. mağaza denetimi VB-6: panel bu alanları salt okunur gösterir.
+    lockedLegalFields: lockedLegalIdentityFields(v),
   };
 }
 
@@ -219,7 +240,26 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Satıcı bulunamadı" } });
     }
-    return reply.send(publicVendor(vendor));
+    return reply.send({ ...publicVendor(vendor), bankChangeAuth: await bankChangeAuthMethod(vendor) });
+  });
+
+  // Google ile kayıtlı (şifresiz) bireysel satıcının banka değişikliği için
+  // e-posta doğrulama kodu (bkz. vendor-bank-otp.ts).
+  app.post("/vendor/auth/bank-otp", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
+    const vendorId = request.session.vendorId!;
+    const redis = app.redis as unknown as BankOtpRedis;
+    try {
+      const sentTo = await sendBankChangeOtp(vendorId, (id) => issueBankOtp(redis, id));
+      return reply.send({ sent: true, sentTo });
+    } catch (err) {
+      if (err instanceof BankOtpRateLimitedError) {
+        return reply.status(429).send({ error: { code: "otp_rate_limited", message: "Çok fazla kod istediniz, lütfen 15 dakika sonra tekrar deneyin" } });
+      }
+      if (err instanceof BankOtpNotApplicableError) {
+        return reply.status(400).send({ error: { code: "otp_not_applicable", message: "Banka değişikliğini hesap şifrenizle doğrulayın" } });
+      }
+      throw err;
+    }
   });
 
   // vendor/store.php (Mağaza Profili) + vendor/settings.php (Ayarlar) formlarının
@@ -228,9 +268,15 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
   app.patch("/vendor/auth/me", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const input = updateVendorProfileSchema.parse(request.body);
     try {
-      const vendor = await updateVendorAccount(request.session.vendorId!, input);
-      return reply.send(publicVendor(vendor));
+      const vendorId = request.session.vendorId!;
+      const vendor = await updateVendorAccount(vendorId, input, {
+        verifyEmailOtp: (code) => verifyBankOtp(app.redis as unknown as BankOtpRedis, vendorId, code),
+      });
+      return reply.send({ ...publicVendor(vendor), bankChangeAuth: await bankChangeAuthMethod(vendor) });
     } catch (err) {
+      if (err instanceof InvalidBankOtpError) {
+        return reply.status(400).send({ error: { code: "invalid_email_otp", message: "E-posta doğrulama kodu hatalı veya süresi dolmuş. Yeni kod isteyip tekrar deneyin." } });
+      }
       if (err instanceof WrongCurrentPasswordError) {
         return reply.status(400).send({ error: { code: "reauth_required", message: "Banka veya şifre değişikliği için mevcut şifrenizi doğru girmelisiniz" } });
       }
@@ -239,6 +285,23 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof BankAccountConfirmationError) {
         return reply.status(400).send({ error: { code: "bank_ownership_confirmation_required", message: "Banka hesabının size ait olduğunu onaylamalısınız" } });
+      }
+      // bkz. mağaza denetimi VB-6.
+      if (err instanceof VendorLegalIdentityLockedError) {
+        const labels = err.fields.map((field) => LEGAL_IDENTITY_LABELS[field]).join(", ");
+        return reply.status(409).send({
+          error: {
+            code: "legal_identity_locked",
+            message: `Onaylanmış hesaplarda yasal kimlik bilgileri (${labels}) panelden değiştirilemez. Değişiklik için destek ekibimizle iletişime geçin.`,
+            fields: err.fields,
+          },
+        });
+      }
+      if (err instanceof InvalidTaxIdFormatError) {
+        return reply.status(400).send({ error: { code: "invalid_tax_id", message: "10 haneli VKN, 11 haneli TCKN veya 16 haneli MERSİS No giriniz" } });
+      }
+      if (err instanceof InvalidTcknError) {
+        return reply.status(400).send({ error: { code: "invalid_tckn", message: "Geçerli bir TC Kimlik No giriniz (bireysel satıcılar için 11 hane)" } });
       }
       throw err;
     }
@@ -257,6 +320,16 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
       if (err instanceof VendorHasOpenOrdersError) {
         return reply.status(409).send({
           error: { message: "Bekleyen/tamamlanmamış siparişleriniz olduğu için hesabınızı kapatamazsınız. Önce bu siparişleri tamamlayın." },
+        });
+      }
+      if (err instanceof VendorHasOpenRefundsError) {
+        return reply.status(409).send({
+          error: { message: "Sonuçlanmamış iade talepleriniz olduğu için hesabınızı kapatamazsınız. Önce bu talepleri sonuçlandırın." },
+        });
+      }
+      if (err instanceof VendorHasWithdrawableBalanceError) {
+        return reply.status(409).send({
+          error: { message: "Hesabınızda çekilebilir bakiye var. Hesabınızı kapatmadan önce Finans sayfasından ödeme talebi oluşturun." },
         });
       }
       if (err instanceof VendorNotFoundError) {

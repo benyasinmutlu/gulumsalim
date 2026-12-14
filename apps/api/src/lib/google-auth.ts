@@ -3,6 +3,7 @@ import { env } from "../config/env";
 
 export class GoogleAuthNotConfiguredError extends Error {}
 export class InvalidGoogleTokenError extends Error {}
+export class GoogleEmailNotVerifiedError extends Error {}
 
 const client = env.GOOGLE_CLIENT_ID ? new OAuth2Client(env.GOOGLE_CLIENT_ID) : null;
 
@@ -32,6 +33,11 @@ export async function verifyGoogleIdToken(idToken: string): Promise<GoogleIdenti
     throw new InvalidGoogleTokenError();
   }
   if (!payload?.sub || !payload.email) throw new InvalidGoogleTokenError();
+  // bkz. güvenlik denetimi H1: hesap eşleştirmesi/bağlama e-posta üzerinden
+  // yapıldığı için Google'ın e-postayı doğruladığı (email_verified === true)
+  // kesin olmalı - aksi halde doğrulanmamış bir e-postayla başkasının
+  // hesabına bağlanılabilirdi.
+  if (payload.email_verified !== true) throw new GoogleEmailNotVerifiedError();
 
   return {
     googleId: payload.sub,

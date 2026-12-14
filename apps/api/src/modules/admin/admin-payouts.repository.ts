@@ -10,6 +10,9 @@ export async function listPayouts(status?: PayoutStatus) {
       id: vendorPayouts.id,
       vendorId: vendorPayouts.vendorId,
       vendorStoreName: vendors.storeName,
+      // bkz. mağaza denetimi VB-15: admin, askıya alınmış/yasaklanmış/kapalı
+      // bir satıcının bekleyen ödeme talebini fark etmeden onaylamasın.
+      vendorStatus: vendors.status,
       amount: vendorPayouts.amount,
       iban: vendorPayouts.iban,
       accountHolder: vendorPayouts.accountHolder,
@@ -19,6 +22,8 @@ export async function listPayouts(status?: PayoutStatus) {
       processedAt: vendorPayouts.processedAt,
       rejectionReason: vendorPayouts.rejectionReason,
       transferReference: vendorPayouts.transferReference,
+      periodKey: vendorPayouts.periodKey,
+      deductedAmount: vendorPayouts.deductedAmount,
     })
     .from(vendorPayouts)
     .innerJoin(vendors, eq(vendorPayouts.vendorId, vendors.id))

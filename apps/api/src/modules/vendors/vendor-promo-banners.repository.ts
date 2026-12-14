@@ -151,7 +151,8 @@ export async function getVendorBannerStats(vendorId: number, bannerId: number) {
     dailyClicks.push({ date: key, count: dailyMap.get(key) ?? 0 });
   }
 
-  const scope = await resolveBannerScope(banner);
+  // bkz. mağaza denetimi VB-8: kapsam yalnız satıcının kendi mağazası/ürünleri.
+  const scope = await resolveBannerScope(banner, vendorId);
 
   return {
     totalViews: totalViewsRow?.count ?? 0,

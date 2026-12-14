@@ -7,6 +7,15 @@ import { CONFIDENCE, type FieldValue } from "../types";
 //
 // Dönüş: FieldValue<string> - value "0.00" biçiminde ya da null (geçersiz).
 // confidence: temiz girdi -> EXACT; kural temizlediyse -> CLEANED.
+//
+// bkz. listeleme denetimi PL-14: XML/feed ayrıştırıcısı da artık bu fonksiyonu
+// kullanır (merchant-feed.parser.ts parseMoney). Tek ayraçta yalnız TAM 3 hane
+// binlik sayılır; ERP/feed çıktılarındaki "149.9000" gibi 4+ haneli kesirler
+// ondalıktır (binlik grubu her zaman 3 hanedir) - aksi halde 1.499.000 olurdu.
+function isDecimalFraction(fraction: string): boolean {
+  return fraction.length !== 3;
+}
+
 export function normalizePrice(raw: string | undefined | null): FieldValue<string> {
   const input = (raw ?? "").trim();
   if (!input) return { value: null, source: "input", confidence: CONFIDENCE.NONE };
@@ -27,12 +36,13 @@ export function normalizePrice(raw: string | undefined | null): FieldValue<strin
     }
   } else if (hasComma) {
     const parts = s.split(",");
-    if (parts.length === 2 && parts[1]!.length <= 2) s = parts[0] + "." + parts[1];
+    if (parts.length === 2 && isDecimalFraction(parts[1]!)) s = parts[0] + "." + parts[1];
     else s = s.replace(/,/g, "");
   } else if (hasDot) {
-    // Tek nokta + en çok 2 hane -> ondalık (12.99). Değilse binlik (TR "1.500"=1500).
+    // Tek nokta + 3 hane dışı -> ondalık (12.99, 149.9000). Tam 3 hane ya da
+    // birden çok nokta -> binlik (TR "1.500"=1500, "1.234.567").
     const parts = s.split(".");
-    if (!(parts.length === 2 && parts[parts.length - 1]!.length <= 2)) s = s.replace(/\./g, "");
+    if (!(parts.length === 2 && isDecimalFraction(parts[1]!))) s = s.replace(/\./g, "");
   }
 
   const parsed = Number(s);

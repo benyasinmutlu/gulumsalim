@@ -1,7 +1,10 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useRef, useState } from "react";
-import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
+import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 import type { AdminPromoBanner } from "@/lib/types";
 import ImageDropPreview from "@/components/image-drop-preview";
 
@@ -74,7 +77,7 @@ export default function BannersManager() {
       setBanners(await fetchJson<AdminPromoBanner[]>("/vendor/promo-banners"));
     } catch (caught) {
       setBanners([]);
-      setError(caught instanceof ClientApiError ? caught.message : "Bannerlar yüklenemedi");
+      setError(handleVendorApiError(caught, "Bannerlar yüklenemedi"));
     }
   }
 
@@ -90,12 +93,13 @@ export default function BannersManager() {
       setStats(await fetchJson<BannerStats>(`/vendor/promo-banners/${id}/stats`));
     } catch (caught) {
       setStatsFor(null);
-      setError(caught instanceof ClientApiError ? caught.message : "İstatistikler yüklenemedi");
+      setError(handleVendorApiError(caught, "İstatistikler yüklenemedi"));
     }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   async function handleUpload() {
@@ -136,7 +140,7 @@ export default function BannersManager() {
       if (fileInputRef.current) fileInputRef.current.value = "";
       await load();
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "Yükleme başarısız oldu");
+      setError(handleVendorApiError(err, "Yükleme başarısız oldu"));
     } finally {
       setUploading(false);
     }
@@ -164,8 +168,15 @@ export default function BannersManager() {
       await mutateJson(`/vendor/promo-banners/${id}`, "DELETE");
       await load();
     } catch (caught) {
-      setError(caught instanceof ClientApiError ? caught.message : "Banner silinemedi");
+      setError(handleVendorApiError(caught, "Banner silinemedi"));
     }
+  }
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
   }
 
   return (

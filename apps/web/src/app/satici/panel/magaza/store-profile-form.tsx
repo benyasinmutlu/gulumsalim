@@ -1,8 +1,11 @@
 "use client";
 
+
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
+import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { VendorDashboardData, VendorProfile } from "@/lib/types";
+import { handleVendorApiError, LEGAL_IDENTITY_LOCKED_NOTE } from "@/app/satici/vendor-form-helpers";
+import { platformHref, SOCIAL_HOSTS, type SocialPlatform } from "@/components/vendor-store-links";
 
 interface FormState {
   storeName: string;
@@ -29,6 +32,25 @@ const SOCIAL_FIELDS: { key: keyof FormState; label: string; icon: string; placeh
   { key: "youtube", label: "YouTube", icon: "fa-youtube", placeholder: "https://youtube.com/@magazam" },
   { key: "tiktok", label: "TikTok", icon: "fa-tiktok", placeholder: "https://tiktok.com/@magazam" },
 ];
+
+// bkz. mağaza UI denetimi VU-14/VU-18: kaydetmeden önce alan adını söyleyen
+// Türkçe kontrol; sosyal bağlantılar yalnız kendi platformunun adresi olabilir
+// (vitrin de aynı kuralla süzer, bkz. components/vendor-store-links.ts).
+function profileValidationError(form: FormState): string | null {
+  if (form.storeName.trim().length < 2) return "Mağaza adı en az 2 karakter olmalıdır.";
+  if (form.fullName.trim().length < 2) return "Yetkili adı soyadı en az 2 karakter olmalıdır.";
+  for (const f of SOCIAL_FIELDS) {
+    if (f.key === "whatsapp") continue;
+    const value = form[f.key].trim();
+    if (value && !platformHref(value, f.key as SocialPlatform)) {
+      return `${f.label} bağlantısı https://${SOCIAL_HOSTS[f.key as SocialPlatform][0]}/... biçiminde olmalıdır.`;
+    }
+  }
+  if (form.website.trim() && !/^https?:\/\/[^\s/]+\.[^\s]+$/i.test(form.website.trim())) {
+    return "Web sitesi https:// ile başlayan geçerli bir adres olmalıdır.";
+  }
+  return null;
+}
 
 function toFormState(v: VendorProfile): FormState {
   return {
@@ -57,17 +79,29 @@ export default function StoreProfileForm() {
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    fetchJson<VendorProfile>("/vendor/auth/me").then((v) => {
+  // bkz. mağaza UI denetimi VU-5: yükleme hatasında sonsuz "Yükleniyor..."
+  // yerine hata + "Tekrar Dene"; 401'de giriş sayfasına yönlendirilir.
+  async function loadProfile() {
+    setLoadError(null);
+    try {
+      const v = await fetchJson<VendorProfile>("/vendor/auth/me");
       setVendor(v);
       setForm(toFormState(v));
-    });
-    fetchJson<VendorDashboardData>("/vendor/dashboard").then((d) => {
-      setStats({ productCount: d.stats.productCount, followerCount: d.stats.followerCount });
-    });
+    } catch (err) {
+      setLoadError(handleVendorApiError(err, "Mağaza profili yüklenemedi"));
+    }
+  }
+
+  useEffect(() => {
+    loadProfile();
+    // İstatistikler yalnız önizleme içindir; hata verirse "…" kalır.
+    fetchJson<VendorDashboardData>("/vendor/dashboard")
+      .then((d) => setStats({ productCount: d.stats.productCount, followerCount: d.stats.followerCount }))
+      .catch(() => {});
   }, []);
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -77,14 +111,19 @@ export default function StoreProfileForm() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!form) return;
-    setSaving(true);
     setMessage(null);
+    const invalid = profileValidationError(form);
+    if (invalid) {
+      setMessage({ type: "err", text: invalid });
+      return;
+    }
+    setSaving(true);
     try {
       const updated = await mutateJson<VendorProfile>("/vendor/auth/me", "PATCH", form);
       setVendor(updated);
       setMessage({ type: "ok", text: "Mağaza profili güncellendi" });
     } catch (err) {
-      setMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Kaydedilemedi" });
+      setMessage({ type: "err", text: handleVendorApiError(err, "Kaydedilemedi") });
     } finally {
       setSaving(false);
     }
@@ -97,7 +136,7 @@ export default function StoreProfileForm() {
       const updated = await uploadFile<VendorProfile>("/vendor/profile/logo", file);
       setVendor(updated);
     } catch (err) {
-      setMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Görsel yüklenemedi" });
+      setMessage({ type: "err", text: handleVendorApiError(err, "Görsel yüklenemedi") });
     } finally {
       setUploadingLogo(false);
     }
@@ -116,15 +155,32 @@ export default function StoreProfileForm() {
       const updated = await uploadFile<VendorProfile>("/vendor/profile/cover", file);
       setVendor(updated);
     } catch (err) {
-      setMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Görsel yüklenemedi" });
+      setMessage({ type: "err", text: handleVendorApiError(err, "Görsel yüklenemedi") });
     } finally {
       setUploadingCover(false);
     }
   }
 
   if (!vendor || !form) {
-    return <div className="card"><div className="card-body">Yükleniyor...</div></div>;
+    return (
+      <div className="card">
+        <div className="card-body">
+          {loadError ? (
+            <div className="alert alert-er" role="alert">
+              <i className="fas fa-exclamation-circle" /> {loadError}
+              <button type="button" className="btn btn-sec btn-sm" onClick={() => void loadProfile()} style={{ marginLeft: 12 }}>
+                Tekrar Dene
+              </button>
+            </div>
+          ) : (
+            "Yükleniyor..."
+          )}
+        </div>
+      </div>
+    );
   }
+
+  const lockedLegal = new Set(vendor.lockedLegalFields ?? []);
 
   return (
     <div className="fc" style={{ gap: 20 }}>
@@ -183,14 +239,16 @@ export default function StoreProfileForm() {
             <div className="row2">
               <div className="fg">
                 <label>{vendor.vendorType === "individual" ? "Satışta Görünecek Ad (Kullanıcı Adı)" : "Mağaza Adı"}</label>
-                <input className="fi" value={form.storeName} onChange={(e) => set("storeName", e.target.value)} required />
+                <input className="fi" value={form.storeName} onChange={(e) => set("storeName", e.target.value)} required readOnly={lockedLegal.has("storeName")} aria-readonly={lockedLegal.has("storeName")} />
                 {vendor.vendorType === "individual" && (
                   <small className="form-text">Ürünlerde ve mağaza sayfanda bu ad görünür; gerçek adın ödeme ve yasal belgelerde korunur.</small>
                 )}
+                {lockedLegal.has("storeName") && <small className="form-text">{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
               </div>
               <div className="fg">
                 <label>Yetkili Adı Soyadı</label>
-                <input className="fi" value={form.fullName} onChange={(e) => set("fullName", e.target.value)} required />
+                <input className="fi" value={form.fullName} onChange={(e) => set("fullName", e.target.value)} required readOnly={lockedLegal.has("fullName")} aria-readonly={lockedLegal.has("fullName")} />
+                {lockedLegal.has("fullName") && <small className="form-text">{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
               </div>
             </div>
             <div className="fg">
@@ -262,7 +320,15 @@ export default function StoreProfileForm() {
                     <label>{f.label}</label>
                     <div style={{ position: "relative" }}>
                       <i className={`fab ${f.icon}`} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "var(--tx3)", fontSize: 14 }} />
-                      <input className="fi" style={{ paddingLeft: 34 }} value={form[f.key]} onChange={(e) => set(f.key, e.target.value)} placeholder={f.placeholder} />
+                      <input
+                        className="fi"
+                        style={{ paddingLeft: 34 }}
+                        inputMode={f.key === "whatsapp" ? "tel" : "url"}
+                        maxLength={f.key === "whatsapp" ? 30 : 255}
+                        value={form[f.key]}
+                        onChange={(e) => set(f.key, e.target.value)}
+                        placeholder={f.placeholder}
+                      />
                     </div>
                   </div>
                 ))}

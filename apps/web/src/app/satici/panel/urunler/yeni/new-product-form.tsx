@@ -1,10 +1,13 @@
 "use client";
 
+import CategoryFeatureFields from "../../category-feature-fields";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { Category, ProductCondition, VendorProduct } from "@/lib/types";
 import { PRODUCT_CONDITIONS, isSecondHandCondition } from "@/lib/product-condition";
+import { clearListingDraft, readListingDraft, saveListingDraft } from "./listing-draft";
 import { useIsIndividualVendor } from "../../vendor-type-context";
 
 function slugify(value: string) {
@@ -43,14 +46,14 @@ interface EnrichResponse {
   sources: Record<string, "ai" | "ml" | "rule">;
 }
 
-const WIZARD_STEPS = ["Fotoğraflar", "Bilgiler", "Fiyat", "Yayınla"];
+const WIZARD_STEPS = ["Fotoğraflar", "Ürün bilgileri", "Kategori", "Durum ve kusurlar", "Fiyat ve kargo", "Önizleme"];
 const MAX_PRODUCT_IMAGES = 8;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const ALLOWED_VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
 
-export default function NewProductForm() {
+export default function NewProductForm({ vendorId }: { vendorId: number }) {
   const router = useRouter();
   // bkz. kullanıcı isteği: "bireysel satıcılar ürün yüklerken hem mobilde
   // hem de desktopda step step ilerlesin en son yayınla diyene kadar" -
@@ -59,6 +62,10 @@ export default function NewProductForm() {
   // sadece render farklı).
   const isIndividual = useIsIndividualVendor();
   const [step, setStep] = useState(0);
+  const [wallet, setWallet] = useState<import("@/lib/types").VendorWallet | null>(null);
+  useEffect(() => {
+    if (isIndividual) fetchJson<import("@/lib/types").VendorWallet>("/vendor/wallet").then(setWallet).catch(() => setWallet(null));
+  }, [isIndividual]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoryId, setCategoryId] = useState<number | "">("");
   const [name, setName] = useState("");
@@ -66,6 +73,7 @@ export default function NewProductForm() {
   const [slugTouched, setSlugTouched] = useState(false);
   const [description, setDescription] = useState("");
   const [brand, setBrand] = useState("");
+  const [packageUnits, setPackageUnits] = useState(1);
   const [basePrice, setBasePrice] = useState("");
   const [compareAtPrice, setCompareAtPrice] = useState("");
   // bkz. denetim raporu madde 1: "Ürün kondisyonu zorunlu olmalı" - artık
@@ -108,12 +116,53 @@ export default function NewProductForm() {
   const [aiFacts, setAiFacts] = useState<Record<string, string>>({});
   const [aiResult, setAiResult] = useState<EnrichResponse | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [draftNotice, setDraftNotice] = useState("");
+  const [photoError, setPhotoError] = useState("");
+  const submission = useRef(false);
+  const savedProduct = useRef<VendorProduct | null>(null);
+  const [savedDraftId, setSavedDraftId] = useState<number | null>(null);
+  const [savedPhotos, setSavedPhotos] = useState<Set<File>>(() => new Set());
+  const uploadedPhotos = useRef(new Map<File, number>());
+  const uploadedExtras = useRef(new Set<File>());
+
+  useEffect(() => {
+    if (!isIndividual) return;
+    let active = true;
+    readListingDraft(vendorId).then((draft) => {
+      if (!draft || !active) return;
+      const stage = (file: File) => ({ file, url: URL.createObjectURL(file) });
+      setStep(draft.step);
+      setName(draft.name); setSlug(draft.slug); setCategoryId(draft.categoryId);
+      setCondition(draft.condition); setDescription(draft.description); setBrand(draft.brand);
+      setBasePrice(draft.basePrice); setCompareAtPrice(draft.compareAtPrice); setAiFacts(draft.facts);
+      setImages(draft.files.map(stage)); setVideo(draft.video); setHasDefect(draft.hasDefect);
+      setDefectDescription(draft.defectDescription); setDefectPhoto(draft.defectFile ? stage(draft.defectFile) : null);
+      setWeightGrams(draft.dimensions[0]); setWidthCm(draft.dimensions[1]);
+      setHeightCm(draft.dimensions[2]); setLengthCm(draft.dimensions[3]);
+      setDraftNotice("Bu cihazdaki taslak açıldı.");
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [isIndividual, vendorId]);
+
+  async function saveOnDevice() {
+    try {
+      await saveListingDraft(vendorId, {
+        step, name, slug, categoryId, condition, description, brand, basePrice, compareAtPrice,
+        facts: aiFacts, files: images.map((image) => image.file), video, hasDefect, defectDescription,
+        defectFile: defectPhoto?.file ?? null, dimensions: [weightGrams, widthCm, heightCm, lengthCm],
+      });
+      setDraftNotice("Taslak bu cihazda kaydedildi. Ürün ekle ekranından devam edebilirsiniz.");
+    } catch {
+      setDraftNotice("Taslak bu cihazda kaydedilemedi.");
+    }
+  }
+
 
   // Kategoriler yalnızca admin tarafından yönetilir - satıcı yeni kategori
   // OLUŞTURAMAZ (aksi halde her mağaza keyfine göre kategori açardı). Sadece
   // mevcut kategorilerden seçilir.
   useEffect(() => {
-    fetchJson<Category[]>("/categories").then(setCategories);
+    fetchJson<Category[]>("/categories").then(setCategories).catch(() => setError("Kategoriler yüklenemedi. Sayfayı yenileyip tekrar deneyin."));
   }, []);
 
   // bkz. denetim raporu: "Marka yönetimi" - admin onaylı markalar
@@ -130,19 +179,19 @@ export default function NewProductForm() {
     const selected = Array.from(files);
     const invalidType = selected.find((file) => !ALLOWED_IMAGE_TYPES.has(file.type));
     if (invalidType) {
-      setError(`${invalidType.name}: yalnız JPG, PNG, WebP veya GIF yükleyebilirsiniz.`);
+      setPhotoError(`${invalidType.name}: yalnız JPG, PNG, WebP veya GIF yükleyebilirsiniz.`);
       return;
     }
     const tooLarge = selected.find((file) => file.size > MAX_IMAGE_BYTES);
     if (tooLarge) {
-      setError(`${tooLarge.name}: görsel en fazla 12 MB olabilir.`);
+      setPhotoError(`${tooLarge.name}: görsel en fazla 12 MB olabilir.`);
       return;
     }
     if (images.length + selected.length > MAX_PRODUCT_IMAGES) {
-      setError(`Bir ürüne en fazla ${MAX_PRODUCT_IMAGES} görsel ekleyebilirsiniz.`);
+      setPhotoError(`Bir ürüne en fazla ${MAX_PRODUCT_IMAGES} görsel ekleyebilirsiniz.`);
       return;
     }
-    setError(null);
+    setPhotoError("");
     const next = selected.map((file) => ({ file, url: URL.createObjectURL(file) }));
     setImages((prev) => [...prev, ...next]);
     if (imageInputRef.current) imageInputRef.current.value = "";
@@ -183,6 +232,16 @@ export default function NewProductForm() {
     setError(null);
     if (defectPhoto) URL.revokeObjectURL(defectPhoto.url);
     setDefectPhoto({ file, url: URL.createObjectURL(file) });
+  }
+
+  function moveImage(from: number, to: number) {
+    setImages((current) => {
+      const next = [...current];
+      const [image] = next.splice(from, 1);
+      if (!image) return current;
+      next.splice(to, 0, image);
+      return next;
+    });
   }
 
   function removeImage(index: number) {
@@ -256,6 +315,9 @@ export default function NewProductForm() {
     for (const [factKey, label] of mappings) {
       const value = aiFacts[factKey]?.trim();
       if (value) result[label] = value;
+    }
+    for (const [key, value] of Object.entries(aiFacts)) {
+      if (key.startsWith("feature:") && value.trim()) result[key.slice(8)] = value.trim();
     }
     return Object.keys(result).length > 0 ? result : undefined;
   }
@@ -350,9 +412,16 @@ export default function NewProductForm() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    const submitter = (e.nativeEvent as SubmitEvent).submitter;
+    const saveDraft = submitter instanceof HTMLButtonElement && submitter.value === "draft";
     // Sihirbazda ara adımlarda Enter'a basılırsa formu erken göndermesin -
     // sadece son adımda ("Yayınla") gerçekten gönderilir.
     if (isIndividual && step !== WIZARD_STEPS.length - 1) return;
+    await saveProduct(saveDraft);
+  }
+
+  async function saveProduct(saveDraft: boolean) {
+    if (submission.current) return;
     if (!categoryId) {
       setError("Lütfen bir kategori seçin");
       return;
@@ -373,10 +442,31 @@ export default function NewProductForm() {
       setError("Lütfen stok adedi girin veya en az bir renk/stok satırı ekleyin.");
       return;
     }
+    // bkz. listeleme denetimi PL-11: önceden rengi boş satırlar sessizce
+    // atlanıyordu (yalnız bedenli seçenekler kayboluyor, ürün stok 0 ile
+    // oluşuyordu). Artık beden VEYA renk yeterli; ikisi de boş satır ve aynı
+    // beden+renk tekrarı ürün oluşturulmadan önce reddedilir.
+    if (!isIndividual && colorRows.length > 0) {
+      if (colorRows.some((row) => !row.color.trim() && !row.size.trim())) {
+        setError("Her seçenek satırına beden veya renkten en az birini yazın (boş satırları silin).");
+        return;
+      }
+      const seenKeys = new Set<string>();
+      for (const row of colorRows) {
+        const key = `${row.size.trim().toLocaleLowerCase("tr-TR")}|${row.color.trim().toLocaleLowerCase("tr-TR")}`;
+        if (seenKeys.has(key)) {
+          setError(`Aynı seçenek iki kez girilmiş: ${[row.size.trim(), row.color.trim()].filter(Boolean).join(" / ")}`);
+          return;
+        }
+        seenKeys.add(key);
+      }
+    }
+    submission.current = true;
     setLoading(true);
     setError(null);
+    setPhotoError("");
     try {
-      const product = await mutateJson<VendorProduct>("/vendor/products", "POST", {
+      const fields = {
         categoryId,
         name,
         slug,
@@ -387,6 +477,7 @@ export default function NewProductForm() {
         hasDefect,
         defectDescription: hasDefect ? defectDescription : undefined,
         basePrice: Number(basePrice),
+        ...(!isIndividual ? { packageUnits } : {}),
         compareAtPrice: compareAtPrice ? Number(compareAtPrice) : undefined,
         isSecondHand: isIndividual ? isSecondHandCondition(condition) : false,
         stock: !isIndividual && colorRows.length === 0 ? Number(plainStock) : undefined,
@@ -395,23 +486,28 @@ export default function NewProductForm() {
         widthCm: widthCm !== "" ? Number(widthCm) : undefined,
         heightCm: heightCm !== "" ? Number(heightCm) : undefined,
         lengthCm: lengthCm !== "" ? Number(lengthCm) : undefined,
-      });
+      };
+      const product = savedProduct.current
+        ? await mutateJson<VendorProduct>(`/vendor/products/${savedProduct.current.id}`, "PATCH", fields)
+        : await mutateJson<VendorProduct>("/vendor/products", "POST", fields);
+      savedProduct.current = product;
+      setSavedDraftId(product.id);
       const setupFailures: string[] = [];
 
-      // Renk/stok satırları girildiyse, ürün oluştuktan sonra her biri ayrı
+      // Renk/beden satırları girildiyse, ürün oluştuktan sonra her biri ayrı
       // bir varyant olarak kaydedilir (mevcut /vendor/products/{id}/variants
-      // uç noktası, bkz. edit-product.tsx aynı desen). Renk boş bırakılan
-      // satırlar atlanır.
+      // uç noktası, bkz. edit-product.tsx aynı desen). Satırlar yukarıda
+      // doğrulandı: her birinde beden veya renk var (bkz. PL-11).
       for (const row of colorRows) {
-        if (!row.color.trim()) continue;
+        const label = [row.size.trim(), row.color.trim()].filter(Boolean).join(" / ");
         try {
           await mutateJson(`/vendor/products/${product.id}/variants`, "POST", {
-            color: row.color.trim(),
+            color: row.color.trim() || undefined,
             size: row.size.trim() || undefined,
             stock: Number(row.stock) || 0,
           });
         } catch {
-          setupFailures.push(`${row.color.trim()} varyantı`);
+          setupFailures.push(`${label} varyantı`);
         }
       }
 
@@ -420,17 +516,21 @@ export default function NewProductForm() {
       // tekrar deneyebilir.
       for (let i = 0; i < images.length; i++) {
         setUploadStatus(`Görsel yükleniyor ${i + 1}/${images.length}...`);
+        if (uploadedPhotos.current.has(images[i].file)) continue;
         try {
-          await uploadFile(`/vendor/products/${product.id}/images`, images[i].file);
+          const uploaded = await uploadFile<{ id: number }>(`/vendor/products/${product.id}/images`, images[i].file);
+          uploadedPhotos.current.set(images[i].file, uploaded.id);
+          setSavedPhotos((files) => new Set(files).add(images[i].file));
         } catch {
           setupFailures.push(`${i + 1}. ürün görseli`);
         }
       }
 
-      if (video) {
+      if (video && !uploadedExtras.current.has(video)) {
         setUploadStatus("Video yükleniyor...");
         try {
           await uploadFile(`/vendor/products/${product.id}/video`, video);
+          uploadedExtras.current.add(video);
         } catch {
           setupFailures.push("ürün videosu");
         }
@@ -439,17 +539,26 @@ export default function NewProductForm() {
       // bkz. denetim raporu madde 2: kusur fotoğrafı, genel görsel yükleme
       // ucuna isDefectPhoto=true sorgu parametresiyle gönderilir (bkz.
       // vendor-products.routes.ts) - ayrı bir endpoint gerekmedi.
-      if (hasDefect && defectPhoto) {
+      if (hasDefect && defectPhoto && !uploadedExtras.current.has(defectPhoto.file)) {
         setUploadStatus("Kusur fotoğrafı yükleniyor...");
         try {
           await uploadFile(`/vendor/products/${product.id}/images?isDefectPhoto=true`, defectPhoto.file);
+          uploadedExtras.current.add(defectPhoto.file);
         } catch {
           setupFailures.push("kusur fotoğrafı");
         }
       }
 
-      images.forEach((img) => URL.revokeObjectURL(img.url));
-      if (defectPhoto) URL.revokeObjectURL(defectPhoto.url);
+      if (isIndividual && setupFailures.length > 0) {
+        setPhotoError(`Yüklenemedi: ${setupFailures.join(", ")}. Yüklenen dosyalar taslakta saklandı.`);
+        setStep(0);
+        return;
+      }
+      if (isIndividual && images.length > 1) {
+        const imageIds = images.map((image) => uploadedPhotos.current.get(image.file)!);
+        await mutateJson(`/vendor/products/${product.id}/images/order`, "PATCH", { imageIds });
+        await mutateJson(`/vendor/products/${product.id}/images/${imageIds[0]}/primary`, "POST", {});
+      }
 
       // Ürün çok adımlı kurulum sırasında her zaman taslak başlar. Herhangi
       // bir medya/varyant yüklemesi yarıda kaldıysa eksik ürün otomatik
@@ -461,12 +570,17 @@ export default function NewProductForm() {
         return;
       }
 
-      if (isIndividual) {
+      if (isIndividual && !saveDraft) {
         await mutateJson(`/vendor/products/${product.id}`, "PATCH", { status: "pending" });
       }
+      if (isIndividual) await clearListingDraft(vendorId).catch(() => {});
+      images.forEach((img) => URL.revokeObjectURL(img.url));
+      if (defectPhoto) URL.revokeObjectURL(defectPhoto.url);
       router.push(`/satici/panel/urunler/${product.id}`);
     } catch (err) {
       setError(err instanceof ClientApiError ? err.message : "Ürün oluşturulamadı");
+    } finally {
+      submission.current = false;
       setLoading(false);
       setUploadStatus(null);
     }
@@ -474,42 +588,46 @@ export default function NewProductForm() {
 
   const imagesBlock = (
     <div className="fg">
-      <label>Ürün Görselleri</label>
+      <label htmlFor="listing-images">Ürün fotoğrafları</label>
+      {photoError && <div role="alert">
+        <p>{photoError}</p>
+        {savedDraftId && <button type="button" className="btn btn-sec" disabled={loading} onClick={() => void saveProduct(true)}>Yüklemeyi tekrar dene</button>}
+        {savedDraftId && <Link className="btn btn-sec" href={`/satici/panel/urunler/${savedDraftId}`}>Kaydedilen taslağı aç</Link>}
+      </div>}
       <div className="file-drop">
         <input
+          id="listing-images"
           ref={imageInputRef}
           type="file"
           accept="image/jpeg,image/png,image/webp,image/gif"
           multiple
           onChange={(e) => handleAddImages(e.target.files)}
         />
-        <i className="fas fa-images" />
-        <p>Görsel seçmek için tıklayın veya sürükleyin</p>
-        <small>JPG, PNG, WEBP, GIF · en fazla 8 görsel / görsel başına 12MB · ilki vitrin görseli olur</small>
+        <i className="fas fa-images" aria-hidden="true" />
+        <p>Galeriden fotoğraf seç</p>
+        <small>En fazla 8 fotoğraf, her biri en fazla 12 MB</small>
       </div>
+      <label className="btn btn-sec product-photo-camera">
+        Fotoğraf çek
+        <input className="product-camera-input" type="file" accept="image/*" capture="environment" onChange={(e) => {
+          handleAddImages(e.target.files);
+          e.target.value = "";
+        }} />
+      </label>
       {images.length > 0 && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 12 }}>
+        <div className="product-photo-grid">
           {images.map((img, i) => (
-            <div key={img.url} style={{ position: "relative", width: 92 }}>
+            <div className="product-photo" key={img.url}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={img.url}
-                alt=""
-                style={{ width: 92, height: 92, objectFit: "cover", borderRadius: 10, border: i === 0 ? "2px solid var(--pr)" : "1px solid var(--br)" }}
-              />
-              {i === 0 && (
-                <span style={{ position: "absolute", top: 4, left: 4, background: "var(--pr)", color: "#fff", fontSize: 9, fontWeight: 700, padding: "2px 6px", borderRadius: 6 }}>
-                  Vitrin
-                </span>
+              <img src={img.url} alt={`Ürün fotoğrafı ${i + 1}`} />
+              {i === 0 ? <span className="st st-info">Kapak fotoğrafı</span> : (
+                <button type="button" className="btn btn-sec btn-sm" onClick={() => moveImage(i, 0)}>Kapak yap</button>
               )}
-              <button
-                type="button"
-                onClick={() => removeImage(i)}
-                title="Kaldır"
-                style={{ position: "absolute", top: 4, right: 4, width: 20, height: 20, borderRadius: "50%", background: "rgba(226,59,82,.9)", color: "#fff", border: "none", cursor: "pointer", fontSize: 12, lineHeight: 1, display: "flex", alignItems: "center", justifyContent: "center" }}
-              >
-                ×
-              </button>
+              <div className="product-photo-actions">
+                <button type="button" className="btn btn-sec btn-sm" disabled={loading || i === 0} aria-label={`${i + 1}. fotoğrafı sola taşı`} onClick={() => moveImage(i, i - 1)}>←</button>
+                <button type="button" className="btn btn-sec btn-sm" disabled={loading || i === images.length - 1} aria-label={`${i + 1}. fotoğrafı sağa taşı`} onClick={() => moveImage(i, i + 1)}>→</button>
+                <button type="button" className="btn btn-danger btn-sm" aria-label={`${i + 1}. fotoğrafı kaldır`} disabled={loading || savedPhotos.has(img.file)} onClick={() => removeImage(i)}>Sil</button>
+              </div>
             </div>
           ))}
         </div>
@@ -569,8 +687,8 @@ export default function NewProductForm() {
   // bkz. denetim raporu madde 1: her iki satıcı tipinde de zorunlu.
   const conditionBlock = (
     <div className="fg">
-      <label>Ürün Durumu</label>
-      <select className="fi" required value={condition} onChange={(e) => setCondition(e.target.value as ProductCondition)}>
+      <label htmlFor="new-listing-condition">Ürün Durumu</label>
+      <select id="new-listing-condition" className="fi" required value={condition} onChange={(e) => setCondition(e.target.value as ProductCondition)}>
         <option value="">Seçin...</option>
         {PRODUCT_CONDITIONS.map((c) => (
           <option key={c.value} value={c.value}>
@@ -610,7 +728,7 @@ export default function NewProductForm() {
           </div>
           {defectPhoto && (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={defectPhoto.url} alt="" style={{ width: 92, height: 92, objectFit: "cover", borderRadius: 10, border: "1px solid var(--br)" }} />
+            <img src={defectPhoto.url} alt="" style={{ width: 92, height: 92, objectFit: "contain", borderRadius: 10, border: "1px solid var(--br)" }} />
           )}
         </div>
       )}
@@ -625,8 +743,8 @@ export default function NewProductForm() {
         </div>
         <form className="fc" style={{ padding: "20px" }} onSubmit={handleSubmit}>
           <div className="fg">
-            <label>Kategori</label>
-            <select className="fi" required value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
+            <label htmlFor="new-listing-category">Kategori</label>
+            <select id="new-listing-category" className="fi" required value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
               <option value="">Seçin...</option>
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -636,20 +754,23 @@ export default function NewProductForm() {
             </select>
           </div>
           <div className="fg">
-            <label>Ürün Adı</label>
-            <input className="fi" required maxLength={200} value={name} onChange={(e) => handleNameChange(e.target.value)} />
+            <label htmlFor="new-listing-name">Ürün Adı</label>
+            <input id="new-listing-name" className="fi" required maxLength={200} value={name} onChange={(e) => handleNameChange(e.target.value)} />
           </div>
           <div className="fg">
-            <label>Ürün Adresi</label>
-            <input
+            <label htmlFor="new-listing-slug">Ürün Adresi</label>
+            <input id="new-listing-slug"
               className="fi"
-              required
               value={slug}
               onChange={(e) => {
                 setSlugTouched(true);
                 setSlug(slugify(e.target.value));
               }}
             />
+            {/* bkz. listeleme denetimi PL-10: adres sunucuda kesinleşir. */}
+            <small style={{ color: "var(--tx3)" }}>
+              Boş bırakırsanız ürün adından oluşturulur; başka bir üründe kullanılıyorsa sonuna otomatik kısa bir ek eklenir.
+            </small>
           </div>
           <details className="fg" style={{ border: "1px solid var(--br)", borderRadius: 10, padding: 12 }}>
             <summary style={{ cursor: "pointer", fontWeight: 700 }}>AI katalog brifi (önerilir)</summary>
@@ -701,8 +822,8 @@ export default function NewProductForm() {
           </div>
           <div className="row2">
             <div className="fg">
-              <label>Marka</label>
-              <input className="fi" list="brand-suggestions" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Opsiyonel" />
+              <label htmlFor="new-listing-brand">Marka</label>
+              <input id="new-listing-brand" className="fi" list="brand-suggestions" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Opsiyonel" />
               <datalist id="brand-suggestions">
                 {brandSuggestions.map((b) => (
                   <option key={b} value={b} />
@@ -710,23 +831,32 @@ export default function NewProductForm() {
               </datalist>
             </div>
             <div className="fg">
-              <label>Fiyat (₺)</label>
-              <input className="fi" type="number" required min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
+              <label>Paket başına parça<input className="fi" type="number" min={1} max={100} value={packageUnits} onChange={(event) => setPackageUnits(Number(event.target.value))} /></label>
+              <label htmlFor="new-listing-price">Fiyat (₺)</label>
+              <input id="new-listing-price" className="fi" type="number" required min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
             </div>
           </div>
           <div className="fg">
-            <label>İndirimli Fiyat (₺)</label>
-            <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+            {/* bkz. listeleme denetimi PL-12: indirimden önceki (üstü çizili)
+                fiyat - indirimli satış fiyatı değil. */}
+            <label htmlFor="new-listing-compare-price">Eski Fiyat (üstü çizili) (₺)</label>
+            <input id="new-listing-compare-price" className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+            <small style={{ color: "var(--tx3)" }}>
+              Sadece indirim göstermek istiyorsanız ürünün önceki satış fiyatını yazın (satış fiyatından yüksek, en fazla 5 katı).
+            </small>
           </div>
 
+              <CategoryFeatureFields categoryId={categoryId} values={Object.fromEntries(Object.entries(aiFacts).filter(([key]) => key.startsWith("feature:")).map(([key, value]) => [key.slice(8), value]))}
+                update={(key, value) => updateAiFact(`feature:${key}`, value)} />
           {shippingBlock}
           {conditionBlock}
           {defectBlock}
 
           <div className="fg">
-            <label>Renkler &amp; Stok</label>
+            <label>Renk / Beden &amp; Stok</label>
             {colorRows.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }}>
+                <small style={{ color: "var(--tx3)" }}>Her satıra beden, renk ya da ikisini birden yazabilirsiniz.</small>
                 {colorRows.map((row) => (
                   <div key={row.key} className="row4" style={{ alignItems: "flex-end" }}>
                     <div className="fg">
@@ -735,10 +865,10 @@ export default function NewProductForm() {
                     </div>
                     <div className="fg">
                       <label>Beden</label>
-                      <input className="fi" value={row.size} onChange={(e) => updateColorRow(row.key, "size", e.target.value)} placeholder="Opsiyonel" />
+                      <input className="fi" value={row.size} onChange={(e) => updateColorRow(row.key, "size", e.target.value)} placeholder="ör. M" />
                     </div>
                     <div className="fg">
-                      <label>Stok</label>
+                      <label>{packageUnits > 1 ? "Stok (paket)" : "Stok"}</label>
                       <input className="fi" type="number" min={0} value={row.stock} onChange={(e) => updateColorRow(row.key, "stock", e.target.value)} />
                     </div>
                     <button type="button" className="btn btn-danger btn-sm" onClick={() => removeColorRow(row.key)}>
@@ -750,14 +880,14 @@ export default function NewProductForm() {
             )}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <button type="button" className="btn btn-sec btn-sm" onClick={addColorRow}>
-                <i className="fas fa-plus" /> Renk Ekle
+                <i className="fas fa-plus" /> Renk / Beden Ekle
               </button>
               {colorRows.length > 0 && <span style={{ fontSize: "0.85rem", color: "var(--tx3)" }}>Toplam Stok: {totalStock}</span>}
             </div>
             {colorRows.length === 0 && (
               <div style={{ marginTop: 10 }}>
-                <label>Stok Adedi</label>
-                <input className="fi" type="number" min={1} required value={plainStock} onChange={(e) => setPlainStock(e.target.value)} placeholder="ör. 20" />
+                <label htmlFor="new-listing-stock">{packageUnits > 1 ? "Stok (paket)" : "Stok Adedi"}</label>
+                <input id="new-listing-stock" className="fi" type="number" min={1} required value={plainStock} onChange={(e) => setPlainStock(e.target.value)} placeholder="ör. 20" />
                 <small style={{ color: "var(--tx3)" }}>Hiç renk eklemezseniz ürün tek seçenek olarak satılır, stok adedi girmeniz zorunludur.</small>
               </div>
             )}
@@ -810,7 +940,8 @@ export default function NewProductForm() {
           {imagesBlock}
           {videoBlock}
 
-          {error && <p style={{ color: "var(--er)", fontSize: "0.85rem" }}>{error}</p>}
+          <p className="listing-upload-status" role="status">{uploadStatus}</p>
+        {error && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem" }}>{error}</p>}
           <button className="btn btn-pr" type="submit" disabled={loading} style={{ alignSelf: "flex-start" }}>
             {loading ? uploadStatus ?? "Kaydediliyor..." : "Ürünü Oluştur"}
           </button>
@@ -820,15 +951,19 @@ export default function NewProductForm() {
   }
 
   // --- Bireysel satıcı: adım adım sihirbaz ---
-  const canAdvance =
-    step === 0
-      ? images.length > 0
-      : step === 1
-        ? categoryId !== "" && name.trim().length > 1 && condition !== ""
-        : step === 2
-          ? basePrice !== "" && Number(basePrice) > 0
-          : true;
+  const canAdvance = [
+    images.length > 0,
+    name.trim().length > 1,
+    categoryId !== "",
+    condition !== "" && (!hasDefect || Boolean(defectDescription.trim())),
+    Number(basePrice) > 0,
+    true,
+  ][step];
   const categoryName = categories.find((c) => c.id === categoryId)?.name;
+  const selectedCategory = categories.find(category => category.id === categoryId);
+  const parent = categories.find(category => category.id === selectedCategory?.parentId);
+  const commission = wallet?.commissionOverride ?? wallet?.commissionTable?.find(row =>
+    row.slug === selectedCategory?.slug || row.slug === parent?.slug || row.slug === null)?.rate;
   const isLastStep = step === WIZARD_STEPS.length - 1;
 
   return (
@@ -839,7 +974,7 @@ export default function NewProductForm() {
 
       <div className="wizard-steps">
         {WIZARD_STEPS.map((label, i) => (
-          <div key={label} className={`wizard-step${i === step ? " active" : ""}${i < step ? " done" : ""}`}>
+          <div key={label} aria-current={i === step ? "step" : undefined} className={`wizard-step${i === step ? " active" : ""}${i < step ? " done" : ""}`}>
             <span className="wizard-step-dot">{i < step ? <i className="fas fa-check" /> : i + 1}</span>
             <span className="wizard-step-label">{label}</span>
           </div>
@@ -858,32 +993,13 @@ export default function NewProductForm() {
           {step === 1 && (
             <>
               <div className="fg">
-                <label>Kategori</label>
-                <select className="fi" required value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
-                  <option value="">Seçin...</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                <label htmlFor="new-listing-name">Ürün Adı</label>
+                <input id="new-listing-name" className="fi" required maxLength={200} value={name} onChange={(e) => handleNameChange(e.target.value)} placeholder="ör. Çiçek Desenli Yazlık Elbise" />
               </div>
               <div className="fg">
-                <label>Ürün Adı</label>
-                <input className="fi" required maxLength={200} value={name} onChange={(e) => handleNameChange(e.target.value)} placeholder="ör. Çiçek Desenli Yazlık Elbise" />
+                <label htmlFor="new-listing-brand">Marka</label>
+                <input id="new-listing-brand" className="fi" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Opsiyonel" />
               </div>
-              <div className="fg">
-                <label>Marka</label>
-                <input className="fi" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Opsiyonel" />
-              </div>
-              {conditionBlock}
-              <div className="row2">
-                <div className="fg"><label>Beden</label><input className="fi" value={aiFacts.size ?? ""} onChange={(e) => updateAiFact("size", e.target.value)} placeholder="ör. M / 38" /></div>
-                <div className="fg"><label>Renk</label><input className="fi" value={aiFacts.color ?? ""} onChange={(e) => updateAiFact("color", e.target.value)} placeholder="ör. lacivert" /></div>
-                <div className="fg"><label>Materyal</label><input className="fi" value={aiFacts.material ?? ""} onChange={(e) => updateAiFact("material", e.target.value)} placeholder="Yalnız etikette yazıyorsa" /></div>
-              </div>
-              <div className="fg"><label>Kullanım bilgisi</label><input className="fi" value={aiFacts.usage ?? ""} onChange={(e) => updateAiFact("usage", e.target.value)} placeholder="ör. iki kez kullanıldı" /></div>
-              {defectBlock}
               <div className="fg">
                 <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <span>Açıklama</span>
@@ -902,22 +1018,61 @@ export default function NewProductForm() {
               </div>
             </>
           )}
-
           {step === 2 && (
             <>
               <div className="fg">
-                <label>Fiyat (₺)</label>
-                <input className="fi" type="number" required min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} placeholder="0.00" />
+                <label htmlFor="new-listing-category">Kategori</label>
+                <select id="new-listing-category" className="fi" required value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))}>
+                  <option value="">Seçin...</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <CategoryFeatureFields categoryId={categoryId} values={Object.fromEntries(Object.entries(aiFacts).filter(([key]) => key.startsWith("feature:")).map(([key, value]) => [key.slice(8), value]))}
+                update={(key, value) => updateAiFact(`feature:${key}`, value)} />
+              <div className="row2">
+                <div className="fg"><label>Beden</label><input className="fi" value={aiFacts.size ?? ""} onChange={(e) => updateAiFact("size", e.target.value)} placeholder="ör. M / 38" /></div>
+                <div className="fg"><label>Renk</label><input className="fi" value={aiFacts.color ?? ""} onChange={(e) => updateAiFact("color", e.target.value)} placeholder="ör. lacivert" /></div>
+                <div className="fg"><label>Materyal</label><input className="fi" value={aiFacts.material ?? ""} onChange={(e) => updateAiFact("material", e.target.value)} placeholder="Yalnız etikette yazıyorsa" /></div>
+              </div>
+            </>
+          )}
+          {step === 3 && (
+            <>
+              {conditionBlock}
+              <div className="fg"><label>Kullanım bilgisi</label><input className="fi" value={aiFacts.usage ?? ""} onChange={(e) => updateAiFact("usage", e.target.value)} placeholder="ör. iki kez kullanıldı" /></div>
+              {defectBlock}
+            </>
+          )}
+
+          {step === 4 && (
+            <>
+              <div className="fg">
+                <label htmlFor="new-listing-price">Fiyat (₺)</label>
+                <input id="new-listing-price" className="fi" type="number" required min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} placeholder="0.00" />
               </div>
               <div className="fg">
-                <label>İndirimli Fiyat (₺)</label>
-                <input className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+                {/* bkz. listeleme denetimi PL-12 */}
+                <label htmlFor="new-listing-compare-price">Eski Fiyat (üstü çizili) (₺)</label>
+                <input id="new-listing-compare-price" className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+                <small style={{ color: "var(--tx3)" }}>
+                  İndirim göstermek istiyorsanız ürünün önceki fiyatını yazın; satış fiyatından yüksek olmalı.
+                </small>
               </div>
               {shippingBlock}
             </>
           )}
 
-          {step === 3 && (
+          {step === 4 && commission != null && Number(basePrice) > 0 && (
+            <p role="status">%{commission} komisyon sonrası tahmini tutar
+              {" "}{(Number(basePrice) * (1 - commission / 100)).toLocaleString("tr-TR", {style: "currency", currency: "TRY"})}.
+              Kargo ve diğer kesintiler hariç.
+            </p>
+          )}
+          {step === 5 && (
             <div className="wizard-preview">
               {images[0] && (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -934,24 +1089,29 @@ export default function NewProductForm() {
                   <span className="st st-muted">{images.length} fotoğraf</span>
                 </div>
                 <p className="wizard-preview-hint">
-                  Her şey doğru görünüyorsa <strong>Yayınla</strong>ya bas - ürünün admin onayından sonra sitede
-                  görünür.
+                  Ürün bilgilerini kontrol edin. Onaya gönderilen ilan, yönetici onayından sonra görünür.
                 </p>
               </div>
             </div>
           )}
         </div>
 
-        {error && <p style={{ color: "var(--er)", fontSize: "0.85rem", padding: "0 20px" }}>{error}</p>}
+        <p className="listing-upload-status" role="status">{uploadStatus}</p>
+        {error && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", padding: "0 20px" }}>{error}</p>}
 
+        {draftNotice && <p className="listing-upload-status" role="status">{draftNotice}</p>}
         <div className="wizard-nav">
+          {!isLastStep && <button type="button" className="btn btn-sec" disabled={loading} onClick={() => void saveOnDevice()}>Bu cihazda taslağı kaydet</button>}
           <button type="button" className="btn btn-sec" onClick={() => setStep((s) => s - 1)} disabled={step === 0 || loading}>
             <i className="fas fa-arrow-left" /> Geri
           </button>
           {isLastStep ? (
-            <button type="submit" className="btn btn-pr btn-lg" disabled={loading}>
-              {loading ? uploadStatus ?? "Yayınlanıyor..." : "Yayınla"}
-            </button>
+            <div className="wizard-submit-actions">
+              <button type="submit" className="btn btn-sec" value="draft" disabled={loading}>Taslak kaydet</button>
+              <button type="submit" className="btn btn-pr btn-lg" disabled={loading}>
+                {loading ? uploadStatus ?? "Kaydediliyor..." : "Onaya gönder"}
+              </button>
+            </div>
           ) : (
             <button type="button" className="btn btn-pr" onClick={() => setStep((s) => s + 1)} disabled={!canAdvance}>
               İleri <i className="fas fa-arrow-right" />

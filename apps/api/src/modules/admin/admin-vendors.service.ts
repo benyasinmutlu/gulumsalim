@@ -1,6 +1,8 @@
 import { reindexVendorProducts } from "../catalog/search-index.service";
 import { notifyVendorActivated } from "../notifications/vendor-activation-notification.service";
-import { findVendorById } from "../vendors/vendor.repository";
+import { findVendorById, updateVendorProfile } from "../vendors/vendor.repository";
+import { isAcceptableVendorTaxId } from "../../lib/tckn";
+import { createNotification } from "../notifications/notifications.repository";
 import { deleteVendorIfNoBusinessHistory, updateVendorStatus } from "./admin-vendors.repository";
 
 const ACTION_STATUS = {
@@ -14,6 +16,13 @@ export class VendorNotFoundError extends Error {}
 export class VendorHasBusinessHistoryError extends Error {}
 export class VendorProfileIncompleteError extends Error {}
 export class VendorStatusChangedError extends Error {}
+// bkz. mağaza denetimi VB-15: "activate" kendi isteğiyle kapatılmış (closed)
+// ya da henüz onaylanmamış (pending) bir hesabı canlandırabiliyordu; kapalı
+// bir hesap önce askıya alınıp sonra aktifleştirilerek de aynı sonuca
+// ulaşılabiliyordu.
+export class VendorActionNotAllowedError extends Error {}
+
+const ACTIVATABLE_STATUSES = ["suspended", "banned"] as const;
 
 // bkz. kullanıcı isteği: "vergi/tckn no'su email'i telefon no'su adresi
 // olmayan satıcılar satış yapamaz" - satıcı "active" duruma SADECE bu dört
@@ -36,15 +45,63 @@ async function assertVendorReadyToSell(vendorId: number) {
 export async function applyVendorAction(vendorId: number, action: keyof typeof ACTION_STATUS) {
   const before = await findVendorById(vendorId);
   if (!before) throw new VendorNotFoundError();
+  if (action === "activate" && !(ACTIVATABLE_STATUSES as readonly string[]).includes(before.status)) {
+    throw new VendorActionNotAllowedError("Yalnızca askıya alınmış veya yasaklanmış satıcılar yeniden aktif edilebilir");
+  }
+  if ((action === "suspend" || action === "ban") && before.status === "closed") {
+    throw new VendorActionNotAllowedError("Kendi isteğiyle kapatılmış bir satıcı hesabının durumu değiştirilemez");
+  }
   if (ACTION_STATUS[action] === "active") await assertVendorReadyToSell(vendorId);
-  const updated = await updateVendorStatus(vendorId, ACTION_STATUS[action], action === "approve" ? "pending" : undefined);
+  const expectedStatus = action === "approve"
+    ? "pending"
+    : action === "activate"
+      ? ACTIVATABLE_STATUSES
+      : (["pending", "active", "suspended", "banned"] as const);
+  const updated = await updateVendorStatus(vendorId, ACTION_STATUS[action], expectedStatus);
   if (!updated) {
     if (action === "approve") throw new VendorStatusChangedError();
-    throw new VendorNotFoundError();
+    // Ön kontrol ile koşullu UPDATE arasında durum değişti (ya da satır yok).
+    const current = await findVendorById(vendorId);
+    if (!current) throw new VendorNotFoundError();
+    throw new VendorStatusChangedError();
   }
   if (action === "approve") await notifyVendorActivated(updated);
   reindexVendorProducts(vendorId).catch(() => {});
   return updated;
+}
+
+export class InvalidVendorTaxIdError extends Error {}
+
+type LegalIdentityInput = Partial<Record<"storeName" | "fullName" | "taxId" | "legalAddress", string>>;
+
+// bkz. mağaza denetimi VB-6: satıcının panelden değiştiremediği yasal kimlik
+// alanlarının admin düzeltmesi. Yalnız gerçekten değişen alanlar yazılır ve
+// döndürülür (denetim kaydı bunları listeler); satıcıya güvenlik bildirimi
+// gider; mağaza adı arama indeksinde de durduğu için ürünler yeniden indekslenir.
+export async function updateVendorLegalIdentity(vendorId: number, input: LegalIdentityInput) {
+  const before = await findVendorById(vendorId);
+  if (!before) throw new VendorNotFoundError();
+  const changes: LegalIdentityInput = {};
+  for (const field of ["storeName", "fullName", "taxId", "legalAddress"] as const) {
+    const value = input[field];
+    if (value !== undefined && value !== (before[field] ?? "")) changes[field] = value;
+  }
+  if (changes.taxId !== undefined && !isAcceptableVendorTaxId(before.vendorType, changes.taxId)) {
+    throw new InvalidVendorTaxIdError();
+  }
+  const changedFields = Object.keys(changes) as (keyof LegalIdentityInput)[];
+  if (changedFields.length === 0) return { before, updated: before, changedFields };
+
+  const updated = await updateVendorProfile(vendorId, changes);
+  createNotification(
+    vendorId,
+    "security",
+    "Yasal kimlik bilgileriniz güncellendi",
+    "Mağazanızın sözleşmelerde kullanılan kimlik bilgileri yönetici tarafından güncellendi. Bu işlem size ait değilse destek ekibimizle iletişime geçin.",
+    "/satici/panel/ayarlar",
+  ).catch(() => {});
+  if (changes.storeName !== undefined) reindexVendorProducts(vendorId).catch(() => {});
+  return { before, updated, changedFields };
 }
 
 export async function removeVendor(vendorId: number) {

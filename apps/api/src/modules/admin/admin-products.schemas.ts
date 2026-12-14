@@ -13,5 +13,6 @@ export const productListQuerySchema = z.object({
 });
 
 export const updateProductStatusSchema = z.object({
+  rejectionReason: z.string().trim().min(1).max(500).optional(),
   status: z.enum(["draft", "pending", "active", "inactive", "rejected"]),
 });

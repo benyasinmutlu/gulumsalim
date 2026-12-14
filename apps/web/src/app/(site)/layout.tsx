@@ -3,7 +3,6 @@ import SiteFooter from "../../components/site-footer";
 import { CategoryNavProvider } from "../../components/category-nav-context";
 import SiteFeedbackWidget from "../../components/site-feedback-widget";
 import CookieConsentBanner from "../../components/cookie-consent-banner";
-import MobileBottomNav from "../../components/mobile-bottom-nav";
 
 // Müşteri tarafı sayfalarının (anasayfa, ürün, sepet, giriş/kayıt, mağaza vb.)
 // ortak header/footer'ı burada - admin ve satıcı paneli bu route group'un
@@ -12,12 +11,13 @@ import MobileBottomNav from "../../components/mobile-bottom-nav";
 export default function SiteLayout({ children }: { children: React.ReactNode }) {
   return (
     <CategoryNavProvider>
+      <div className="shop-shell">
       <SiteNav />
-      <div className="site-mobile-nav-pad">{children}</div>
+      {children}
       <SiteFooter />
       <SiteFeedbackWidget />
       <CookieConsentBanner />
-      <MobileBottomNav />
+      </div>
     </CategoryNavProvider>
   );
 }

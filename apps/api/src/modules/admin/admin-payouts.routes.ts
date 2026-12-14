@@ -4,6 +4,7 @@ import { getPlatformFinanceStats, listProcessedPayouts, listVendorFinanceSummari
 import { listPayouts } from "./admin-payouts.repository";
 import { payoutIdParamsSchema, payoutStatusFilterSchema, processPayoutSchema } from "./admin-payouts.schemas";
 import { approvePayout, PayoutAlreadyProcessedError, PayoutNotFoundError, rejectPayout } from "./admin-payouts.service";
+import { isUniqueViolation } from "../../lib/pg-errors";
 
 const adminPayoutsRoutes: FastifyPluginAsync = async (app) => {
   app.get("/admin/payouts", { preHandler: app.requireAdmin }, async (request, reply) => {
@@ -36,6 +37,10 @@ const adminPayoutsRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof PayoutAlreadyProcessedError) {
         return reply.status(409).send({ error: { message: "Bu talep zaten işlenmiş" } });
+      }
+      // bkz. mağaza denetimi VB-12: aynı dekont/havale referansı ikinci kez girildi.
+      if (isUniqueViolation(err, "uniq_vendor_payout_transfer_reference")) {
+        return reply.status(409).send({ error: { message: "Bu dekont / havale referansı başka bir ödemede zaten kullanılmış" } });
       }
       throw err;
     }

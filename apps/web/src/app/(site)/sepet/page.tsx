@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import StorefrontProductImage from "@/components/storefront-product-image";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
-import type { CartResponse, SiteStats } from "@/lib/types";
+import { productUrl, type ProductListItem, type CartResponse, type SiteStats } from "@/lib/types";
 import { formatStatCount } from "@/lib/format-stat-count";
 
 function lineId(productId: number, variantId?: number) {
@@ -17,7 +18,9 @@ function formatMoney(n: number) {
 // gulumsalim.com'daki .cart-section / .cart-grid / .cart-item yapısının
 // birebir karşılığı.
 export default function CartPage() {
+  const [isGuest, setIsGuest] = useState(false);
   const [cart, setCart] = useState<CartResponse | null>(null);
+  const [cartError, setCartError] = useState<string | null>(null);
   const [busyLine, setBusyLine] = useState<string | null>(null);
   // bkz. kullanıcı isteği (mockup): her ürünün yanında checkbox + "Tümünü
   // Seç" - sadece işaretli kalemler ödemeye gider, diğerleri sepette kalır
@@ -30,6 +33,24 @@ export default function CartPage() {
   const [stockNotices, setStockNotices] = useState<CartResponse["stockNotices"]>([]);
   const [quote, setQuote] = useState<CartResponse | null>(null);
   const [siteStats, setSiteStats] = useState<SiteStats | null>(null);
+
+  const [recommended, setRecommended] = useState<ProductListItem[]>([]);
+  const [recommendationTitle, setRecommendationTitle] = useState("Yeni Gelenler");
+  const emptyCart = cart?.items.length === 0;
+
+  useEffect(() => {
+    if (!emptyCart) return;
+    let current = true;
+    async function recommend() {
+      const result = await fetchJson<{ title: string; items: ProductListItem[] }>("/products/recommended");
+      if (current) {
+        setRecommendationTitle(result.title);
+        setRecommended(result.items);
+      }
+    }
+    void recommend().catch(() => {});
+    return () => { current = false; };
+  }, [emptyCart]);
 
   async function load() {
     const data = await fetchJson<CartResponse>("/cart");
@@ -46,7 +67,10 @@ export default function CartPage() {
   }
 
   useEffect(() => {
-    load();
+    fetchJson("/auth/me").catch((error: unknown) => {
+      if (error instanceof ClientApiError && error.status === 401) setIsGuest(true);
+    });
+    void load().catch(() => setCartError("Sepet yüklenemedi. Tekrar deneyin."));
     // bkz. denetim raporu madde 4: boş sepet mesajındaki "yüzlerce yeni
     // model" iddiası sabitti - gerçek aktif ürün sayısıyla değiştirildi.
     fetchJson<SiteStats>("/site-stats")
@@ -108,22 +132,28 @@ export default function CartPage() {
   const shippingFee = pricedCart ? Number(pricedCart.shippingFee) : 0;
 
   async function updateQuantity(productId: number, variantId: number | undefined, quantity: number) {
+    setCartError(null);
     setBusyLine(lineId(productId, variantId));
     try {
       const updated = await mutateJson<CartResponse>("/cart/items", "PATCH", { productId, variantId, quantity });
       setCart(updated);
       setStockNotices(updated.stockNotices);
+    } catch (error) {
+      setCartError(error instanceof ClientApiError ? error.message : "Sepet güncellenemedi. Tekrar deneyin.");
     } finally {
       setBusyLine(null);
     }
   }
 
   async function removeLine(productId: number, variantId: number | undefined) {
+    setCartError(null);
     setBusyLine(lineId(productId, variantId));
     try {
       const updated = await mutateJson<CartResponse>("/cart/items", "DELETE", { productId, variantId });
       setCart(updated);
       setStockNotices(updated.stockNotices);
+    } catch (error) {
+      setCartError(error instanceof ClientApiError ? error.message : "Sepet güncellenemedi. Tekrar deneyin.");
     } finally {
       setBusyLine(null);
     }
@@ -162,8 +192,13 @@ export default function CartPage() {
   const selectedItems = cart?.items.filter((i) => selected.has(lineId(i.productId, i.variantId))) ?? [];
   const selectedSubtotal = selectedItems.reduce((sum, i) => sum + Number(i.lineTotal), 0);
   const allSelected = cart !== null && cart.items.length > 0 && cart.items.every((i) => selected.has(lineId(i.productId, i.variantId)));
+  // bkz. satın alma denetimi PF-3: bekleyen ödemeniz için ayrılmış satırlar
+  // sepette korunur ama şu an ödenemez; o zaman seçim her zaman açıkça
+  // gönderilir (aksi halde checkout tüm session sepetini işleyip "bazı
+  // ürünler uygun değil" hatası verirdi).
+  const heldLines = cart?.heldLines ?? [];
   const checkoutHref =
-    selectedItems.length > 0 && cart && selectedItems.length < cart.items.length
+    selectedItems.length > 0 && cart && (selectedItems.length < cart.items.length || heldLines.length > 0)
       ? `/odeme?selected=${selectedItems.map((i) => lineId(i.productId, i.variantId)).join(",")}`
       : "/odeme";
 
@@ -180,6 +215,14 @@ export default function CartPage() {
       <section className="cart-section">
         <div className="container-hero">
           <h1 className="page-title">Alışveriş Sepetim</h1>
+          {isGuest && <Link href="/giris?redirect=%2Fsepet" className="cart-login-link">Hesabınıza giriş yapın</Link>}
+          {cartError && <div className="cart-stock-notice" role="alert">
+            <p>{cartError}</p>
+            {!cart && <button type="button" className="btn btn-secondary" onClick={() => {
+              setCartError(null);
+              void load().catch(() => setCartError("Sepet yüklenemedi. Tekrar deneyin."));
+            }}>Tekrar dene</button>}
+          </div>}
 
           {/* bkz. kullanıcı isteği: "stok durumu sürekli kontrol ettirilmeli
               ... 14 tane şort etek var 30 tane alabiliyorum bu olmamalı" -
@@ -197,9 +240,22 @@ export default function CartPage() {
             </div>
           )}
 
+          {heldLines.length > 0 && (
+            <div className="cart-stock-notice">
+              {heldLines.map((line) => (
+                <p key={lineId(line.productId, line.variantId)}>
+                  <i className="fas fa-clock" /> <strong>{line.productName}</strong> tamamlanmamış ödemeniz için ayrıldı.{" "}
+                  <Link href="/odeme">Bekleyen ödemenize devam edin</Link> ya da ödeme kapandıktan sonra (en geç yaklaşık bir saat) yeniden
+                  satın alın.
+                </p>
+              ))}
+            </div>
+          )}
+
           {cart === null ? (
-            <p>Sepet yükleniyor...</p>
+            cartError ? null : <p role="status">Sepet yükleniyor…</p>
           ) : cart.items.length === 0 ? (
+            <>
             <div className="empty-state">
               <i className="fas fa-shopping-bag" />
               <h2>Sepetiniz Henüz Boş</h2>
@@ -212,6 +268,16 @@ export default function CartPage() {
                 Alışverişe Başla
               </Link>
             </div>
+            {recommended.length > 0 && <section aria-label={recommendationTitle}>
+              <h2>{recommendationTitle}</h2>
+              <div className="product-grid cart-recommendations">{recommended.map((product) => (
+                <Link href={productUrl(product)} key={product.id} className="product-card cart-recommendation">
+                  <div className="product-image"><StorefrontProductImage src={product.primaryImageUrl ?? ""} alt="" loading="lazy" /></div>
+                  <span className="product-info">{product.name}</span>
+                </Link>
+              ))}</div>
+            </section>}
+            </>
           ) : (
             <div className="cart-grid">
               <div className="cart-items">
@@ -232,29 +298,29 @@ export default function CartPage() {
                         aria-label="Bu ürünü seç"
                       />
                       <div className="cart-item-image">
-                        {item.image && (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={item.image} alt={item.productName} />
-                        )}
+                        <StorefrontProductImage key={item.image} src={item.image ?? ""} alt="" loading="lazy" />
                       </div>
                       <div className="cart-item-details">
                         <div className="cart-item-name">
                           <Link href={`/urun/${item.productSlug}`}>{item.productName}</Link>
                         </div>
                         {item.variantLabel && <div className="cart-item-variant">{item.variantLabel}</div>}
+                        {(item.packageUnits ?? 1) > 1 && <div className="cart-item-variant">{item.quantity} paket · {item.quantity * item.packageUnits!} parça</div>}
                         <div className="quantity-selector">
                           <button
                             type="button"
                             className="qty-btn"
-                            disabled={isBusy}
+                            aria-label="Adedi azalt"
+                            disabled={isBusy || item.quantity <= 1}
                             onClick={() => updateQuantity(item.productId, item.variantId, Math.max(1, item.quantity - 1))}
                           >
                             -
                           </button>
-                          <input className="qty-input" value={item.quantity} readOnly />
+                          <input className="qty-input" value={item.quantity} aria-label="Adet" readOnly />
                           <button
                             type="button"
                             className="qty-btn"
+                            aria-label="Adedi artır"
                             disabled={isBusy || (item.availableStock !== undefined && item.quantity >= item.availableStock)}
                             onClick={() => updateQuantity(item.productId, item.variantId, item.quantity + 1)}
                           >
@@ -319,6 +385,14 @@ export default function CartPage() {
                   </form>
                 )}
                 {couponError && <p className="coupon-error">{couponError}</p>}
+                {/* bkz. satın alma denetimi PF-7/PF-18: kupon ve kampanya
+                    birleşmez; uygulanmayan kupon sessizce "uygulandı" görünmesin. */}
+                {cart.couponCode && pricedCart?.couponApplicable === false && (
+                  <p className="coupon-error">Kupon seçili ürünlere uygulanamıyor; seçimi değiştirirseniz yeniden uygulanır.</p>
+                )}
+                {cart.couponCode && pricedCart?.couponApplicable !== false && pricedCart?.discountSource === "campaign" && (
+                  <p className="coupon-error">Kampanya indirimi kuponunuzdan avantajlı olduğu için kupon yerine kampanya uygulandı.</p>
+                )}
 
                 <div className="summary-row">
                   <span>Ara Toplam</span>

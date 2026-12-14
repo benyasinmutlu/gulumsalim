@@ -7,6 +7,7 @@
 // birebir eşleşmeli. Bu, tamper edilmiş/yanlış-tutarlı bir "success"
 // callback'inin siparişi ödenmiş işaretlemesini engeller (defense-in-depth;
 // mevcut app/ akışı tutar doğrulaması yapmıyordu).
+import { floorMoneyToKurus } from "../accounting/accounting-money";
 
 interface PaymentOrder {
   orderNumber: string;
@@ -28,6 +29,7 @@ interface PaymentResult {
 interface ProviderItemTransaction {
   itemId?: string;
   paymentTransactionId?: string;
+  paidPrice?: string | number;
 }
 
 interface PaymentOrderItem {
@@ -39,6 +41,11 @@ interface PaymentOrderItem {
 export interface VerifiedPaymentItem {
   orderItemId: number;
   paymentTransactionId: string;
+  // bkz. muhasebe denetim raporu B4/H5: iyzico'nun bu kalem için tahsil ettiği
+  // tutar, kuruşa aşağı yuvarlanmış 2 haneli string (iade tavanı; bkz.
+  // floorMoneyToKurus). Eksik/geçersiz değerde alan hiç eklenmez; ödeme
+  // kabulü bu alana BAĞLI DEĞİLDİR (yalnız kayıt amaçlı).
+  paidPrice?: string;
 }
 
 export function verifyPaymentItemTransactions(
@@ -46,10 +53,10 @@ export function verifyPaymentItemTransactions(
   orderItems: PaymentOrderItem[],
 ): VerifiedPaymentItem[] | null {
   if (!providerItems || providerItems.length !== orderItems.length || orderItems.length === 0) return null;
-  const byProviderId = new Map<string, string>();
+  const byProviderId = new Map<string, { paymentTransactionId: string; paidPrice: string | null }>();
   for (const item of providerItems) {
     if (!item.itemId || !item.paymentTransactionId || byProviderId.has(item.itemId)) return null;
-    byProviderId.set(item.itemId, item.paymentTransactionId);
+    byProviderId.set(item.itemId, { paymentTransactionId: item.paymentTransactionId, paidPrice: floorMoneyToKurus(item.paidPrice) });
   }
 
   const modern = orderItems.every((item) => item.paymentItemRef);
@@ -59,9 +66,13 @@ export function verifyPaymentItemTransactions(
   const mapped: VerifiedPaymentItem[] = [];
   for (const item of orderItems) {
     const key = modern ? item.paymentItemRef! : String(item.productId);
-    const paymentTransactionId = byProviderId.get(key);
-    if (!paymentTransactionId) return null;
-    mapped.push({ orderItemId: item.id, paymentTransactionId });
+    const provider = byProviderId.get(key);
+    if (!provider) return null;
+    mapped.push({
+      orderItemId: item.id,
+      paymentTransactionId: provider.paymentTransactionId,
+      ...(provider.paidPrice ? { paidPrice: provider.paidPrice } : {}),
+    });
   }
   return mapped;
 }

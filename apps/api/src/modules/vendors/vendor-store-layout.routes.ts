@@ -4,13 +4,23 @@ import { z } from "zod";
 import { db } from "../../db/client";
 import { vendors } from "../../db/schema/index";
 
+// bkz. mağaza denetimi VB-13: dizi sınırsızdı (1 MB gövdeye kadar tekrarlı
+// bölüm) ve her mağaza ziyaretçisine aynen gönderiliyordu - en fazla her
+// bölüm tipi bir kez.
+const STORE_LAYOUT_SECTION_TYPES = ["collections", "products", "about", "slider", "social", "discount", "favorites", "recently_viewed"] as const;
+
 const storeLayoutSchema = z.object({
-  sections: z.array(
-    z.object({
-      type: z.enum(["collections", "products", "about", "slider", "social", "discount", "favorites", "recently_viewed"]),
-      visible: z.boolean(),
+  sections: z
+    .array(
+      z.object({
+        type: z.enum(STORE_LAYOUT_SECTION_TYPES),
+        visible: z.boolean(),
+      }),
+    )
+    .max(STORE_LAYOUT_SECTION_TYPES.length)
+    .refine((sections) => new Set(sections.map((section) => section.type)).size === sections.length, {
+      message: "Her mağaza bölümü yalnız bir kez eklenebilir",
     }),
-  ),
 });
 
 // Şemaya sonradan eklenen bölüm tipleri - storeLayout sütununun varsayılanı

@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import UnreadBadge from "./unread-badge";
+import VendorLogoutButton from "./logout-button";
 
 const MORE_LINKS = [
   { href: "/satici/panel/finans", label: "Bakiye & Ödemeler", icon: "fa-wallet" },
@@ -53,11 +54,8 @@ export default function VendorMobileNav() {
                 <span>{l.label}</span>
               </Link>
             ))}
-            {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-            <a href="/api/vendor/auth/logout" className="vmn-sheet-logout">
-              <i className="fas fa-sign-out-alt" />
-              <span>Çıkış Yap</span>
-            </a>
+            {/* bkz. mağaza UI denetimi VU-11/VU-26: POST + CSRF ile tam çıkış (bkz. logout-button.tsx). */}
+            <VendorLogoutButton className="vmn-sheet-logout" label="Çıkış Yap" />
           </div>
         </div>
       )}

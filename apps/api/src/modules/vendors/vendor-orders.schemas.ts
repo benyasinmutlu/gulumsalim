@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTACT_INFO_MESSAGE, containsContactInfo } from "../../lib/contact-info-detector";
 
 const optionalQueryText = z.preprocess(
   (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
@@ -37,7 +38,9 @@ export const orderItemIdParamsSchema = z.object({
 // sadece onaylıyor/reddediyor.
 export const vendorRefundDecisionSchema = z.object({
   action: z.enum(["approve", "reject"]),
-  vendorNote: z.string().max(500).optional(),
+  // bkz. mağaza denetimi VB-14: not, ret durumunda müşteriye bildirim metni
+  // olarak gider - mesaj/soru/yorumlardaki iletişim bilgisi filtresi burada da.
+  vendorNote: z.string().max(500).refine((value) => !containsContactInfo(value), CONTACT_INFO_MESSAGE).optional(),
 });
 
 export const refundIdParamsSchema = z.object({

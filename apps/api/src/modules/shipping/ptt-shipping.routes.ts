@@ -36,9 +36,11 @@ function sendError(reply: FastifyReply, error: unknown) {
 }
 
 const pttShippingRoutes: FastifyPluginAsync = async (app) => {
+  // bkz. mağaza denetimi VB-17: her iki uç da platformun ortak PTT hesabına
+  // senkron SOAP çağrısı yapar - satıcı başına hız sınırı (plugins/login-rate-limit.ts).
   app.post(
     "/vendor/shipments/:id/ptt/register",
-    { preHandler: [app.requireVendor, app.csrfProtection] },
+    { preHandler: [app.requireVendor, app.csrfProtection, app.vendorPttRateLimit] },
     async (request, reply) => {
       const { id } = shipmentParams.parse(request.params);
       const body = registerBody.parse(request.body ?? {});
@@ -52,7 +54,7 @@ const pttShippingRoutes: FastifyPluginAsync = async (app) => {
 
   app.post(
     "/vendor/shipments/:id/ptt/refresh",
-    { preHandler: [app.requireVendor, app.csrfProtection] },
+    { preHandler: [app.requireVendor, app.csrfProtection, app.vendorPttRateLimit] },
     async (request, reply) => {
       const { id } = shipmentParams.parse(request.params);
       try {

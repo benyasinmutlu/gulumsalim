@@ -14,7 +14,11 @@ const FIELDS: [string, string, boolean][] = [
   ["categorySlug", "Kategori", true],
   ["description", "Açıklama", false],
   ["brand", "Marka", false],
-  ["compareAtPrice", "İndirimli Fiyat", false],
+  // bkz. listeleme denetimi PL-12: compareAtPrice indirimden önceki (üstü
+  // çizili) fiyattır; tablodaki "İndirimli Fiyat" sütunu ise satış fiyatıdır
+  // ve salePrice alanına eşlenir (API Fiyat'ı üstü çizili fiyat yapar).
+  ["compareAtPrice", "Eski Fiyat (üstü çizili)", false],
+  ["salePrice", "İndirimli Satış Fiyatı (kampanya)", false],
   ["stock", "Stok Adedi (beden varsa her beden için)", false],
   ["sizes", "Bedenler (S,M,L)", false],
 ];
@@ -61,13 +65,13 @@ function ResultsTable({ results, preview }: { results: BulkImportRowResult[]; pr
         </h3>
       </div>
       <div className="table-wrap">
-        <table>
+        <table className="panel-records">
           <thead>
             <tr>
               <th>Satır</th>
               <th>Ad</th>
               <th>Durum</th>
-              <th>Not</th>
+              <th>{preview ? "Eklenecek bilgiler" : "Not"}</th>
             </tr>
           </thead>
           <tbody>
@@ -75,12 +79,21 @@ function ResultsTable({ results, preview }: { results: BulkImportRowResult[]; pr
               const m = statusMeta(r.status);
               return (
                 <tr key={`${r.row}-${r.name}`}>
-                  <td>{r.row}</td>
-                  <td>{r.name}</td>
-                  <td>
+                  <td data-label="Satır">{r.row}</td>
+                  <td data-label="Ad">{r.name}</td>
+                  <td data-label="Durum">
                     <span className={`st ${m.cls}`}>{m.label}</span>
                   </td>
-                  <td style={{ fontSize: "0.8rem", color: "var(--tx3)" }}>{r.reason ?? "—"}</td>
+                  <td style={{ fontSize: "0.8rem", color: "var(--tx3)" }}>
+                    {r.reason ?? (r.warnings?.length ? null : "—")}
+                    {/* bkz. listeleme denetimi PL-12: satırı atlatmayan fiyat
+                        düzeltmeleri önizlemede de görünür. */}
+                    {r.warnings?.map((w) => (
+                      <div key={w} style={{ color: "var(--wa, #b26a00)" }}>
+                        <i className="fas fa-triangle-exclamation" /> {w}
+                      </div>
+                    ))}
+                  </td>
                 </tr>
               );
             })}
@@ -170,9 +183,6 @@ export default function BulkImportForm() {
     setError(null);
     try {
       const mq = encodeURIComponent(JSON.stringify(mapping));
-      if (!dryRun && enrichMissing && rowCount > 100) {
-        throw new Error("AI ile tamamlama tek yüklemede en fazla 100 ürün için kullanılabilir.");
-      }
       // AI işlemleri birkaç saniye sürebilir; HTTP isteğini açık tutmak yerine
       // küçük dosyalarda da güvenilir arka plan kuyruğuna bırakılır.
       if (!dryRun && (enrichMissing || rowCount > 1000)) {
@@ -243,6 +253,12 @@ export default function BulkImportForm() {
             Sütun adların ne olursa olsun eşleyebilirsin. <strong>Stok</strong> girersen ürün hemen satılabilir. <strong>Bedenler</strong>{" "}
             (ör. <code>S,M,L</code>) girilmişse stok değeri <strong>her beden için ayrı ayrı</strong> uygulanır; örneğin stok 3 ve üç beden toplam 9 adettir.
           </p>
+          {/* bkz. listeleme denetimi PL-12: eski fiyat / indirimli fiyat ayrımı. */}
+          <p style={{ fontSize: "0.85rem", color: "var(--tx3)", marginBottom: 12 }}>
+            <strong>Eski Fiyat (üstü çizili)</strong>: indirimden önceki fiyat; satış fiyatından yüksek ve en fazla 5 katı olmalı.
+            Tablonuzda bir <strong>İndirimli Fiyat</strong> sütunu varsa onu <strong>İndirimli Satış Fiyatı</strong> alanına eşleyin: ürün o fiyattan satılır,
+            Fiyat sütunu üstü çizili eski fiyat olarak gösterilir.
+          </p>
 
           <div className="tab-nav" style={{ marginBottom: 16 }}>
             <button type="button" className={`tab-btn ${tab === "file" ? "active" : ""}`} onClick={() => setTab("file")}>
@@ -257,7 +273,7 @@ export default function BulkImportForm() {
             <input type="checkbox" checked={enrichMissing} onChange={(event) => setEnrichMissing(event.target.checked)} />
             <span>
               <strong>Eksik alanları AI ile tamamla</strong>
-              <small>Açıklama ve tanınmayan kategori önerileri, onaylı yükleme sırasında en fazla 100 ürün için hazırlanır. Önizleme ek AI çağrısı yapmaz.</small>
+              <small>Açıklama ve tanınmayan kategori önerileri onaylı yükleme sırasında hazırlanır: yüklemedeki ilk 50 ürün (günde en fazla 200) AI ile, kalanı kural tabanlı tamamlanır. Önizleme ek AI çağrısı yapmaz.</small>
             </span>
           </label>
 
@@ -335,7 +351,7 @@ export default function BulkImportForm() {
             </>
           )}
 
-          {error && <p style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: 8 }}>{error}</p>}
+          {error && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: 8 }}>{error}</p>}
         </div>
       </div>
 

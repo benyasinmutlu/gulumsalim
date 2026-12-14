@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { fetchJson } from "../lib/client-api";
 import { productUrl, type Category, type ProductListItem, type ProductListResponse, type SearchSuggestion } from "../lib/types";
+import { formatPriceLabel, priceDisplay } from "../lib/price-display";
 
 // bkz. kullanıcı isteği: "arama yerinde efekt ile yazı yazılıp silinsin
 // ürünler kategoriler vs olsun" → "websitesindeki ürünleri mağazaları
@@ -95,8 +96,22 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
+  const revision = useRef(0);
+  const [feedback, setFeedback] = useState("");
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const keyboard = (e: KeyboardEvent) => {
+      if (e.key === "Tab") containerRef.current?.setAttribute("data-keyboard", "");
+    };
+    const pointer = () => containerRef.current?.removeAttribute("data-keyboard");
+    document.addEventListener("keydown", keyboard, true);
+    document.addEventListener("pointerdown", pointer, true);
+    return () => {
+      document.removeEventListener("keydown", keyboard, true);
+      document.removeEventListener("pointerdown", pointer, true);
+    };
+  }, []);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [typewriterWords, setTypewriterWords] = useState<string[]>(FALLBACK_WORDS);
   const typewriterPlaceholder = useTypewriterPlaceholder(query.length === 0, typewriterWords);
@@ -116,7 +131,7 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
+        revision.current++; setOpen(false);
         setEmptyPanelOpen(false);
       }
     }
@@ -143,21 +158,29 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
   }, []);
 
   function handleChange(value: string) {
+    const current = ++revision.current;
     setQuery(value);
     if (debounceRef.current) clearTimeout(debounceRef.current);
     if (value.trim().length < 2) {
       setSuggestions([]);
-      setOpen(false);
+      revision.current++; setOpen(false);
       setEmptyPanelOpen(value.trim().length === 0);
       return;
     }
     setEmptyPanelOpen(false);
+    setFeedback("Aranıyor…");
+    setSuggestions([]);
+    setOpen(true);
     debounceRef.current = setTimeout(async () => {
       try {
         const results = await fetchJson<SearchSuggestion[]>(`/search-suggest?q=${encodeURIComponent(value.trim())}`);
+        if (current !== revision.current) return;
+        setFeedback(results.length ? "" : "Eşleşen öneri bulunamadı.");
         setSuggestions(results);
         setOpen(true);
       } catch {
+        if (current !== revision.current) return;
+        setFeedback("Öneriler yüklenemedi.");
         setSuggestions([]);
       }
     }, 250);
@@ -167,13 +190,13 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
   // öneriye tıklanınca son aramalara eklenir.
   function handleSubmit() {
     saveRecentSearch(query);
-    setOpen(false);
+    revision.current++; setOpen(false);
     setEmptyPanelOpen(false);
   }
 
   function goToTerm(term: string) {
     saveRecentSearch(term);
-    setOpen(false);
+    revision.current++; setOpen(false);
     setEmptyPanelOpen(false);
     router.push(`/arama?search=${encodeURIComponent(term)}`);
   }
@@ -194,7 +217,27 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
   }
 
   return (
-    <div className="search-box" ref={containerRef}>
+    <div className="search-box" ref={containerRef}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+          revision.current++; setOpen(false);
+          setEmptyPanelOpen(false);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          const controls = [...event.currentTarget.querySelectorAll<HTMLElement>("input, .search-suggest a, .search-suggest button")];
+          const index = controls.indexOf(document.activeElement as HTMLElement);
+          event.preventDefault();
+          controls[(index + (event.key === "ArrowDown" ? 1 : -1) + controls.length) % controls.length]?.focus();
+          return;
+        }
+        if (event.key !== "Escape") return;
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        revision.current++; setOpen(false);
+        setEmptyPanelOpen(false);
+      }}
+    >
       <form
         action="/arama"
         onSubmit={handleSubmit}
@@ -205,7 +248,7 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
         <input
           type="text"
           name="search"
-          placeholder={typewriterPlaceholder}
+          placeholder={typewriterPlaceholder || "Ürün, kategori veya marka ara"}
           aria-label="Aradığın ürün, kategori veya mağaza"
           autoFocus={autoFocus}
           value={query}
@@ -233,9 +276,10 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
               </div>
               <div className="ss-popular-products">
                 {popularProducts.map((p) => {
-                  const discountPercent = p.compareAtPrice
-                    ? Math.round((1 - Number(p.basePrice) / Number(p.compareAtPrice)) * 100)
-                    : null;
+                  // bkz. listeleme denetimi PL-13: etkin varyant fiyatı; aralıklı
+                  // üründe küçük "%x" rozeti "x'e varan" diyemediği için gösterilmez.
+                  const price = priceDisplay(p);
+                  const discountPercent = price.isRange ? null : price.discountPercent;
                   return (
                     <Link
                       key={p.id}
@@ -255,9 +299,7 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
                         )}
                       </span>
                       <span className="ss-popular-product-name">{p.name}</span>
-                      <span className="ss-popular-product-price">
-                        {Number(p.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-                      </span>
+                      <span className="ss-popular-product-price">{formatPriceLabel(price)}</span>
                     </Link>
                   );
                 })}
@@ -309,8 +351,10 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
         </div>
       )}
 
-      {open && suggestions.length > 0 && (
+      {open && query.trim().length > 0 && (
         <div className="search-suggest show">
+          {feedback && <p role="status">{feedback}</p>}
+          <Link className="ss-item" href={`/arama?search=${encodeURIComponent(query.trim())}`} onClick={() => setOpen(false)}>Tümünü Gör</Link>
           {suggestions.map((s) => (
             <a
               key={`${s.kind}-${s.id}`}
@@ -318,7 +362,7 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
               className={`ss-item ${suggestionKindClass(s.kind)}`}
               onClick={(e) => {
                 e.preventDefault();
-                setOpen(false);
+                revision.current++; setOpen(false);
                 router.push(suggestionHref(s));
               }}
             >
@@ -352,7 +396,7 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
                   <div className="ss-prod-info">
                     <span className="ss-prod-name">{s.name}</span>
                     <span className="ss-prod-price">
-                      {Number(s.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
+                      {formatPriceLabel(priceDisplay({ basePrice: s.basePrice, compareAtPrice: null, minPrice: s.minPrice, maxPrice: s.maxPrice }))}
                     </span>
                   </div>
                 </>

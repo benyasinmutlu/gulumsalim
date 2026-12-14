@@ -1,3 +1,4 @@
+import { collectionPage } from "../catalog/collection-page";
 import { and, asc, eq } from "drizzle-orm";
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
@@ -12,14 +13,19 @@ import { getVendorQuestionCount } from "../questions/questions.repository";
 import {
   findReviewableVendor,
   getVendorReviewSummary,
+  hasCustomerReviewedVendor,
   insertVendorReview,
   listApprovedVendorReviews,
 } from "./vendor-reviews.repository";
 import { listVendorSocialPosts, listVendorStoreSlides } from "./vendor-store-content.repository";
-import { insertVendorComplaint } from "./vendor-complaints.repository";
+import { DuplicateOpenComplaintError, insertVendorComplaint } from "./vendor-complaints.repository";
 import { listActiveVendorPromoBanners } from "./vendor-promo-banners.repository";
 import { recordContentEvent } from "../analytics/content-analytics.repository";
 import { CONTACT_INFO_MESSAGE, containsContactInfo } from "../../lib/contact-info-detector";
+import { computeVendorSuccessRate } from "./vendor-orders.stats";
+import { isUniqueViolation } from "../../lib/pg-errors";
+import { getCartCounts } from "../../lib/cart-product-index";
+import { getVendorShelves, vendorShelvesQuerySchema } from "./vendor-shelves";
 
 const storefrontQuerySchema = z.object({
   cursor: z.string().optional(),
@@ -45,10 +51,9 @@ async function buildVendorSummary(vendor: PublicVendor, customerId?: number) {
     getVendorReviewSummary(vendor.id),
     getVendorQuestionCount(vendor.id),
   ]);
-  const { deliveredCount, refundedDeliveredCount, ...vendorRest } = vendor;
-  const successRate = deliveredCount > 0
-    ? Math.round(((deliveredCount - refundedDeliveredCount) / deliveredCount) * 1000) / 10
-    : null;
+  const { deliveredCount, refundedCount, ...vendorRest } = vendor;
+  // bkz. mağaza denetimi VB-7: iade edilen kalemler de paydaya girer.
+  const successRate = computeVendorSuccessRate(deliveredCount, refundedCount);
   return {
     ...vendorRest,
     isFollowing,
@@ -64,6 +69,22 @@ async function buildVendorSummary(vendor: PublicVendor, customerId?: number) {
 const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
   app.get("/vendors", async (_request, reply) => {
     return reply.send(await listActiveVendors());
+  });
+
+  // bkz. mağaza UI denetimi VU-15: /magazalar'daki mağaza raflarının popüler
+  // ürünleri tek istekte (?slugs=a,b,c&limit=8, en fazla 12 mağaza). Ayrı bir
+  // önek (/vendor-shelves) kullanılır ki /vendors/:slug mağaza uçlarını
+  // gölgelemesin. Yanıt kişisel değil: discover'ın anonim trend yanıtıyla aynı
+  // kısa paylaşımlı önbellek süresi. Mağaza ziyaret sayacına dokunmaz.
+  app.get("/vendor-shelves", async (request, reply) => {
+    const query = vendorShelvesQuerySchema.parse(request.query);
+    const shelves = await getVendorShelves(query.slugs, query.limit);
+    const cartCounts = await getCartCounts(app.redis, Object.values(shelves).flat().map((item) => item.id));
+    const withCartCounts = Object.fromEntries(
+      Object.entries(shelves).map(([slug, items]) => [slug, items.map((item) => ({ ...item, cartCount: cartCounts.get(item.id) ?? 0 }))]),
+    );
+    reply.header("Cache-Control", "public, max-age=60");
+    return reply.send({ shelves: withCartCounts });
   });
 
   // Ürün detayındaki satıcı kartı için hafif uç: mağaza ürünlerini okumaz ve
@@ -140,13 +161,25 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
       }
       const reviewable = await findReviewableVendor(request.session.customerId!, vendor.id);
       if (!reviewable) {
+        if (await hasCustomerReviewedVendor(request.session.customerId!, vendor.id)) {
+          return reply.status(409).send({ error: { message: "Bu mağazayı zaten değerlendirdiniz" } });
+        }
         return reply
           .status(403)
           .send({ error: { message: "Bu mağazayı değerlendirmek için önce bir siparişinizi teslim almış olmalısınız" } });
       }
       const input = vendorReviewSchema.parse(request.body);
-      const review = await insertVendorReview({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
-      return reply.status(201).send(review);
+      try {
+        const review = await insertVendorReview({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
+        return reply.status(201).send(review);
+      } catch (err) {
+        // bkz. mağaza denetimi VB-12: çift gönderimde uygunluk kontrolü ile
+        // INSERT atomik değil - ikinci istek benzersizlik kısıtına takılır.
+        if (isUniqueViolation(err, "uniq_vendor_reviews_vendor_customer")) {
+          return reply.status(409).send({ error: { message: "Bu mağazayı zaten değerlendirdiniz" } });
+        }
+        throw err;
+      }
     },
   );
 
@@ -155,7 +188,8 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
   // kural). Admin moderasyon kuyruğuna düşer, herkese açık gösterilmez.
   app.post(
     "/vendors/:slug/complaints",
-    { preHandler: [app.requireCustomer, app.csrfProtection] },
+    // bkz. mağaza denetimi VB-18: müşteri başına hız sınırı.
+    { preHandler: [app.requireCustomer, app.csrfProtection, app.vendorComplaintRateLimit] },
     async (request, reply) => {
       const { slug } = request.params as { slug: string };
       const vendor = await findActiveVendorBySlugPublic(slug);
@@ -166,8 +200,16 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
       // Satıcıya burada bilgilendirme YAPILMAZ (bkz. yorum yukarıda) -
       // admin inceleyip gerekliyse kendisi iletişime geçer, aksi halde
       // şikayet eden müşteri dolaylı olarak ifşa olabilir.
-      const complaint = await insertVendorComplaint({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
-      return reply.status(201).send(complaint);
+      try {
+        const complaint = await insertVendorComplaint({ vendorId: vendor.id, customerId: request.session.customerId!, ...input });
+        return reply.status(201).send(complaint);
+      } catch (err) {
+        // bkz. mağaza denetimi VB-18: (müşteri, mağaza) başına tek açık şikayet.
+        if (err instanceof DuplicateOpenComplaintError) {
+          return reply.status(409).send({ error: { message: "Bu mağaza hakkında incelenmeyi bekleyen bir şikayetiniz zaten var" } });
+        }
+        throw err;
+      }
     },
   );
 
@@ -283,8 +325,9 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
       .where(eq(collectionProducts.collectionId, collection.id))
       .orderBy(asc(collectionProducts.sortOrder), asc(collectionProducts.id));
     const products = await findProductsByIds(memberships.map((m) => m.productId));
-    recordContentEvent("collection", collection.id, "view").catch(() => {});
-    return reply.send({ vendor, collection, products });
+    const page = collectionPage(products, request.query);
+    if (!Number((request.query as {offset?: string}).offset)) recordContentEvent("collection", collection.id, "view").catch(() => {});
+    return reply.send({ vendor, collection, ...page });
   });
 };
 

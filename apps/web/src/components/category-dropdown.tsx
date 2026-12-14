@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import type { Category } from "../lib/types";
 
@@ -11,6 +11,8 @@ import type { Category } from "../lib/types";
 export default function CategoryDropdown({ categories }: { categories: Category[] }) {
   const [open, setOpen] = useState(false);
   const [activeParentId, setActiveParentId] = useState<number | null>(null);
+  const panelId = useId();
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   const topLevel = categories.filter((c) => !c.parentId);
@@ -32,13 +34,21 @@ export default function CategoryDropdown({ categories }: { categories: Category[
   }, []);
 
   return (
-    <div className="header-cat-wrap" ref={wrapRef}>
-      <button type="button" className="header-cat-btn" onClick={() => setOpen((v) => !v)}>
-        Kategoriler <i className="fas fa-chevron-down header-cat-btn-caret" />
+    <div className="header-cat-wrap" ref={wrapRef} onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+    }} onKeyDown={(event) => {
+      if (event.key === "Escape" && open) {
+        event.preventDefault();
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    }}>
+      <button ref={buttonRef} type="button" className="header-cat-btn" aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => { setActiveParentId(null); setOpen(!open); }}>
+        Kategoriler <i className="fas fa-chevron-down header-cat-btn-caret" aria-hidden="true" />
       </button>
 
       {open && (
-        <div className="header-cat-panel">
+        <div className="header-cat-panel" id={panelId}>
           <ul className="header-cat-list">
             {topLevel.map((c) => {
               const children = childrenByParent.get(c.id) ?? [];
@@ -48,38 +58,18 @@ export default function CategoryDropdown({ categories }: { categories: Category[
                   className={activeParentId === c.id ? "is-active" : ""}
                   onMouseEnter={() => setActiveParentId(c.id)}
                 >
-                  <Link href={`/${c.slug}`} onClick={() => setOpen(false)}>
-                    <span className="header-cat-thumb">
-                      {c.image ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={c.image} alt="" loading="lazy" decoding="async" />
-                      ) : c.icon && !c.icon.startsWith("fa") ? (
-                        <span aria-hidden>{c.icon}</span>
-                      ) : (
-                        <i className={c.icon || "fas fa-tag"} />
-                      )}
-                    </span>
+                  <Link href={`/${c.slug}`} onFocus={() => setActiveParentId(c.id)} onClick={() => setOpen(false)}>
                     {c.name}
-                    {children.length > 0 && <i className="fas fa-chevron-right header-cat-caret" />}
+                    {children.length > 0 && <i className="fas fa-chevron-right header-cat-caret" aria-hidden="true" />}
                   </Link>
                   {children.length > 0 && activeParentId === c.id && (
-                    <div className="header-cat-sub">
+                    <ul className="header-cat-sub" aria-label={`${c.name} alt kategorileri`}>
                       {children.map((child) => (
-                        <Link key={child.id} href={`/${child.slug}`} onClick={() => setOpen(false)}>
-                          <span className="header-cat-thumb">
-                            {child.image ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img src={child.image} alt="" loading="lazy" decoding="async" />
-                            ) : child.icon && !child.icon.startsWith("fa") ? (
-                              <span aria-hidden>{child.icon}</span>
-                            ) : (
-                              <i className={child.icon || "fas fa-tag"} />
-                            )}
-                          </span>
-                          {child.name}
-                        </Link>
+                        <li key={child.id}>
+                          <Link href={`/${child.slug}`} onClick={() => setOpen(false)}>{child.name}</Link>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
                   )}
                 </li>
               );

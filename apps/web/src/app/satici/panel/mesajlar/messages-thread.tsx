@@ -1,32 +1,57 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import VendorLoadFailure from "../vendor-load-failure";
+
+import { useEffect, useRef, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { ThreadMessage } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 
 export default function MessagesThread() {
   const [thread, setThread] = useState<ThreadMessage[] | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const sendingRef = useRef(false);
 
   async function load() {
-    setThread(await fetchJson<ThreadMessage[]>("/vendor/messages"));
+    try {
+      setThread(await fetchJson<ThreadMessage[]>("/vendor/messages"));
+    } catch (err) {
+      setError(handleVendorApiError(err, "Mesajlar yüklenemedi"));
+    }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
+  // bkz. mağaza UI denetimi VU-9: iletişim bilgisi filtresi mesajı 400 ile
+  // reddeder; API mesajı gösterilir ve taslak korunur. Ref, Enter'a hızlıca
+  // iki kez basılınca ikinci isteğin atılmasını engeller.
   async function handleSend() {
-    if (!draft.trim()) return;
+    if (sendingRef.current || !draft.trim()) return;
+    sendingRef.current = true;
     setSending(true);
+    setError(null);
     try {
       await mutateJson("/vendor/messages", "POST", { message: draft.trim() });
       setDraft("");
       await load();
+    } catch (err) {
+      setError(handleVendorApiError(err, "Mesaj gönderilemedi"));
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
+  }
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
   }
 
   return (
@@ -36,7 +61,7 @@ export default function MessagesThread() {
       </div>
       <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 10, minHeight: 200, maxHeight: 420, overflowY: "auto" }}>
         {thread === null ? (
-          <p>Yükleniyor...</p>
+          error ? null : <p>Yükleniyor...</p>
         ) : thread.length === 0 ? (
           <p style={{ fontSize: "0.85rem", color: "var(--tx3)" }}>Henüz mesaj yok. Aşağıdan yönetime mesaj gönderebilirsiniz.</p>
         ) : (
@@ -57,10 +82,23 @@ export default function MessagesThread() {
           ))
         )}
       </div>
+      {error && (
+        <div className="card-body" style={{ paddingTop: 0, paddingBottom: 8 }}>
+          <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", margin: 0 }}>
+            {error}
+            {thread === null && (
+              <button type="button" className="btn btn-sec btn-sm" onClick={() => { setError(null); void load(); }} style={{ marginLeft: 12 }}>
+                Tekrar Dene
+              </button>
+            )}
+          </p>
+        </div>
+      )}
       <div className="card-body" style={{ display: "flex", gap: 8, paddingTop: 0 }}>
         <input
           className="fi"
           placeholder="Mesaj yaz..."
+          maxLength={2000}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && handleSend()}

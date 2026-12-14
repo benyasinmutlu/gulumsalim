@@ -1,7 +1,14 @@
 import { getShippingConfig, shippingProvider } from "../../lib/shipping";
 import { listActiveCampaigns } from "./campaign.repository";
 import { computeCampaigns, pickBestDiscount } from "./campaign.service";
-import { validateAndComputeDiscount } from "./coupon.service";
+import {
+  CouponExpiredError,
+  CouponMinOrderError,
+  CouponNotFoundError,
+  CouponMembersOnlyError,
+  CouponUsageLimitError,
+  validateAndComputeDiscount,
+} from "./coupon.service";
 
 export interface CheckoutProductInfo {
   vendorId: number;
@@ -20,6 +27,12 @@ export interface ResolvedCheckoutTotals {
   couponId: number | null;
   couponCode: string | null;
   campaignId: number | null;
+  // Session kuponu bu küme için geçersiz olduğundan uygulanmadı (PF-18).
+  couponIgnored?: boolean;
+  // Satıcı finansmanlı kampanya kazandıysa kalem bazlı indirim payı (girdi
+  // sırasıyla hizalı); kupon ya da platform finansmanlı kampanyada hepsi 0.
+  // order_items.campaign_discount'a yazılır ve hakediş brütünden düşülür.
+  vendorFundedItemDiscounts?: number[];
 }
 
 // Sepet, ödeme özeti, sözleşme ve gerçek sipariş aynı fiyat motorunu kullanır.
@@ -30,6 +43,9 @@ export async function resolveCheckoutTotals(
   productMap: Map<number, CheckoutProductInfo>,
   couponCode: string | undefined,
   customerId: number | undefined,
+  // bkz. satın alma denetimi PF-18: seçili alt küme fiyatlanırken bu kümeye
+  // uymayan kupon hata fırlatmaz, yalnız uygulanmaz (couponIgnored: true).
+  options: { ignoreInvalidCoupon?: boolean } = {},
 ): Promise<ResolvedCheckoutTotals> {
   const { shippingFee: baseShippingFee, freeShippingThreshold } = await getShippingConfig();
   const subtotal = items.reduce((sum, item) => sum + Number(item.lineTotal), 0);
@@ -69,17 +85,26 @@ export async function resolveCheckoutTotals(
   let couponDiscount = 0;
   let couponId: number | null = null;
   let appliedCouponCode: string | null = null;
+  let couponIgnored = false;
   if (couponCode) {
-    const result = await validateAndComputeDiscount(couponCode, customerId, subtotal);
-    couponDiscount = result.discountAmount;
-    couponId = result.coupon.id;
-    appliedCouponCode = result.coupon.code;
+    try {
+      const result = await validateAndComputeDiscount(couponCode, customerId, subtotal);
+      couponDiscount = result.discountAmount;
+      couponId = result.coupon.id;
+      appliedCouponCode = result.coupon.code;
+    } catch (err) {
+      if (!options.ignoreInvalidCoupon || !isCouponValidationError(err)) throw err;
+      couponIgnored = true;
+    }
   }
   const best = pickBestDiscount(
     { discount: couponDiscount, id: couponId, code: appliedCouponCode },
     { discount: campaigns.discountAmount, id: campaigns.appliedCampaignId },
   );
   const total = Math.round((subtotal - best.discountAmount + shipping.total + Number.EPSILON) * 100) / 100;
+  const vendorFundedItemDiscounts = best.campaignId !== null && campaigns.appliedCampaignFundedBy === "vendor"
+    ? campaigns.itemDiscounts
+    : items.map(() => 0);
 
   return {
     subtotal,
@@ -91,6 +116,18 @@ export async function resolveCheckoutTotals(
     })),
     freeShippingThreshold,
     total,
+    couponIgnored,
+    vendorFundedItemDiscounts,
     ...best,
   };
+}
+
+function isCouponValidationError(err: unknown): boolean {
+  return (
+    err instanceof CouponNotFoundError
+    || err instanceof CouponExpiredError
+    || err instanceof CouponMinOrderError
+    || err instanceof CouponUsageLimitError
+    || err instanceof CouponMembersOnlyError
+  );
 }

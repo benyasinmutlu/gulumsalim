@@ -4,6 +4,9 @@ import { orderItems, shipments, vendors } from "../../db/schema/index";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+// bkz. mağaza denetimi VB-17: PTT barkodu atanmış (ya da atanmakta olan) kayıt durumları.
+const PTT_REGISTERED_PROVIDER_STATUSES: string[] = ["registering", "registration_pending", "registered", "tracking", "delivered"];
+
 export interface RecipientSnapshot {
   fullName: string;
   phone: string;
@@ -133,9 +136,22 @@ export async function syncShipmentAfterItemStatusChange(
 ): Promise<void> {
   if (!shipmentId) return;
   if (itemStatus === "shipped" && tracking) {
+    // bkz. mağaza denetimi VB-17: PTT'ye kaydedilmiş bir gönderide elle
+    // girilen takip bilgisi PTT barkodunun üzerine yazılmaz (yalnız kargoya
+    // verilme zamanı işlenir).
+    const [current] = await tx
+      .select({ provider: shipments.provider, providerStatus: shipments.providerStatus })
+      .from(shipments)
+      .where(eq(shipments.id, shipmentId))
+      .limit(1);
+    const pttRegistered = current?.provider === "ptt" && PTT_REGISTERED_PROVIDER_STATUSES.includes(current.providerStatus);
     await tx
       .update(shipments)
-      .set({ carrierName: tracking.carrier, trackingNumber: tracking.number, shippedAt: new Date(), updatedAt: new Date() })
+      .set({
+        ...(pttRegistered ? {} : { carrierName: tracking.carrier, trackingNumber: tracking.number }),
+        shippedAt: new Date(),
+        updatedAt: new Date(),
+      })
       .where(eq(shipments.id, shipmentId));
   }
   await recomputeShipmentStatus(tx, shipmentId);

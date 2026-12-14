@@ -97,7 +97,9 @@ export default async function VendorPanelLayout({ children }: { children: React.
           {vendor.status === "suspended" && (
             <div className="alert alert-er">
               <i className="fas fa-triangle-exclamation" /> Mağazanız şu anda askıya alınmış durumda, ürünleriniz
-              sitede görünmüyor.
+              sitede görünmüyor. Panel kısıtlı modda: ödenmiş siparişlerinizi kargolayabilir, iade taleplerini
+              yanıtlayabilir ve bilgilerinizi görüntüleyebilirsiniz; ürün, mağaza ve ödeme işlemleri kapalıdır.
+              Ayrıntılar için destek ekibimizle iletişime geçin.
             </div>
           )}
           {children}

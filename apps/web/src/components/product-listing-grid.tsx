@@ -2,105 +2,92 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchJson } from "@/lib/client-api";
-import ProductCard from "@/components/product-card";
+import ProductCard from "./product-card";
 import type { ProductListItem, ProductListResponse } from "@/lib/types";
-import type { ProductListingParams } from "@/components/product-listing";
-
-// Sunucu ilk sayfayı (keyset cursor API'sinden) render eder; buradan itibaren
-// istemci, kullanıcı listenin sonuna yaklaştıkça AYNI filtrelerle bir sonraki
-// cursor sayfasını çekip ekler (bkz. docs/specs f3 ölçek denetimi - backend
-// değişmez, mevcut /products?cursor= uçları kullanılır). 100k+ üründe bile
-// sabit maliyetli keyset seek olduğu için sonsuz kaydırma güvenli.
-function buildQuery(params: ProductListingParams, cursor: string): string {
-  const q = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value && key !== "cursor") q.set(key, value);
-  }
-  q.set("cursor", cursor);
-  return q.toString();
-}
+import type { ProductListingParams } from "./product-listing";
 
 interface Props {
   initialItems: ProductListItem[];
   initialCursor: string | null;
   params: ProductListingParams;
+  collection?: string;
+  store?: string;
+  home?: boolean;
 }
 
-export default function ProductListingGrid({ initialItems, initialCursor, params }: Props) {
-  const [items, setItems] = useState<ProductListItem[]>(initialItems);
-  const [cursor, setCursor] = useState<string | null>(initialCursor);
-  const [loading, setLoading] = useState(false);
-  const sentinelRef = useRef<HTMLDivElement>(null);
+const historyPages = new Map<string, { items: ProductListItem[]; cursor: string | null; y: number }>();
 
-  // Filtre değişince sunucu yeni initial props ile yeniden render eder -
-  // istemci listesini sıfırla.
+export default function ProductListingGrid({ initialItems, initialCursor, params, collection, store, home }: Props) {
+  const [items, setItems] = useState(initialItems);
+  const [cursor, setCursor] = useState(initialCursor);
+  const [status, setStatus] = useState<"idle" | "loading" | "failed">("idle");
+  const pending = useRef<AbortController | null>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const key = JSON.stringify([collection, store, home, params]);
+
   useEffect(() => {
-    setItems(initialItems);
-    setCursor(initialCursor);
-  }, [initialItems, initialCursor]);
-
-  const loadMore = useCallback(async () => {
-    if (loading || !cursor) return;
-    setLoading(true);
-    try {
-      const res = await fetchJson<ProductListResponse>(`/products?${buildQuery(params, cursor)}`);
-      setItems((prev) => {
-        const seen = new Set(prev.map((p) => p.id));
-        return [...prev, ...res.items.filter((p) => !seen.has(p.id))];
-      });
-      setCursor(res.nextCursor);
-    } catch {
-      // Sessiz geç - kullanıcı butonla tekrar deneyebilir.
-    } finally {
-      setLoading(false);
+    const saved = historyPages.get(key);
+    if (saved && saved.items[0]?.id === initialItems[0]?.id) {
+      historyPages.delete(key);
+      setItems(saved.items);
+      setCursor(saved.cursor);
+      requestAnimationFrame(() => window.scrollTo({ top: saved.y, behavior: "instant" }));
     }
-  }, [loading, cursor, params]);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [key, initialItems]);
 
-  // Sona ~600px kala otomatik yükle (buton da her zaman bir yedek olarak durur).
+  const load = useCallback(async () => {
+    if (!cursor || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setStatus("loading");
+    const query = new URLSearchParams({ cursor });
+    for (const [name, value] of Object.entries(params)) {
+      if (value && name !== "pc" && name !== "cursor") query.set(name, value);
+    }
+    try {
+      const collectionResult = collection ? await fetchJson<{products: ProductListItem[]; nextCursor: string | null}>(
+        `${collection}?offset=${encodeURIComponent(cursor)}`, controller.signal) : null;
+      const result = collectionResult ? { items: collectionResult.products, nextCursor: collectionResult.nextCursor } : store
+        ? (await fetchJson<{ products: ProductListResponse }>(`/vendors/${encodeURIComponent(store)}?${query}`, controller.signal)).products
+        : await fetchJson<ProductListResponse>(`/products?${query}&includeTotal=true`, controller.signal);
+      if (controller.signal.aborted) return;
+      setItems((current) => [...new Map([...current, ...result.items].map((item) => [item.id, item])).values()]);
+      setCursor(result.nextCursor === cursor ? null : result.nextCursor);
+      setStatus("idle");
+    } catch {
+      if (!controller.signal.aborted) setStatus("failed");
+    } finally {
+      if (pending.current === controller) pending.current = null;
+    }
+  }, [cursor, params, store, collection]);
+
   useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || !cursor) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) loadMore();
-      },
-      { rootMargin: "600px" },
-    );
-    observer.observe(el);
+    if (status !== "idle" || !cursor || !sentinel.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) void load();
+    }, { rootMargin: "750px 0px" });
+    observer.observe(sentinel.current);
     return () => observer.disconnect();
-  }, [cursor, loadMore]);
+  }, [load, cursor, status]);
 
-  return (
-    <>
-      <div className="products-count">
-        {items.length} ürün{cursor ? " gösteriliyor — kaydırdıkça daha fazlası yüklenir" : " listelendi"}
-      </div>
-
-      {items.length === 0 ? (
-        <p className="empty-state">Bu filtrede ürün bulunamadı.</p>
-      ) : (
-        <div className="product-grid" id="productGrid">
-          {items.map((p) => (
-            <ProductCard key={p.id} product={p} />
-          ))}
-        </div>
-      )}
-
-      {cursor && (
-        <div ref={sentinelRef} className="load-more-row">
-          <button type="button" className="btn btn-secondary btn-lg load-more-btn" onClick={loadMore} disabled={loading}>
-            {loading ? (
-              <>
-                <span className="load-more-spinner" aria-hidden /> Yükleniyor…
-              </>
-            ) : (
-              <>
-                <i className="fas fa-arrow-down" /> Daha Fazla Ürün
-              </>
-            )}
-          </button>
-        </div>
-      )}
-    </>
-  );
+  return <>
+    {!items.length && <p className="empty-state">Bu filtrede ürün bulunamadı.</p>}
+    <div className={collection ? "product-grid collection-products" : "product-grid"} id="productGrid" aria-busy={status === "loading"}
+      onClickCapture={(event) => {
+        if (!(event.target as HTMLElement).closest("a") || event.ctrlKey || event.metaKey) return;
+        if (historyPages.size >= 6) historyPages.delete(historyPages.keys().next().value!);
+        historyPages.set(key, { items, cursor, y: window.scrollY });
+      }}>
+      {items.map((item) => <ProductCard key={item.id} product={item} home={home} />)}
+      {status === "loading" && [1,2,3,4].map((id) => <div key={`loading-${id}`} className="catalog-skeleton" aria-hidden />)}
+    </div>
+    <div ref={sentinel} className="catalog-sentinel" role="status">
+      {status === "failed" ? <>Ürünler yüklenemedi. <button className="btn btn-secondary" onClick={load}>Tekrar Dene</button></>
+        : <span className="sr-only">{status === "loading" ? "Yükleniyor" : `${items.length} ürün gösteriliyor`}</span>}
+    </div>
+  </>;
 }

@@ -37,14 +37,19 @@ export function createContractAcceptanceToken(value: unknown, now = Date.now()):
   return `${payload}.${signature(payload)}`;
 }
 
-export function verifyContractAcceptanceToken(token: string | undefined, value: unknown, now = Date.now()): boolean {
-  if (!token || token.length > 1024) return false;
+// İmzası geçerli ve süresi dolmamış bir sözleşme kabul token'ının bağlandığı
+// durum özetini (digest) döner; aksi halde null. bkz. satın alma denetimi
+// PF-3: aynı idempotency anahtarıyla gelen tekrar, sepet yeniden
+// hesaplanmadan (kendi rezervasyonu yüzünden stok-1 ürün artık "pasif"
+// görünür) bu özet üzerinden eşleştirilir.
+export function readContractAcceptanceDigest(token: string | undefined, now = Date.now()): string | null {
+  if (!token || token.length > 1024) return null;
   const [encodedPayload, suppliedSignature, extra] = token.split(".");
-  if (!encodedPayload || !suppliedSignature || extra) return false;
+  if (!encodedPayload || !suppliedSignature || extra) return null;
 
   const expectedSignature = Buffer.from(signature(encodedPayload));
   const supplied = Buffer.from(suppliedSignature);
-  if (expectedSignature.length !== supplied.length || !timingSafeEqual(expectedSignature, supplied)) return false;
+  if (expectedSignature.length !== supplied.length || !timingSafeEqual(expectedSignature, supplied)) return null;
 
   try {
     const parsed = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8")) as {
@@ -52,12 +57,18 @@ export function verifyContractAcceptanceToken(token: string | undefined, value: 
       exp?: number;
       digest?: string;
     };
-    if (parsed.v !== CONTRACT_TOKEN_VERSION || !Number.isFinite(parsed.exp) || parsed.exp! < now) return false;
-    if (!parsed.digest || !/^[a-f0-9]{64}$/i.test(parsed.digest)) return false;
-    const expectedDigest = Buffer.from(checkoutPayloadDigest(value), "hex");
-    const suppliedDigest = Buffer.from(parsed.digest, "hex");
-    return expectedDigest.length === suppliedDigest.length && timingSafeEqual(expectedDigest, suppliedDigest);
+    if (parsed.v !== CONTRACT_TOKEN_VERSION || !Number.isFinite(parsed.exp) || parsed.exp! < now) return null;
+    if (!parsed.digest || !/^[a-f0-9]{64}$/i.test(parsed.digest)) return null;
+    return parsed.digest.toLowerCase();
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function verifyContractAcceptanceToken(token: string | undefined, value: unknown, now = Date.now()): boolean {
+  const digest = readContractAcceptanceDigest(token, now);
+  if (!digest) return false;
+  const expectedDigest = Buffer.from(checkoutPayloadDigest(value), "hex");
+  const suppliedDigest = Buffer.from(digest, "hex");
+  return expectedDigest.length === suppliedDigest.length && timingSafeEqual(expectedDigest, suppliedDigest);
 }

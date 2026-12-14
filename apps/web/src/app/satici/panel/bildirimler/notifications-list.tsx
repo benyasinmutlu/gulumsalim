@@ -1,9 +1,12 @@
 "use client";
 
+import VendorLoadFailure from "../vendor-load-failure";
+
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorNotification } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 
 const TYPE_ICON: Record<string, string> = {
   new_order: "fa-shopping-bag",
@@ -21,28 +24,52 @@ const TYPE_ICON: Record<string, string> = {
 export default function NotificationsList() {
   const router = useRouter();
   const [notifications, setNotifications] = useState<VendorNotification[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
+  // bkz. mağaza UI denetimi VU-5: yükleme/işaretleme hataları yutulmuyor;
+  // 401'de giriş sayfasına yönlendirilir.
   async function load() {
-    setNotifications(await fetchJson<VendorNotification[]>("/vendor/notifications"));
+    try {
+      setNotifications(await fetchJson<VendorNotification[]>("/vendor/notifications"));
+      setError(null);
+    } catch (err) {
+      setError(handleVendorApiError(err, "Bildirimler yüklenemedi"));
+    }
   }
 
+  const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
-    load();
+    void load().catch(() => setInitialLoadFailed(true));
   }, []);
 
   async function markRead(id: number) {
-    await mutateJson(`/vendor/notifications/${id}`, "PATCH");
-    await load();
+    try {
+      await mutateJson(`/vendor/notifications/${id}`, "PATCH");
+      await load();
+    } catch (err) {
+      setError(handleVendorApiError(err, "Bildirim okundu olarak işaretlenemedi"));
+    }
   }
 
   async function markAllRead() {
-    await mutateJson("/vendor/notifications/mark-all-read", "POST");
-    await load();
+    try {
+      await mutateJson("/vendor/notifications/mark-all-read", "POST");
+      await load();
+    } catch (err) {
+      setError(handleVendorApiError(err, "Bildirimler okundu olarak işaretlenemedi"));
+    }
   }
 
   async function handleClick(n: VendorNotification) {
     if (!n.isRead) await markRead(n.id);
     if (n.link) router.push(n.link);
+  }
+
+  if (initialLoadFailed) {
+    return <VendorLoadFailure onRetry={() => {
+      setInitialLoadFailed(false);
+      void load().catch(() => setInitialLoadFailed(true));
+    }} />;
   }
 
   return (
@@ -53,8 +80,20 @@ export default function NotificationsList() {
           Tümünü Okundu İşaretle
         </button>
       </div>
+      {error && (
+        <div className="card-body" style={{ paddingBottom: 0 }}>
+          <div className="alert alert-er" role="alert">
+            <i className="fas fa-exclamation-circle" /> {error}
+            {notifications === null && (
+              <button type="button" className="btn btn-sec btn-sm" onClick={() => void load()} style={{ marginLeft: 12 }}>
+                Tekrar Dene
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {notifications === null ? (
-        <div className="card-body">Yükleniyor...</div>
+        !error && <div className="card-body">Yükleniyor...</div>
       ) : notifications.length === 0 ? (
         <div className="empty">
           <i className="fas fa-bell" />

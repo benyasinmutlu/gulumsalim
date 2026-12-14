@@ -1,9 +1,20 @@
-import { and, asc, desc, count, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, count, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, orderItems, orderRefunds, orders, productImages, products, productVariants, shipments } from "../../db/schema/index";
-import { recomputeOrderStatus, restoreOrderItemStockSingle } from "../orders/order.repository";
+import {
+  lockOrderRowForItem,
+  recomputeOrderStatus,
+  restoreOrderItemStockSingle,
+  syncProductsToIndexAfterCommit,
+} from "../orders/order.repository";
 import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
+import { orderItemCancelledAfterPaymentEvent } from "../accounting/accounting-events";
+import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
+import { redactClosedOrderContact } from "./vendor-orders.privacy";
+import { shipByDeadline } from "./late-shipment-penalty";
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 // Sidebar'daki "Siparişler" rozeti için - eski sitede bu sayaç vardı,
 // yeni panelde hiç kullanılmıyordu (bkz. re-audit bulgusu). Aşağıdaki
@@ -40,6 +51,9 @@ export async function listVendorOrderItems(vendorId: number) {
       orderNumber: orders.orderNumber,
       productId: orderItems.productId,
       productNameSnapshot: orderItems.productNameSnapshot,
+      // bkz. satın alma denetimi PF-12: satın alma anındaki beden/renk
+      // (0078 öncesi kalemlerde null; panel o zaman canlı varyanta düşer).
+      variantLabel: orderItems.variantLabel,
       variantSize: productVariants.size,
       variantColor: productVariants.color,
       unitPrice: orderItems.unitPrice,
@@ -56,13 +70,17 @@ export async function listVendorOrderItems(vendorId: number) {
       shipmentProviderLastError: shipments.providerLastError,
       shipmentProviderEvents: shipments.providerEvents,
       orderCreatedAt: orders.createdAt,
+      paidAt: orders.paidAt,
+      // Geç kargo cezası yazıldıysa (iptal edilmemiş) tutarı.
+      latePenaltyAmount: sql<string | null>`(SELECT va.amount FROM "vendor_adjustments" va WHERE va.order_item_id = "order_items"."id" AND va.kind = 'late_shipment_penalty' AND va.status <> 'reversed' LIMIT 1)`,
+      // bkz. mağaza denetimi VB-11: adres/telefon/not yalnız açık kalemlerde
+      // döner (redactClosedOrderContact); müşteri e-postası satıcıya hiç
+      // gönderilmez (kargo için gerekmez, PTT'ye sunucu tarafında gider).
       shippingAddress: orders.shippingAddress,
       orderNote: orders.orderNote,
-      customerEmail: customers.email,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orderItems.orderId, orders.id))
-    .innerJoin(customers, eq(orders.customerId, customers.id))
     .leftJoin(productVariants, eq(orderItems.variantId, productVariants.id))
     .leftJoin(shipments, eq(orderItems.shipmentId, shipments.id))
     .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid")))
@@ -79,7 +97,12 @@ export async function listVendorOrderItems(vendorId: number) {
   for (const img of images) {
     if (!imageByProductId.has(img.productId)) imageByProductId.set(img.productId, img.url);
   }
-  return rows.map((row) => ({ ...row, productImageUrl: imageByProductId.get(row.productId) ?? null }));
+  return rows.map((row) => ({
+    ...redactClosedOrderContact(row),
+    productImageUrl: imageByProductId.get(row.productId) ?? null,
+    // 48 iş saati son kargolama tarihi (bkz. late-shipment-penalty.ts).
+    shipByDeadline: shipByDeadline(row.paidAt),
+  }));
 }
 
 // listVendorOrderItems ile AYNI paymentStatus='paid' şartı - önceki
@@ -158,14 +181,16 @@ export async function listVendorRefunds(vendorId: number) {
       receivedByVendorAt: orderRefunds.receivedByVendorAt,
       refundedAt: orderRefunds.refundedAt,
       requestedAt: orderRefunds.requestedAt,
+      // customer: müşteri iade talebi; vendor_cancel: satıcının ödenmiş kalemi
+      // iptal etmesiyle açılan iade yükümlülüğü (bkz. recordPaidItemCancellation).
+      source: orderRefunds.source,
       productNameSnapshot: orderItems.productNameSnapshot,
       orderNumber: orders.orderNumber,
-      customerEmail: customers.email,
+      // bkz. mağaza denetimi VB-11: müşteri e-postası satıcı DTO'sundan çıkarıldı.
     })
     .from(orderRefunds)
     .innerJoin(orderItems, eq(orderRefunds.orderItemId, orderItems.id))
     .innerJoin(orders, eq(orderItems.orderId, orders.id))
-    .innerJoin(customers, eq(orderRefunds.customerId, customers.id))
     .where(eq(orderRefunds.vendorId, vendorId))
     .orderBy(desc(orderRefunds.requestedAt));
 }
@@ -230,6 +255,117 @@ export async function markRefundReceivedByVendor(vendorId: number, refundId: num
   throw new InvalidRefundStateError();
 }
 
+const VENDOR_CANCEL_REFUND_REASON = "Satıcı, ödemesi alınmış kalemi kargoya vermeden iptal etti";
+
+// bkz. muhasebe denetim raporu B3: satıcı ÖDENMİŞ bir kalemi iptal ettiğinde
+// stok geri yükleniyordu ama müşteriye iade ne yapılıyor ne de kaydediliyordu.
+// Artık aynı transaction'da bir iade yükümlülüğü açılır: iade kargosu olmadığı
+// için (ürün hiç gönderilmedi) talep doğrudan admin'in para iadesi kuyruğuna
+// ("item_received" = satıcı ürünü elinde tutuyor) source='vendor_cancel' ile
+// düşer. Para iadesi OTOMATİK YAPILMAZ; admin mevcut "Parayı İade Et" akışıyla
+// (tutar tavanı ve belirsiz-sonuç korumasıyla) tetikler.
+// bkz. satıcı denetimi VB-1: admin iptali de aynı yükümlülüğü açar; kaynak
+// ('admin') ve gerekçe çağırana göre değişir.
+// bkz. PF-9: müşteri de kargodan önce iptal edebilir ('customer_cancel').
+export interface ItemCancellationRefund {
+  source: "vendor_cancel" | "admin" | "customer_cancel";
+  reason: string;
+}
+
+export function cancelledByForRefundSource(source: ItemCancellationRefund["source"]): "vendor" | "admin" | "customer" {
+  if (source === "admin") return "admin";
+  if (source === "customer_cancel") return "customer";
+  return "vendor";
+}
+
+const VENDOR_CANCEL_REFUND: ItemCancellationRefund = { source: "vendor_cancel", reason: VENDOR_CANCEL_REFUND_REASON };
+
+async function recordPaidItemCancellation(
+  tx: Tx,
+  item: typeof orderItems.$inferSelect,
+  cancelledAt: Date,
+  refundInfo: ItemCancellationRefund = VENDOR_CANCEL_REFUND,
+) {
+  const [order] = await tx
+    .select({ customerId: orders.customerId, paymentStatus: orders.paymentStatus })
+    .from(orders)
+    .where(eq(orders.id, item.orderId))
+    .limit(1);
+  if (order?.paymentStatus !== "paid") return;
+  // Aynı kalem için aktif bir iade zaten varsa (uniq_active_refund_per_order_item)
+  // ikinci yükümlülük açılmaz; olay yine yazılır.
+  const [refund] = await tx
+    .insert(orderRefunds)
+    .values({
+      orderItemId: item.id,
+      customerId: order.customerId,
+      vendorId: item.vendorId,
+      reason: refundInfo.reason,
+      source: refundInfo.source,
+      status: "item_received",
+      processedAt: cancelledAt,
+    })
+    .onConflictDoNothing()
+    .returning({ id: orderRefunds.id });
+  await enqueueAccountingEventTx(tx, orderItemCancelledAfterPaymentEvent({
+    orderItemId: item.id,
+    orderId: item.orderId,
+    vendorId: item.vendorId,
+    quantity: item.quantity,
+    total: item.total,
+    paidAmount: item.paidAmount,
+    cancelledAt,
+    refundId: refund?.id ?? null,
+    cancelledBy: cancelledByForRefundSource(refundInfo.source),
+  }));
+}
+
+// bkz. satıcı denetimi VB-5: PTT ön kabulü oluşmuş (ya da oluşma sonucu
+// belirsiz) bir gönderinin kalemi satıcı tarafından iptal edilemez - aksi
+// halde canlı barkod kalır, paket yine teslim edilir ve admin ayrıca para
+// iadesi yapar (referansVeriSil çağrılmıyor).
+export const PTT_LOCKED_PROVIDER_STATUSES = ["registering", "registration_pending", "registered", "tracking", "delivered"] as const;
+
+export class ShipmentProviderRegisteredError extends Error {}
+
+export async function findShipmentProviderStatus(tx: Tx, shipmentId: number | null): Promise<string | null> {
+  if (!shipmentId) return null;
+  const [row] = await tx
+    .select({ providerStatus: shipments.providerStatus })
+    .from(shipments)
+    .where(eq(shipments.id, shipmentId))
+    .limit(1);
+  return row?.providerStatus ?? null;
+}
+
+export function isPttLocked(providerStatus: string | null): boolean {
+  return providerStatus !== null && (PTT_LOCKED_PROVIDER_STATUSES as readonly string[]).includes(providerStatus);
+}
+
+// bkz. satıcı denetimi VB-1: iptal edilmiş (vendorStatus='cancelled' yazılmış)
+// bir kalemin ortak sonuçları - satıcı iptali ve admin iptali AYNI fonksiyonu,
+// AYNI transaction içinde çağırır: kalem stoğu geri yüklenir, ödenmiş kalem
+// için iade yükümlülüğü + muhasebe olayı açılır (recordPaidItemCancellation),
+// genel sipariş durumu yeniden hesaplanır ve bağlı Shipment senkronlanır.
+// Çağıran, sipariş satırını önceden kilitlemiş olmalıdır (VB-9, lockOrderRow).
+// Dönüş: commit sonrası arama indeksi güncellenecek ürünler (PL-7).
+export async function finalizeOrderItemCancellationTx(
+  tx: Tx,
+  row: typeof orderItems.$inferSelect,
+  cancelledAt: Date,
+  refundInfo: ItemCancellationRefund = VENDOR_CANCEL_REFUND,
+): Promise<number[]> {
+  // bkz. kullanıcı isteği: "iptal ederse ... satıcının ürününü koruyoruz" -
+  // satıcı stok fazlasını elinde tutmasın diye, ürün hiç kargolanmadan
+  // iptal edildiğinde stok o an geri yüklenir (bkz. restoreOrderItemStockSingle
+  // yorumu - sadece BU kalem, siparişteki diğer satıcı kalemleri etkilenmez).
+  const reindex = await restoreOrderItemStockSingle(tx, row.id);
+  await recordPaidItemCancellation(tx, row, cancelledAt, refundInfo);
+  await recomputeOrderStatus(tx, row.orderId);
+  await syncShipmentAfterItemStatusChange(tx, row.shipmentId, "cancelled");
+  return reindex;
+}
+
 // bkz. kullanıcı isteği: "satıcı takip kodunu sisteme girecek hem müşteri
 // hem de admin görebilecek" - kalem güncellemesi + genel sipariş
 // durumunun yeniden hesaplanması (bkz. order.repository.ts
@@ -241,14 +377,29 @@ export async function updateVendorOrderItemStatus(
   status: "processing" | "shipped" | "delivered" | "cancelled",
   tracking?: { carrier: string; number: string },
 ) {
-  return db.transaction(async (tx) => {
+  let reindex: number[] = [];
+  const result = await db.transaction(async (tx) => {
+    const changedAt = new Date();
+    // bkz. satıcı denetimi VB-9: aynı siparişin kalem geçişleri sıraya girer.
+    if (!(await lockOrderRowForItem(tx, orderItemId))) return null;
+    if (status === "cancelled") {
+      const [current] = await tx
+        .select({ shipmentId: orderItems.shipmentId })
+        .from(orderItems)
+        .where(and(eq(orderItems.id, orderItemId), eq(orderItems.vendorId, vendorId)))
+        .limit(1);
+      if (current && isPttLocked(await findShipmentProviderStatus(tx, current.shipmentId))) {
+        throw new ShipmentProviderRegisteredError();
+      }
+    }
     const [row] = await tx
       .update(orderItems)
       .set({
         vendorStatus: status,
         ...(status === "shipped" && tracking
-          ? { trackingCarrier: tracking.carrier, trackingNumber: tracking.number, shippedAt: new Date() }
+          ? { trackingCarrier: tracking.carrier, trackingNumber: tracking.number, shippedAt: changedAt }
           : {}),
+        ...(status === "cancelled" ? { cancelledAt: changedAt } : {}),
       })
       .where(and(
         eq(orderItems.id, orderItemId),
@@ -257,21 +408,21 @@ export async function updateVendorOrderItemStatus(
       ))
       .returning();
     if (!row) return null;
-    // bkz. kullanıcı isteği: "iptal ederse ... satıcının ürününü koruyoruz" -
-    // satıcı stok fazlasını elinde tutmasın diye, ürün hiç kargolanmadan
-    // iptal edildiğinde stok o an geri yüklenir (bkz. restoreOrderItemStockSingle
-    // yorumu - sadece BU kalem, siparişteki diğer satıcı kalemleri etkilenmez).
     if (status === "cancelled") {
-      await restoreOrderItemStockSingle(tx, orderItemId);
+      reindex = await finalizeOrderItemCancellationTx(tx, row, changedAt, VENDOR_CANCEL_REFUND);
+      return row;
     }
     await recomputeOrderStatus(tx, row.orderId);
     // bkz. kargo/PTT denetim raporu Faz 2 (2026-09-10) bölüm 11: satıcı
-    // "shipped"/"cancelled" işaretlerken, bağlı Shipment'ı da senkronize et.
-    // Eski trackingCarrier/trackingNumber/shippedAt davranışı YUKARIDA
-    // DEĞİŞMEDEN duruyor - bu sadece üzerine eklenen bir senkronizasyon.
-    if (status === "shipped" || status === "cancelled") {
+    // "shipped" işaretlerken, bağlı Shipment'ı da senkronize et (iptal için
+    // bkz. finalizeOrderItemCancellationTx). Eski trackingCarrier/
+    // trackingNumber/shippedAt davranışı YUKARIDA DEĞİŞMEDEN duruyor.
+    if (status === "shipped") {
       await syncShipmentAfterItemStatusChange(tx, row.shipmentId, status, tracking);
     }
     return row;
   });
+  // bkz. PL-7: stok geri gelip yeniden aktifleşen bireysel ürün aramaya dönsün.
+  syncProductsToIndexAfterCommit(reindex);
+  return result;
 }

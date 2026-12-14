@@ -1,19 +1,36 @@
 "use client";
 
+
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
-import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
+import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { VendorProfile } from "@/lib/types";
+import { handleVendorApiError, LEGAL_IDENTITY_LOCKED_NOTE } from "@/app/satici/vendor-form-helpers";
 import CloseAccountButton from "./close-account-button";
+
+// bkz. mağaza UI denetimi VU-14: API'nin İngilizce Zod mesajları yerine alan
+// adını söyleyen Türkçe ön kontrol (sınırlar vendor-auth.schemas.ts ile aynı).
+function shippingValidationError(fields: { name: string; phone: string; city: string; district: string; address: string }): string | null {
+  if (fields.name.trim().length < 2) return "Yetkili ad soyad en az 2 karakter olmalıdır.";
+  if (fields.phone.trim().length < 10) return "Telefon numarası en az 10 karakter olmalıdır.";
+  if (fields.city.trim().length < 2) return "İl en az 2 karakter olmalıdır.";
+  if (fields.district.trim().length < 2) return "İlçe en az 2 karakter olmalıdır.";
+  if (fields.address.trim().length < 5) return "Açık adres en az 5 karakter olmalıdır.";
+  return null;
+}
 
 export default function SettingsForm() {
   const [vendor, setVendor] = useState<VendorProfile | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
   const [bankName, setBankName] = useState("");
   const [bankIban, setBankIban] = useState("");
   const [bankAccountHolder, setBankAccountHolder] = useState("");
   const [bankCurrentPassword, setBankCurrentPassword] = useState("");
   const [bankOwnershipConfirmed, setBankOwnershipConfirmed] = useState(false);
+  const [bankEmailOtp, setBankEmailOtp] = useState("");
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpInfo, setOtpInfo] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [taxId, setTaxId] = useState("");
   const [legalAddress, setLegalAddress] = useState("");
   const [savingBank, setSavingBank] = useState(false);
@@ -36,8 +53,12 @@ export default function SettingsForm() {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  useEffect(() => {
-    fetchJson<VendorProfile>("/vendor/auth/me").then((v) => {
+  // bkz. mağaza UI denetimi VU-5: yükleme hatasında sonsuz "Yükleniyor..."
+  // yerine hata + "Tekrar Dene"; 401'de giriş sayfasına yönlendirilir.
+  async function loadVendor() {
+    setLoadError(null);
+    try {
+      const v = await fetchJson<VendorProfile>("/vendor/auth/me");
       setVendor(v);
       setPhone(v.phone ?? "");
       setBankName(v.bankName ?? "");
@@ -50,7 +71,13 @@ export default function SettingsForm() {
       setShippingCity(v.shippingCity ?? "");
       setShippingDistrict(v.shippingDistrict ?? "");
       setShippingAddressLine(v.shippingAddressLine ?? "");
-    });
+    } catch (err) {
+      setLoadError(handleVendorApiError(err, "Ayarlar yüklenemedi"));
+    }
+  }
+
+  useEffect(() => {
+    loadVendor();
   }, []);
 
   async function handleBankSubmit(e: FormEvent) {
@@ -66,24 +93,54 @@ export default function SettingsForm() {
         taxId,
         legalAddress,
         ...(bankDetailsChanged
-          ? { currentPassword: bankCurrentPassword, bankOwnershipConfirmed }
+          ? usesEmailOtp
+            ? { emailOtp: bankEmailOtp.trim(), bankOwnershipConfirmed }
+            : { currentPassword: bankCurrentPassword, bankOwnershipConfirmed }
           : {}),
       });
       setVendor(updated);
       setBankMessage({ type: "ok", text: "Hesap bilgileri kaydedildi. Banka hesabı değiştiyse güvenlik için ödemeler 24 saat sonra açılır." });
       setBankCurrentPassword("");
+      setBankEmailOtp("");
+      setOtpInfo(null);
       setBankOwnershipConfirmed(false);
     } catch (err) {
-      setBankMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Kaydedilemedi" });
+      setBankMessage({ type: "err", text: handleVendorApiError(err, "Kaydedilemedi") });
     } finally {
       setSavingBank(false);
     }
   }
 
+  // Google ile kayıtlı (şifresiz) bireysel satıcı: banka değişikliği kodu
+  // bağlı müşteri e-postasına gönderilir.
+  async function requestBankOtp() {
+    setOtpSending(true);
+    setOtpInfo(null);
+    try {
+      const res = await mutateJson<{ sent: boolean; sentTo: string }>("/vendor/auth/bank-otp", "POST", {});
+      setOtpInfo({ type: "ok", text: `Doğrulama kodu ${res.sentTo} adresine gönderildi (10 dakika geçerli).` });
+    } catch (err) {
+      setOtpInfo({ type: "err", text: handleVendorApiError(err, "Kod gönderilemedi") });
+    } finally {
+      setOtpSending(false);
+    }
+  }
+
   async function handleShippingSubmit(e: FormEvent) {
     e.preventDefault();
-    setSavingShipping(true);
     setShippingMessage(null);
+    const invalid = shippingValidationError({
+      name: shippingContactName,
+      phone: shippingContactPhone,
+      city: shippingCity,
+      district: shippingDistrict,
+      address: shippingAddressLine,
+    });
+    if (invalid) {
+      setShippingMessage({ type: "err", text: invalid });
+      return;
+    }
+    setSavingShipping(true);
     try {
       const updated = await mutateJson<VendorProfile>("/vendor/auth/me", "PATCH", {
         shippingContactName,
@@ -95,7 +152,7 @@ export default function SettingsForm() {
       setVendor(updated);
       setShippingMessage({ type: "ok", text: "Kargo gönderim adresi kaydedildi." });
     } catch (err) {
-      setShippingMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Kaydedilemedi" });
+      setShippingMessage({ type: "err", text: handleVendorApiError(err, "Kaydedilemedi") });
     } finally {
       setSavingShipping(false);
     }
@@ -120,15 +177,38 @@ export default function SettingsForm() {
       setNewPassword("");
       setConfirmPassword("");
     } catch (err) {
-      setPasswordMessage({ type: "err", text: err instanceof ClientApiError ? err.message : "Şifre güncellenemedi" });
+      setPasswordMessage({ type: "err", text: handleVendorApiError(err, "Şifre güncellenemedi") });
     } finally {
       setSavingPassword(false);
     }
   }
 
   if (!vendor) {
-    return <div className="card"><div className="card-body">Yükleniyor...</div></div>;
+    return (
+      <div className="card">
+        <div className="card-body">
+          {loadError ? (
+            <div className="alert alert-er" role="alert">
+              <i className="fas fa-exclamation-circle" /> {loadError}
+              <button type="button" className="btn btn-sec btn-sm" onClick={() => void loadVendor()} style={{ marginLeft: 12 }}>
+                Tekrar Dene
+              </button>
+            </div>
+          ) : (
+            "Yükleniyor..."
+          )}
+        </div>
+      </div>
+    );
   }
+
+  // bkz. mağaza UI denetimi VU-4: bireysel satıcı panele müşteri hesabıyla
+  // girer; ayrı bir satıcı şifresi kullanmaz. Banka değişikliğinde istenen
+  // şifre Gülüm Şalım müşteri hesabının şifresidir (API bunu kabul ediyor) ve
+  // satıcı "Şifre Değiştir" kartı bireysel satıcıda gösterilmez.
+  const isIndividual = vendor.vendorType === "individual";
+  const lockedLegal = new Set(vendor.lockedLegalFields ?? []);
+  const usesEmailOtp = vendor.bankChangeAuth === "email_otp";
 
   const bankDetailsChanged =
     bankName.trim() !== (vendor.bankName ?? "").trim()
@@ -143,21 +223,27 @@ export default function SettingsForm() {
         </div>
         <div className="card-body">
           <form className="fc" onSubmit={handleBankSubmit}>
-            <div className="fg">
-              <label>E-Posta</label>
-              <input className="fi" type="email" value={vendor.email} disabled />
-            </div>
+            {/* Bireysel satıcının satıcı e-postası "+ind" ekli iç adrestir (bkz.
+                layout.tsx); müşteriye garip görünmemesi için gösterilmez. */}
+            {!isIndividual && (
+              <div className="fg">
+                <label>E-Posta</label>
+                <input className="fi" type="email" value={vendor.email} disabled />
+              </div>
+            )}
             <div className="fg">
               <label>Telefon</label>
               <input className="fi" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="05xx xxx xx xx" />
             </div>
             <div className="fg">
               <label>Vergi Numarası / TC Kimlik No</label>
-              <input className="fi" value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılır" />
+              <input className="fi" value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılır" readOnly={lockedLegal.has("taxId")} aria-readonly={lockedLegal.has("taxId")} />
+              {lockedLegal.has("taxId") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
             </div>
             <div className="fg">
               <label>Adres</label>
-              <textarea className="fi" rows={2} value={legalAddress} onChange={(e) => setLegalAddress(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılan yasal adresiniz" />
+              <textarea className="fi" rows={2} value={legalAddress} onChange={(e) => setLegalAddress(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılan yasal adresiniz" readOnly={lockedLegal.has("legalAddress")} aria-readonly={lockedLegal.has("legalAddress")} />
+              {lockedLegal.has("legalAddress") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
             </div>
             <div className="fg">
               <label>Banka Adı</label>
@@ -171,11 +257,37 @@ export default function SettingsForm() {
               <label>Hesap Sahibi</label>
               <input className="fi" value={bankAccountHolder} onChange={(e) => setBankAccountHolder(e.target.value)} />
             </div>
+            {usesEmailOtp ? (
+              <div className="fg">
+                <label htmlFor="bank-email-otp">
+                  E-posta Doğrulama Kodu <span className="req">*</span>
+                </label>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input id="bank-email-otp" className="fi" inputMode="numeric" maxLength={6} pattern="d{6}" required={bankDetailsChanged} value={bankEmailOtp} onChange={(e) => setBankEmailOtp(e.target.value.replace(/D/g, ""))} autoComplete="one-time-code" />
+                  <button type="button" className="btn" onClick={requestBankOtp} disabled={otpSending}>
+                    {otpSending ? "Gönderiliyor..." : "Kod Gönder"}
+                  </button>
+                </div>
+                <small>
+                  Hesabınız Google ile açıldığı için şifre yerine e-posta adresinize gönderilen 6 haneli kod istenir.
+                  {bankDetailsChanged ? " Banka hesabı değişikliği için yeniden doğrulama zorunludur." : ""}
+                </small>
+                {otpInfo && <small style={{ color: otpInfo.type === "ok" ? "var(--ok)" : "var(--er)" }}>{otpInfo.text}</small>}
+              </div>
+            ) : (
             <div className="fg">
-              <label>Mevcut Şifre <span className="req">*</span></label>
-              <input className="fi" type="password" required={bankDetailsChanged} value={bankCurrentPassword} onChange={(e) => setBankCurrentPassword(e.target.value)} autoComplete="current-password" />
-              <small>{bankDetailsChanged ? "Banka hesabı değişikliği için yeniden doğrulama zorunludur." : "Yalnız banka hesabını değiştirirken gereklidir."}</small>
+              <label htmlFor="bank-current-password">
+                {isIndividual ? "Gülüm Şalım Hesap Şifreniz" : "Mevcut Şifre"} <span className="req">*</span>
+              </label>
+              <input id="bank-current-password" className="fi" type="password" required={bankDetailsChanged} value={bankCurrentPassword} onChange={(e) => setBankCurrentPassword(e.target.value)} autoComplete="current-password" />
+              <small>
+                {isIndividual
+                  ? "Siteye müşteri olarak giriş yaparken kullandığınız şifre. "
+                  : ""}
+                {bankDetailsChanged ? "Banka hesabı değişikliği için yeniden doğrulama zorunludur." : "Yalnız banka hesabını değiştirirken gereklidir."}
+              </small>
             </div>
+            )}
             <label className="ga-consent">
               <input type="checkbox" required={bankDetailsChanged} checked={bankOwnershipConfirmed} onChange={(e) => setBankOwnershipConfirmed(e.target.checked)} />
               Bu banka hesabının bana veya işletmeme ait olduğunu onaylıyorum.
@@ -234,9 +346,20 @@ export default function SettingsForm() {
 
       <div className="card">
         <div className="ch">
-          <h3><i className="fas fa-lock" style={{ color: "var(--pr)" }} /> Şifre Değiştir</h3>
+          <h3>
+            <i className="fas fa-lock" style={{ color: "var(--pr)" }} /> {isIndividual ? "Hesap" : "Şifre Değiştir"}
+          </h3>
         </div>
         <div className="card-body">
+          {isIndividual ? (
+            <p style={{ fontSize: "0.85rem", color: "var(--tx2)", margin: 0 }}>
+              Satıcı panelinize Gülüm Şalım müşteri hesabınızla giriş yapıyorsunuz; ayrı bir satıcı şifreniz yok. Şifrenizi{" "}
+              <Link href="/hesabim" style={{ color: "var(--pr)", fontWeight: 600 }}>
+                Hesabım
+              </Link>{" "}
+              sayfasından değiştirebilirsiniz.
+            </p>
+          ) : (
           <form className="fc" onSubmit={handlePasswordSubmit}>
             <div className="fg">
               <label>Mevcut Şifre <span className="req">*</span></label>
@@ -259,6 +382,7 @@ export default function SettingsForm() {
               </button>
             </div>
           </form>
+          )}
           <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--br)" }}>
             <div style={{ fontSize: 12, color: "var(--tx3)", marginBottom: 8 }}>
               Mağaza görünümü, logo ve sosyal medya için:

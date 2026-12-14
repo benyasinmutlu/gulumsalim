@@ -11,6 +11,9 @@ export interface Campaign {
   startsAt: Date | null;
   endsAt: Date | null;
   isActive: boolean;
+  // Kampanya indirimini kim karşılar (bkz. campaigns.funded_by). Eski test/
+  // çağıranlarda yoksa satıcı (mağazayla anlaşmalı kampanya) varsayılır.
+  fundedBy?: "vendor" | "platform";
 }
 
 export interface CartItemForCampaign {
@@ -24,6 +27,22 @@ export interface CampaignOutcome {
   discountAmount: number;
   appliedCampaignId: number | null;
   freeShippingVendorIds: number[];
+  // Kazanan yüzde kampanyasının kalem bazlı payı (girdi sırasıyla hizalı;
+  // kapsam dışı kalemlerde 0). Toplamı discountAmount'a kuruşu kuruşuna eşittir.
+  itemDiscounts: number[];
+  appliedCampaignFundedBy: "vendor" | "platform" | null;
+}
+
+// Kampanya indirimini uygun kalemlere satır tutarıyla orantılı dağıtır; yuvarlama
+// farkı son uygun kaleme yazılır, böylece toplam sipariş indirimine eşit kalır.
+export function allocateCampaignDiscount(lineTotals: number[], eligible: boolean[], percent: number, total: number): number[] {
+  const shares = lineTotals.map((line, index) => (eligible[index] ? roundMoney(line * percent / 100) : 0));
+  const lastEligible = eligible.lastIndexOf(true);
+  if (lastEligible >= 0) {
+    const others = shares.reduce((sum, share, index) => (index === lastEligible ? sum : sum + share), 0);
+    shares[lastEligible] = Math.max(0, roundMoney(total - others));
+  }
+  return shares;
 }
 
 function matchesItem(campaign: Campaign, item: CartItemForCampaign): boolean {
@@ -45,6 +64,8 @@ export function computeCampaigns(campaigns: Campaign[], items: CartItemForCampai
   const subtotal = roundMoney(items.reduce((sum, item) => sum + item.lineTotal, 0));
   let discountAmount = 0;
   let appliedCampaignId: number | null = null;
+  let itemDiscounts = items.map(() => 0);
+  let appliedCampaignFundedBy: "vendor" | "platform" | null = null;
   const freeShippingVendorIds = new Set<number>();
 
   for (const campaign of campaigns) {
@@ -64,10 +85,17 @@ export function computeCampaigns(campaigns: Campaign[], items: CartItemForCampai
     if (candidate > discountAmount) {
       discountAmount = candidate;
       appliedCampaignId = campaign.id;
+      appliedCampaignFundedBy = campaign.fundedBy ?? "vendor";
+      itemDiscounts = allocateCampaignDiscount(
+        items.map((item) => item.lineTotal),
+        items.map((item) => matchesItem(campaign, item)),
+        campaign.value,
+        candidate,
+      );
     }
   }
 
-  return { discountAmount, appliedCampaignId, freeShippingVendorIds: [...freeShippingVendorIds] };
+  return { discountAmount, appliedCampaignId, freeShippingVendorIds: [...freeShippingVendorIds], itemDiscounts, appliedCampaignFundedBy };
 }
 
 export function pickBestDiscount(

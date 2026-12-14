@@ -1,5 +1,6 @@
 import { publicFetchJson } from "./api";
 import type { SiteStats } from "./types";
+import { DEFAULT_COMMISSION_TABLE } from "./commission-table";
 
 export { formatStatCount } from "./format-stat-count";
 
@@ -12,6 +13,6 @@ export async function getSiteStats(): Promise<SiteStats> {
   try {
     return await publicFetchJson<SiteStats>("/site-stats");
   } catch {
-    return { activeVendors: 0, activeProducts: 0, customers: 0, defaultCommissionRate: 10 };
+    return { activeVendors: 0, activeProducts: 0, customers: 0, defaultCommissionRate: 10, commissionTable: DEFAULT_COMMISSION_TABLE };
   }
 }

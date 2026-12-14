@@ -1,9 +1,9 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { campaignScopeEnum, campaignTypeEnum, couponTypeEnum, orderRefundStatusEnum, orderStatusEnum, paymentStatusEnum, shipmentDirectionEnum, shipmentStatusEnum } from "./enums";
 import { customers } from "./customers";
 import { products, productVariants } from "./catalog";
-import { vendors } from "./vendors";
+import { vendorPayouts, vendors } from "./vendors";
 
 // bkz. kullanıcı isteği: "kupon kodu... admin panelde kontrol edebilelim" -
 // admin oluşturur/düzenler (bkz. admin-coupons.routes.ts), müşteri sepette/
@@ -26,8 +26,17 @@ export const coupons = pgTable("coupons", {
   // göstereceğini admin seçer - birden fazla aktif kupon olabilir, kartta
   // hepsini listelemek yerine admin'in öne çıkardığı TEK kupon gösterilir.
   isFeatured: boolean("is_featured").notNull().default(false),
+  // Kişiye özel kupon (ör. alışveriş sonrası %5 ödül kuponu): doluysa
+  // yalnız bu müşteri kullanabilir. Admin kuponlarında null.
+  customerId: bigint("customer_id", { mode: "number" }).references(() => customers.id),
+  // Ödül kuponunu doğuran sipariş. UNIQUE: aynı sipariş için ikinci ödül
+  // kuponu üretilemez (ödeme geçişi tekrarlansa bile). Kaynak sipariş
+  // tamamen iptal/iade olursa kupon kullanılamaz.
+  sourceOrderId: bigint("source_order_id", { mode: "number" }).references((): AnyPgColumn => orders.id),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
+  sourceOrderUnique: uniqueIndex("uniq_coupons_source_order").on(table.sourceOrderId),
+  customerIdx: index("idx_coupons_customer").on(table.customerId),
   valueCheck: check("coupon_value_check", sql`(${table.type} = 'percent' AND ${table.value} > 0 AND ${table.value} <= 100) OR (${table.type} = 'fixed' AND ${table.value} > 0)`),
   minimumCheck: check("coupon_minimum_check", sql`${table.minOrderAmount} IS NULL OR ${table.minOrderAmount} > 0`),
   usageCheck: check("coupon_usage_check", sql`${table.maxUsesPerCustomer} > 0 AND ${table.usedCount} >= 0 AND (${table.maxUsesTotal} IS NULL OR (${table.maxUsesTotal} > 0 AND ${table.usedCount} <= ${table.maxUsesTotal}))`),
@@ -45,9 +54,14 @@ export const campaigns = pgTable("campaigns", {
   startsAt: timestamp("starts_at", { withTimezone: true, precision: 3 }),
   endsAt: timestamp("ends_at", { withTimezone: true, precision: 3 }),
   isActive: boolean("is_active").notNull().default(true),
+  // Kampanya indirimini kim karşılar: mağazayla anlaşmalı kampanyalarda
+  // satıcı (varsayılan) - satıcının brüt hakedişi indirimli tutar olur;
+  // platform kampanyasında indirim komisyon hesabını etkilemez.
+  fundedBy: text("funded_by").notNull().default("vendor"),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
   activeIdx: index("idx_campaigns_active").on(table.isActive, table.endsAt),
+  fundedByCheck: check("campaign_funded_by_check", sql`${table.fundedBy} IN ('vendor', 'platform')`),
   scopeTargetCheck: check("campaign_scope_target_check", sql`(${table.scope} = 'all' AND ${table.scopeId} IS NULL) OR (${table.scope} <> 'all' AND ${table.scopeId} IS NOT NULL)`),
   valueCheck: check("campaign_value_check", sql`(${table.type} = 'percent' AND ${table.value} > 0 AND ${table.value} <= 100) OR (${table.type} = 'free_shipping' AND ${table.value} = 0)`),
   dateCheck: check("campaign_date_check", sql`${table.startsAt} IS NULL OR ${table.endsAt} IS NULL OR ${table.endsAt} > ${table.startsAt}`),
@@ -94,6 +108,22 @@ export const orders = pgTable("orders", {
   // startCheckout()'ta iyzico çağrısından ÖNCE, aynı transaction'da yazılır.
   contractAcceptedAt: timestamp("contract_accepted_at", { withTimezone: true, precision: 3 }),
   contractSnapshot: text("contract_snapshot"),
+  // bkz. satın alma denetimi PF-8 (kalıcı veri saklayıcısı): ALICIYA verilen
+  // kopya - aynı an, aynı içerik; yalnız bireysel satıcının TCKN'si maskeli
+  // ve ev adresi yerine il/ilçe (owner varsayılanı). E-postayla gönderilir ve
+  // "Sözleşmeyi görüntüle" sayfasında gösterilir. Tam metin contract_snapshot'ta.
+  contractBuyerCopy: text("contract_buyer_copy"),
+  // bkz. satın alma denetimi PF-8: sözleşme kabulünün delili - kabulü yapan
+  // isteğin IP'si (Fastify request.ip; nginx arkasında trustProxy loopback)
+  // ve User-Agent'ı (en fazla 512 karakter). Müşteriye dönen sipariş
+  // görünümüne (toCustomerOrderView) KONMAZ. 0078 öncesi siparişlerde null.
+  contractAcceptedIp: text("contract_accepted_ip"),
+  contractAcceptedUserAgent: text("contract_accepted_user_agent"),
+  // bkz. muhasebe denetim raporu H6: e-Arşiv "ödeme tarihi" ve cayma süresi
+  // için ödemenin kesinleştiği an. markOrderPaid pending->paid geçişinde
+  // yazılır; bu kolondan önceki siparişlerde null (backfill: createdAt değil,
+  // iyzico raporu esas alınmalı).
+  paidAt: timestamp("paid_at", { withTimezone: true, precision: 3 }),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
   customerIdx: index("idx_orders_customer").on(table.customerId, table.createdAt),
@@ -204,9 +234,19 @@ export const orderItems = pgTable("order_items", {
   paymentTransactionId: text("payment_transaction_id"),
   variantId: bigint("variant_id", { mode: "number" }).references(() => productVariants.id),
   productNameSnapshot: text("product_name_snapshot").notNull(),
+  // bkz. satın alma denetimi PF-12: satın alma anındaki beden/renk etiketi
+  // ("M / Siyah") - product_name_snapshot ile aynı donmuş kopya mantığı.
+  // Okuyan yerler COALESCE(variant_label, canlı varyant) kullanır: 0078
+  // öncesi kalemlerde null kalır ve canlı varyant satırına düşülür.
+  variantLabel: text("variant_label"),
   unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
   quantity: integer("quantity").notNull(),
+  packageUnits: integer("package_units").notNull().default(1),
   total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+  // Kazanan kampanyanın bu kaleme düşen payı (satın alma anında donmuş).
+  // Satıcı finansmanlı kampanyada hakediş brütü total - campaign_discount
+  // olur; kupon (platform finansmanlı) burada YOKTUR. 0079 öncesi kalemlerde 0.
+  campaignDiscount: numeric("campaign_discount", { precision: 10, scale: 2 }).notNull().default("0.00"),
   vendorStatus: orderStatusEnum("vendor_status").notNull().default("pending"),
   // Kargo bilgisi satici tarafindan girilir (urunu satici kargoluyor) -
   // hem musteri hem admin gorebilir. "shipped" durumuna gecerken zorunlu
@@ -223,11 +263,21 @@ export const orderItems = pgTable("order_items", {
   // bu ikisi best-effort senkronize tutulur (bkz. vendor-orders.service.ts),
   // birbirinin YERİNE GEÇMEZ.
   shipmentId: bigint("shipment_id", { mode: "number" }).references(() => shipments.id),
+  // bkz. muhasebe denetim raporu B4/H5: iyzico'nun doğrulanmış CF Retrieve
+  // itemTransactions[].paidPrice değeri - bu kalem için müşteriden GERÇEKTEN
+  // tahsil edilen tutar (sipariş geneli indirim düşülmüş, kargo payı eklenmiş
+  // olabilir). Kalem bazlı iade bu tutarı aşamaz. Eski siparişlerde ve
+  // sağlayıcı değeri okunamadığında null (iade mevcut davranışa döner).
+  paidAmount: numeric("paid_amount", { precision: 10, scale: 2 }),
+  // Kalemin teslim edildiği / iptal edildiği an (e-Arşiv ve cayma süresi).
+  deliveredAt: timestamp("delivered_at", { withTimezone: true, precision: 3 }),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true, precision: 3 }),
 }, (table) => ({
   vendorIdx: index("idx_order_items_vendor").on(table.vendorId, table.vendorStatus),
   orderIdx: index("idx_order_items_order").on(table.orderId),
   shipmentIdx: index("idx_order_items_shipment").on(table.shipmentId),
   paymentItemRefUnique: uniqueIndex("uniq_order_items_payment_item_ref").on(table.paymentItemRef),
+  packageUnitsCheck: check("order_item_package_units_check", sql`${table.packageUnits} BETWEEN 1 AND 100`),
   moneyCheck: check("order_item_money_check", sql`${table.quantity} > 0 AND ${table.unitPrice} >= 0 AND ${table.total} = ${table.unitPrice} * ${table.quantity}`),
 }));
 
@@ -265,12 +315,27 @@ export const orderRefunds = pgTable("order_refunds", {
   receivedByVendorAt: timestamp("received_by_vendor_at", { withTimezone: true, precision: 3 }),
   // Admin'in iyzico üzerinden gerçek parasal iadeyi tamamladığı an.
   refundedAt: timestamp("refunded_at", { withTimezone: true, precision: 3 }),
+  // bkz. muhasebe denetim raporu B3/B4. source: customer = müşterinin iade
+  // talebi; vendor_cancel = satıcının ÖDENMİŞ bir kalemi iptal etmesiyle
+  // doğan iade yükümlülüğü (iade kargosu yok, doğrudan admin para iadesi
+  // kuyruğuna "item_received" olarak düşer); admin = ileride admin kaynaklı
+  // iadeler için ayrıldı; customer_cancel = müşterinin kargodan önce ödenmiş
+  // kalemi iptal etmesi (bkz. PF-9, vendor_cancel ile aynı akış).
+  source: text("source").notNull().default("customer"),
+  // "refunding" sırasında iyzico'ya İSTENEN tutar ve bu isteğe ait
+  // conversationId; "refunded" olunca imzalı sağlayıcı yanıtıyla doğrulanmış
+  // değerler. Yeniden açılan (item_received) taleplerde temizlenir. Raporlar
+  // bu kolonları yalnız status='refunded' satırlarda iade tutarı saymalıdır.
+  refundedAmount: numeric("refunded_amount", { precision: 10, scale: 2 }),
+  providerRefundRef: text("provider_refund_ref"),
 }, (table) => ({
   statusIdx: index("idx_refunds_status").on(table.status),
   vendorIdx: index("idx_refunds_vendor").on(table.vendorId),
   activeRequestUnique: uniqueIndex("uniq_active_refund_per_order_item")
     .on(table.orderItemId)
     .where(sql`${table.status} <> 'rejected'`),
+  sourceCheck: check("order_refund_source_check", sql`${table.source} IN ('customer', 'vendor_cancel', 'admin', 'customer_cancel')`),
+  refundedAmountCheck: check("order_refund_amount_check", sql`${table.refundedAmount} IS NULL OR ${table.refundedAmount} > 0`),
 }));
 
 export const vendorEarnings = pgTable("vendor_earnings", {
@@ -280,8 +345,55 @@ export const vendorEarnings = pgTable("vendor_earnings", {
   grossAmount: numeric("gross_amount", { precision: 10, scale: 2 }).notNull(),
   commissionAmount: numeric("commission_amount", { precision: 10, scale: 2 }).notNull(),
   netAmount: numeric("net_amount", { precision: 10, scale: 2 }).notNull(),
+  // Kazanç oluşturulurken uygulanan komisyon oranı (%): kategori tablosu ya da
+  // satıcıya özel oran. Sonradan kategori/oran değişse de geçmiş yeniden
+  // hesaplanmaz.
+  commissionRate: numeric("commission_rate", { precision: 5, scale: 2 }),
+  // Satıcı ödeme politikası §3: teslim + 14 günlük cayma süresi iadesiz/
+  // uyuşmazlıksız geçince kazanç cüzdana (ödenebilir bakiye) aktarılır.
+  // null = henüz serbest bırakılmadı (bekliyor ya da dondurulmuş).
+  releasedAt: timestamp("released_at", { withTimezone: true, precision: 3 }),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
   vendorIdx: index("idx_earnings_vendor").on(table.vendorId),
+  unreleasedIdx: index("idx_earnings_unreleased").on(table.vendorId).where(sql`${table.releasedAt} IS NULL`),
   moneyCheck: check("vendor_earning_money_check", sql`${table.grossAmount} >= 0 AND ${table.commissionAmount} >= 0 AND ${table.commissionAmount} <= ${table.grossAmount} AND ${table.netAmount} >= 0`),
+}));
+
+// Satıcı kesinti defteri (satıcı ödeme politikası §4, satıcı sözleşmesi §9):
+// geç kargo cezası, aldatıcı satış cezası, AI kullanım bedeli, iade geri
+// alımı ve elle kesinti. amount pozitif = satıcıdan düşülecek tutar.
+// Dönemsel hakediş/ödeme talebi oluşurken açık kesintiler ödenebilir
+// bakiyeden mahsup edilir (settled_amount); bakiye yetmezse kalan bir
+// sonraki döneme devreder. Bkz. modules/vendors/vendor-adjustments.ts.
+export const VENDOR_ADJUSTMENT_KINDS = ["late_shipment_penalty", "deception_penalty", "ai_usage", "refund_clawback", "manual"] as const;
+export const VENDOR_ADJUSTMENT_STATUSES = ["open", "settled", "reversed"] as const;
+export const vendorAdjustments = pgTable("vendor_adjustments", {
+  id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+  vendorId: bigint("vendor_id", { mode: "number" }).notNull().references(() => vendors.id),
+  kind: text("kind").notNull(),
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  settledAmount: numeric("settled_amount", { precision: 10, scale: 2 }).notNull().default("0.00"),
+  orderItemId: bigint("order_item_id", { mode: "number" }).references(() => orderItems.id),
+  refType: text("ref_type"),
+  refId: text("ref_id"),
+  reason: text("reason").notNull(),
+  createdByAdminId: bigint("created_by_admin_id", { mode: "number" }),
+  status: text("status").notNull().default("open"),
+  settledPayoutId: bigint("settled_payout_id", { mode: "number" }).references(() => vendorPayouts.id),
+  settledAt: timestamp("settled_at", { withTimezone: true, precision: 3 }),
+  reversedAt: timestamp("reversed_at", { withTimezone: true, precision: 3 }),
+  reversedByAdminId: bigint("reversed_by_admin_id", { mode: "number" }),
+  reversalReason: text("reversal_reason"),
+  createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+}, (table) => ({
+  vendorStatusIdx: index("idx_vendor_adjustments_vendor_status").on(table.vendorId, table.status),
+  // Ceza türlerinde kalem başına en fazla bir canlı (iptal edilmemiş) kayıt:
+  // periyodik geç kargo işi tekrar çalışsa da çift ceza oluşamaz.
+  penaltyUnique: uniqueIndex("uniq_vendor_adjustments_item_penalty")
+    .on(table.orderItemId, table.kind)
+    .where(sql`${table.kind} IN ('late_shipment_penalty', 'deception_penalty') AND ${table.status} <> 'reversed'`),
+  kindCheck: check("vendor_adjustment_kind_check", sql`${table.kind} IN ('late_shipment_penalty', 'deception_penalty', 'ai_usage', 'refund_clawback', 'manual')`),
+  statusCheck: check("vendor_adjustment_status_check", sql`${table.status} IN ('open', 'settled', 'reversed')`),
+  amountCheck: check("vendor_adjustment_amount_check", sql`${table.amount} > 0 AND ${table.settledAmount} >= 0 AND ${table.settledAmount} <= ${table.amount}`),
 }));

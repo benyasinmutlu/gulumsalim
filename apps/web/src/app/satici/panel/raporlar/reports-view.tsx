@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { fetchJson } from "@/lib/client-api";
 import type { VendorReportData } from "@/lib/types";
+import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 
 function tl(value: string) {
   return Number(value).toLocaleString("tr-TR", { minimumFractionDigits: 2 }) + " ₺";
@@ -15,12 +16,41 @@ const AY_ADLARI: Record<string, string> = {
 
 export default function ReportsView() {
   const [data, setData] = useState<VendorReportData | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // bkz. mağaza UI denetimi VU-5: yükleme hatasında sonsuz "Yükleniyor..."
+  // yerine hata + "Tekrar Dene"; 401'de giriş sayfasına yönlendirilir.
+  async function load() {
+    setLoadError(null);
+    try {
+      setData(await fetchJson<VendorReportData>("/vendor/reports"));
+    } catch (err) {
+      setLoadError(handleVendorApiError(err, "Raporlar yüklenemedi"));
+    }
+  }
 
   useEffect(() => {
-    fetchJson<VendorReportData>("/vendor/reports").then(setData);
+    load();
   }, []);
 
-  if (data === null) return <div className="card"><div className="card-body">Yükleniyor...</div></div>;
+  if (data === null) {
+    return (
+      <div className="card">
+        <div className="card-body">
+          {loadError ? (
+            <div className="alert alert-er" role="alert">
+              <i className="fas fa-exclamation-circle" /> {loadError}
+              <button type="button" className="btn btn-sec btn-sm" onClick={() => void load()} style={{ marginLeft: 12 }}>
+                Tekrar Dene
+              </button>
+            </div>
+          ) : (
+            "Yükleniyor..."
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const maxMonth = Math.max(0, ...data.monthlySales.map((m) => Number(m.total)));
 
@@ -89,7 +119,7 @@ export default function ReportsView() {
           </div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="panel-records">
               <thead>
                 <tr>
                   <th>#</th>
@@ -101,10 +131,10 @@ export default function ReportsView() {
               <tbody>
                 {data.topProducts.map((p, i) => (
                   <tr key={p.productId}>
-                    <td><span className="st st-purple">{i + 1}</span></td>
-                    <td><strong>{p.name}</strong></td>
-                    <td>{p.totalQuantity} adet</td>
-                    <td><strong>{tl(p.totalRevenue)}</strong></td>
+                    <td data-label="#"><span className="st st-purple">{i + 1}</span></td>
+                    <td data-label="Ürün"><strong>{p.name}</strong></td>
+                    <td data-label="Satılan Adet">{p.totalQuantity} adet</td>
+                    <td data-label="Ciro"><strong>{tl(p.totalRevenue)}</strong></td>
                   </tr>
                 ))}
               </tbody>

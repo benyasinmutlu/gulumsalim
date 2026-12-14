@@ -1,17 +1,22 @@
 import bcrypt from "bcryptjs";
 import { randomBytes, createHash } from "node:crypto";
 import { env } from "../../config/env";
-import { emailButton, emailHeading, emailMuted, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { emailButton, emailHeading, emailMuted, escapeHtml, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { maskEmail } from "./vendor-bank-otp";
 import { deleteObject } from "../../lib/storage";
 import { slugify } from "../../lib/slugify";
 import { findCustomerById } from "../auth/auth.repository";
 import { deleteVendorIfNoBusinessHistory } from "../admin/admin-vendors.repository";
+import { isSeoSlugTaken } from "../homepage-sections/homepage-sections.repository";
+import { isRootSlugReserved } from "../../lib/root-slugs";
+import { isUniqueViolation } from "../../lib/pg-errors";
 import { notifyVendorActivated } from "../notifications/vendor-activation-notification.service";
 import { createNotification } from "../notifications/notifications.repository";
 import {
   consumeVendorResetToken,
   closeVendorAccount,
   countOpenOrderItemsForVendor,
+  countOpenRefundsForVendor,
   createIndividualVendor,
   createVendor,
   deleteVendor,
@@ -25,6 +30,9 @@ import {
   setVendorResetToken,
   updateVendorProfile,
 } from "./vendor.repository";
+import { toKurus } from "../accounting/accounting-money";
+import { toTitleCaseTr } from "../../lib/name-case";
+import { isAcceptableVendorTaxId } from "../../lib/tckn";
 import type { BecomeIndividualSellerInput, UpdateVendorProfileInput, VendorLoginInput, VendorRegisterInput } from "./vendor-auth.schemas";
 import { DUMMY_PASSWORD_HASH } from "../../lib/password-security";
 
@@ -41,12 +49,95 @@ export class VendorBannedError extends Error {}
 // satıcıya "hesabınız yasaklandı" demek yanıltıcı/rahatsız edici olurdu.
 export class VendorClosedError extends Error {}
 export class WrongCurrentPasswordError extends Error {}
+export class InvalidBankOtpError extends Error {}
+export class BankOtpNotApplicableError extends Error {}
 export class BankAccountOwnerMismatchError extends Error {}
 export class BankAccountConfirmationError extends Error {}
 export class InvalidResetTokenError extends Error {}
 export class EmailNotVerifiedError extends Error {}
 export class VendorNotFoundError extends Error {}
 export class VendorHasOpenOrdersError extends Error {}
+export class VendorHasOpenRefundsError extends Error {}
+export class VendorHasWithdrawableBalanceError extends Error {}
+export class InvalidTcknError extends Error {}
+export class VendorLegalIdentityLockedError extends Error {
+  constructor(readonly fields: LegalIdentityField[]) {
+    super("Onaylanmış satıcının yasal kimlik bilgileri değiştirilemez");
+  }
+}
+
+// bkz. mağaza denetimi VB-6: mesafeli satış sözleşmesinin satıcı bloğuna
+// giren yasal kimlik alanları. Bireysel satıcıda yasal ad fullName'dir
+// (storeName yalnız görünen kullanıcı adı); kurumsal satıcıda sözleşmedeki
+// yasal ad storeName'dir (bkz. checkout.service.ts legalName).
+export type LegalIdentityField = "storeName" | "fullName" | "taxId" | "legalAddress";
+const LEGAL_IDENTITY_FIELDS: Record<"individual" | "business", readonly LegalIdentityField[]> = {
+  individual: ["fullName", "taxId", "legalAddress"],
+  business: ["storeName", "taxId", "legalAddress"],
+};
+
+type LegalIdentityVendor = {
+  status: string;
+  vendorType: string;
+  storeName: string;
+  fullName: string;
+  taxId: string | null;
+  legalAddress: string | null;
+};
+
+function normalizeLegalIdentityValue(field: LegalIdentityField, value: string | null | undefined): string {
+  const collapsed = (value ?? "").trim().replace(/\s+/g, " ");
+  if (field === "fullName") return toTitleCaseTr(collapsed);
+  if (field === "taxId") return collapsed.replace(/\s/g, "");
+  return collapsed;
+}
+
+function legalIdentityFieldsFor(vendor: Pick<LegalIdentityVendor, "vendorType">): readonly LegalIdentityField[] {
+  return LEGAL_IDENTITY_FIELDS[vendor.vendorType === "individual" ? "individual" : "business"];
+}
+
+// Admin onayından sonra (bireysel satıcı açılışta anında aktiftir) dolu bir
+// yasal kimlik alanını satıcı kendisi değiştiremez; admin
+// PATCH /admin/vendors/:id/legal-identity ile (denetim kaydıyla) değiştirir.
+// Boş bir alanı ilk kez doldurmak serbesttir (eski kayıtlar profili
+// tamamlayabilsin). Formlar her kayıtta tüm alanları yeniden gönderdiğinden
+// aynı değer (boşluk/büyük-küçük harf farkı dahil) değişiklik sayılmaz.
+export function lockedLegalIdentityFields(vendor: LegalIdentityVendor): LegalIdentityField[] {
+  if (vendor.status === "pending") return [];
+  return legalIdentityFieldsFor(vendor).filter((field) => normalizeLegalIdentityValue(field, vendor[field]) !== "");
+}
+
+export function classifyLegalIdentityChanges(
+  vendor: LegalIdentityVendor,
+  input: Partial<Record<LegalIdentityField, string | undefined>>,
+): { unchanged: LegalIdentityField[]; locked: LegalIdentityField[] } {
+  const unchanged: LegalIdentityField[] = [];
+  const locked: LegalIdentityField[] = [];
+  const lockedFields = new Set(lockedLegalIdentityFields(vendor));
+  for (const field of legalIdentityFieldsFor(vendor)) {
+    if (input[field] === undefined) continue;
+    if (normalizeLegalIdentityValue(field, input[field]) === normalizeLegalIdentityValue(field, vendor[field])) {
+      unchanged.push(field);
+    } else if (lockedFields.has(field)) {
+      locked.push(field);
+    }
+  }
+  return { unchanged, locked };
+}
+
+// Değişen bir vergi/kimlik numarasının içerik kontrolü (bkz. lib/tckn.ts).
+// Biçim kontrolü de burada: ayarlar formu kayıtlı değeri her kaydetmede
+// yeniden gönderir; canlıda biçime uymayan eski kayıtlar (ör. 9 hane) var
+// ve DEĞİŞMEYEN değer şemada reddedilirse satıcı ayarlarını hiç kaydedemez.
+export class InvalidTaxIdFormatError extends Error {}
+const TAX_ID_FORMAT = /^(?:\d{10}|\d{11}|\d{16})$/;
+export function assertValidChangedTaxId(vendorType: string, taxId: string) {
+  if (!TAX_ID_FORMAT.test(taxId)) throw new InvalidTaxIdFormatError();
+  if (!isAcceptableVendorTaxId(vendorType, taxId)) throw new InvalidTcknError();
+}
+
+// vendor-finance.schemas.ts'teki minimum ödeme talebiyle aynı (50 TL).
+const MIN_WITHDRAWABLE_KURUS = 5000n;
 export class InvalidVerificationTokenError extends Error {}
 
 function hashResetToken(token: string) {
@@ -64,7 +155,7 @@ async function sendVendorVerificationEmail(vendor: { id: number; email: string; 
   const link = `${env.SITE_URL}/api/vendor/auth/verify-email?token=${token}`;
   const body =
     emailHeading("E-posta Adresinizi Doğrulayın") +
-    `<p>Merhaba ${vendor.fullName},</p>` +
+    `<p>Merhaba ${escapeHtml(vendor.fullName)},</p>` +
     `<p>Gülüm Şalım satıcı ailesine hoş geldiniz! Panelinizi kullanabilmek için e-posta adresinizi doğrulamanız gerekiyor.</p>` +
     emailButton(link, "E-postamı Doğrula") +
     emailMuted(`Bu bağlantı 24 saat geçerlidir. Buton çalışmazsa: <a href="${link}" style="color:#CC7C94;">${link}</a>`) +
@@ -88,7 +179,7 @@ export async function requestVendorPasswordReset(email: string) {
   const link = `${env.SITE_URL}/satici/sifre-sifirla?token=${token}`;
   const body =
     emailHeading("Şifre Sıfırlama") +
-    `<p>Merhaba ${vendor.fullName},</p>` +
+    `<p>Merhaba ${escapeHtml(vendor.fullName)},</p>` +
     `<p>Satıcı hesabınızın şifresini sıfırlamak için aşağıdaki butona tıklayın.</p>` +
     emailButton(link, "Şifremi Sıfırla") +
     emailMuted(`Bu bağlantı 1 saat geçerlidir. Buton çalışmazsa: <a href="${link}" style="color:#CC7C94;">${link}</a>`) +
@@ -103,28 +194,43 @@ export async function resetVendorPasswordWithToken(token: string, newPassword: s
 }
 
 export async function registerVendor(input: VendorRegisterInput) {
-  const [existingEmail, existingSlug] = await Promise.all([
+  // bkz. mağaza denetimi VB-2: mağaza adresi kök /{slug} ad alanını CMS
+  // sayfaları, kategoriler ve anasayfa bölümleriyle paylaşır - yalnız diğer
+  // mağazalara bakmak "elbiseler" gibi bir kategori adresinin ele
+  // geçirilmesine ya da "sepet" gibi statik bir rotanın arkasında hiç
+  // açılmayan bir mağazaya izin veriyordu.
+  const [existingEmail, existingSlug, slugTakenElsewhere] = await Promise.all([
     findVendorByEmail(input.email),
     findVendorBySlug(input.storeSlug),
+    isSeoSlugTaken(input.storeSlug),
   ]);
   if (existingEmail) throw new EmailInUseError();
-  if (existingSlug) throw new SlugInUseError();
+  if (existingSlug || slugTakenElsewhere || isRootSlugReserved(input.storeSlug)) throw new SlugInUseError();
 
   const passwordHash = await bcrypt.hash(input.password, SALT_ROUNDS);
   // Yeni satıcılar "pending" durumunda oluşturulur - admin onayı
   // (bkz. Faz 3) olmadan ürünleri hiçbir zaman public listede görünmez
   // (katalog sorguları vendors.status='active' şartı arıyor).
-  const vendor = await createVendor({
-    storeName: input.storeName,
-    storeSlug: input.storeSlug,
-    email: input.email,
-    passwordHash,
-    fullName: input.fullName,
-    phone: input.phone,
-    taxId: input.taxId,
-    legalAddress: input.legalAddress,
-    vendorConsentAt: new Date(),
-  });
+  let vendor: Awaited<ReturnType<typeof createVendor>>;
+  try {
+    vendor = await createVendor({
+      storeName: input.storeName,
+      storeSlug: input.storeSlug,
+      email: input.email,
+      passwordHash,
+      fullName: input.fullName,
+      phone: input.phone,
+      taxId: input.taxId,
+      legalAddress: input.legalAddress,
+      vendorConsentAt: new Date(),
+    });
+  } catch (err) {
+    // bkz. mağaza denetimi VB-12: yukarıdaki kontrol ile INSERT arasında
+    // eşzamanlı ikinci bir kayıt aynı e-posta/adresi aldıysa 500 yerine 409.
+    if (isUniqueViolation(err, "vendors_email_unique")) throw new EmailInUseError();
+    if (isUniqueViolation(err, "vendors_store_slug_unique")) throw new SlugInUseError();
+    throw err;
+  }
   try {
     await sendVendorVerificationEmail(vendor);
   } catch (err) {
@@ -150,7 +256,9 @@ export async function becomeIndividualSeller(customerId: number, input: BecomeIn
 
   const baseSlug = slugify(input.storeName) || "satici";
   let storeSlug = `${baseSlug}-${randomBytes(3).toString("hex")}`;
-  while (await findVendorBySlug(storeSlug)) {
+  // bkz. mağaza denetimi VB-2: rastgele sonek de paylaşılan kök ad alanında
+  // (sayfa/kategori/bölüm/mağaza) tekil olmalı.
+  while (await isSeoSlugTaken(storeSlug)) {
     storeSlug = `${baseSlug}-${randomBytes(3).toString("hex")}`;
   }
 
@@ -201,7 +309,9 @@ export async function verifyVendorCredentials(input: VendorLoginInput) {
   if (vendor.status === "closed") {
     throw new VendorClosedError();
   }
-  if (vendor.status === "banned" || vendor.status === "suspended") {
+  // bkz. mağaza denetimi VU-16 (politika varsayılanı): askıdaki satıcı panele
+  // kısıtlı modda girer (bkz. plugins/vendor-access.ts); yasaklı/kapalı giremez.
+  if (vendor.status === "banned") {
     throw new VendorBannedError();
   }
 
@@ -223,12 +333,80 @@ export async function resendVendorVerificationEmail(email: string) {
   await sendVendorVerificationEmail(vendor);
 }
 
-export async function updateVendorAccount(vendorId: number, input: UpdateVendorProfileInput) {
-  const { currentPassword, newPassword, bankOwnershipConfirmed, ...rest } = input;
+// bkz. mağaza denetimi VU-4: bireysel satıcı panele MÜŞTERİ hesabıyla girer;
+// vendor.passwordHash açılışta müşteriden bir kez kopyalanmış (Google ile
+// kayıtlıysa rastgele) bir değerdir ve müşteri şifresini değiştirince/
+// sıfırlayınca güncellenmez. Bu yüzden IBAN/banka değişikliğindeki "mevcut
+// şifre" kontrolü bireysel satıcıda önce bağlı müşteri hesabının şifresine
+// bakar, olmazsa satıcı hash'ine düşer. Kurumsal satıcılar değişmedi.
+async function verifyBankChangePassword(
+  vendor: NonNullable<Awaited<ReturnType<typeof findVendorById>>>,
+  currentPassword: string | undefined,
+): Promise<boolean> {
+  const candidate = currentPassword ?? "";
+  if (vendor.vendorType === "individual" && vendor.customerId) {
+    const customer = await findCustomerById(vendor.customerId);
+    if (customer && !customer.deletedAt && customer.passwordHash && (await bcrypt.compare(candidate, customer.passwordHash))) {
+      return true;
+    }
+  }
+  return bcrypt.compare(candidate, vendor.passwordHash);
+}
+
+// Banka değişikliği yeniden doğrulaması: şifresi olmayan (Google ile kayıtlı)
+// bireysel satıcıda şifre yerine e-posta kodu kullanılır.
+export type BankChangeAuthMethod = "password" | "email_otp";
+
+export async function bankChangeAuthMethod(
+  vendor: Pick<NonNullable<Awaited<ReturnType<typeof findVendorById>>>, "vendorType" | "customerId">,
+): Promise<BankChangeAuthMethod> {
+  if (vendor.vendorType !== "individual" || !vendor.customerId) return "password";
+  const customer = await findCustomerById(vendor.customerId);
+  return customer && !customer.deletedAt && !customer.passwordHash ? "email_otp" : "password";
+}
+
+// Kodu bağlı MÜŞTERİ e-postasına gönderir (bireysel satıcının kendi e-postası
+// namespaced'dir, gerçek bir kutu değildir). Maskeli adresi döndürür.
+export async function sendBankChangeOtp(vendorId: number, issue: (vendorId: number) => Promise<string>): Promise<string> {
+  const vendor = await findVendorById(vendorId);
+  if (!vendor || (await bankChangeAuthMethod(vendor)) !== "email_otp" || !vendor.customerId) throw new BankOtpNotApplicableError();
+  const customer = await findCustomerById(vendor.customerId);
+  if (!customer) throw new BankOtpNotApplicableError();
+  const code = await issue(vendorId);
+  await sendMail(
+    customer.email,
+    "Banka Hesabı Doğrulama Kodu - Gülüm Şalım",
+    renderEmailLayout(
+      "Banka hesabı değişikliği doğrulama kodunuz",
+      emailHeading("Doğrulama Kodunuz")
+        + `<p>Satıcı hesabınızdaki banka/IBAN değişikliği için doğrulama kodunuz:</p>`
+        + `<p style="font-size:1.6rem;letter-spacing:6px"><strong>${escapeHtml(code)}</strong></p>`
+        + `<p>Kod 10 dakika geçerlidir ve tek kullanımlıktır.</p>`
+        + emailMuted("Bu işlemi siz başlatmadıysanız kodu kimseyle paylaşmayın ve destek ekibimize ulaşın."),
+    ),
+  );
+  return maskEmail(customer.email);
+}
+
+export interface UpdateVendorAccountOptions {
+  verifyEmailOtp?: (code: string) => Promise<boolean>;
+}
+
+export async function updateVendorAccount(vendorId: number, input: UpdateVendorProfileInput, options: UpdateVendorAccountOptions = {}) {
+  const { currentPassword, newPassword, bankOwnershipConfirmed, emailOtp, ...rest } = input;
   const data: Record<string, unknown> = { ...rest };
 
   const vendor = await findVendorById(vendorId);
   if (!vendor) throw new Error("Satıcı bulunamadı");
+
+  // bkz. mağaza denetimi VB-6: bireysel satıcı önce fullName'i başka birinin
+  // adıyla değiştirip ardından o kişinin IBAN'ını "kendi adına" girebiliyordu;
+  // kurumsal satıcı da onaydan sonra sözleşmedeki yasal adı/vergi no'yu
+  // incelemesiz değiştirebiliyordu. Banka kontrollerinden ÖNCE çalışır.
+  const identity = classifyLegalIdentityChanges(vendor, rest);
+  if (identity.locked.length > 0) throw new VendorLegalIdentityLockedError(identity.locked);
+  for (const field of identity.unchanged) delete data[field];
+  if (typeof data.taxId === "string" && data.taxId !== "") assertValidChangedTaxId(vendor.vendorType, data.taxId);
 
   const bankFieldsSupplied = rest.bankIban !== undefined || rest.bankAccountHolder !== undefined || rest.bankName !== undefined;
   const bankChanged = bankFieldsSupplied && (
@@ -238,8 +416,13 @@ export async function updateVendorAccount(vendorId: number, input: UpdateVendorP
   );
 
   if (bankChanged) {
-    const valid = await bcrypt.compare(currentPassword ?? "", vendor.passwordHash);
-    if (!valid) throw new WrongCurrentPasswordError();
+    if ((await bankChangeAuthMethod(vendor)) === "email_otp") {
+      const valid = emailOtp ? ((await options.verifyEmailOtp?.(emailOtp)) ?? false) : false;
+      if (!valid) throw new InvalidBankOtpError();
+    } else {
+      const valid = await verifyBankChangePassword(vendor, currentPassword);
+      if (!valid) throw new WrongCurrentPasswordError();
+    }
     if (bankOwnershipConfirmed !== true) throw new BankAccountConfirmationError();
 
     if (vendor.vendorType === "individual" && rest.bankAccountHolder) {
@@ -283,7 +466,7 @@ export async function updateVendorAccount(vendorId: number, input: UpdateVendorP
       renderEmailLayout(
         "Banka hesabınız güncellendi",
         emailHeading("Banka Hesabınız Güncellendi")
-          + `<p>Merhaba ${updated.fullName}, ödeme hesabınız değiştirildi (IBAN sonu: <strong>${ibanLastFour}</strong>).</p>`
+          + `<p>Merhaba ${escapeHtml(updated.fullName)}, ödeme hesabınız değiştirildi (IBAN sonu: <strong>${escapeHtml(ibanLastFour)}</strong>).</p>`
           + `<p>Güvenliğiniz için yeni hesaba ödeme talepleri 24 saat sonra açılır.</p>`
           + emailMuted("Bu işlem size ait değilse hesabınızın şifresini değiştirip destek ekibimizle iletişime geçin."),
       ),
@@ -306,6 +489,13 @@ export async function closeVendorSelfAccount(vendorId: number): Promise<void> {
 
   const openOrders = await countOpenOrderItemsForVendor(vendorId);
   if (openOrders > 0) throw new VendorHasOpenOrdersError();
+
+  // bkz. mağaza denetimi VB-1: kapalı satıcı panele bir daha giremez - açık
+  // iade talebi askıda kalır, çekilebilir bakiye de hiç ödenemezdi. Minimum
+  // ödeme tutarının altındaki bakiye zaten çekilemediği için kapatmayı
+  // engellemez (aksi halde hesap hiç kapatılamazdı).
+  if ((await countOpenRefundsForVendor(vendorId)) > 0) throw new VendorHasOpenRefundsError();
+  if ((toKurus(vendor.walletBalance) ?? 0n) >= MIN_WITHDRAWABLE_KURUS) throw new VendorHasWithdrawableBalanceError();
 
   const result = await deleteVendorIfNoBusinessHistory(vendorId);
   if (result.status === "deleted") {

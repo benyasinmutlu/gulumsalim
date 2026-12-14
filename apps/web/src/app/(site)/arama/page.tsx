@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { apiFetchJson } from "@/lib/api";
 import type { SearchMatches } from "@/lib/types";
-import ProductListing from "@/components/product-listing";
+import ProductListing, { type ProductListingParams } from "@/components/product-listing";
 
 async function getMatches(q: string): Promise<SearchMatches> {
   try {
@@ -12,13 +12,17 @@ async function getMatches(q: string): Promise<SearchMatches> {
   }
 }
 
+// bkz. listeleme denetimi PL-3: kategori sayfası gibi TÜM sorgu parametreleri
+// (cursor, sort, fiyat/beden/marka filtreleri) okunur - önceden yalnız
+// search+category okunduğu için "Sonraki Sayfa" hep 1. sayfayı, filtre ve
+// sıralama değişiklikleri de aynı sonucu gösteriyordu.
 interface Props {
-  searchParams: Promise<{ search?: string; category?: string }>;
+  searchParams: Promise<ProductListingParams>;
 }
 
 export async function generateMetadata({ searchParams }: Props): Promise<Metadata> {
   const { search } = await searchParams;
-  const q = (search ?? "").trim();
+  const q = (typeof search === "string" ? search : "").trim();
   if (!q) return { title: "Arama | Gülüm Şalım" };
   return { title: `"${q}" Arama Sonuçları | Gülüm Şalım` };
 }
@@ -27,8 +31,8 @@ export async function generateMetadata({ searchParams }: Props): Promise<Metadat
 // basınca gelinen sayfa: ürün sonuçlarının üstünde eşleşen mağaza ve
 // kategori özeti, altında da /urunler ile aynı filtre/sayfalama deneyimi.
 export default async function SearchPage({ searchParams }: Props) {
-  const { search, category } = await searchParams;
-  const q = (search ?? "").trim();
+  const query = await searchParams;
+  const q = (typeof query.search === "string" ? query.search : "").trim();
 
   if (!q) {
     return (
@@ -45,8 +49,8 @@ export default async function SearchPage({ searchParams }: Props) {
                 başına yeterli kılan, JS gerektirmeyen (native GET form) bir
                 arama kutusu - sadece mobilde görünür, masaüstü değişmiyor. */}
             <form action="/arama" method="GET" className="search-empty-form">
-              <input type="search" name="search" placeholder="Ürün, mağaza veya kategori ara..." className="form-control" autoFocus />
-              <button type="submit" className="btn btn-primary">
+              <input type="search" name="search" aria-label="Ürün, mağaza veya kategori ara" placeholder="Ürün, mağaza veya kategori ara..." className="form-control" autoFocus />
+              <button type="submit" className="btn btn-primary" aria-label="Ara">
                 <i className="fas fa-magnifying-glass" />
               </button>
             </form>
@@ -61,7 +65,7 @@ export default async function SearchPage({ searchParams }: Props) {
 
   return (
     <ProductListing
-      params={{ search: q, category: category || undefined }}
+      params={{ ...query, search: q, category: query.category || undefined }}
       basePath="/arama"
       heading={`"${q}" için arama sonuçları`}
       beforeToolbar={

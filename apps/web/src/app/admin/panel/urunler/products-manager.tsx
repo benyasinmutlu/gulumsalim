@@ -57,9 +57,15 @@ export default function ProductsManager() {
   }, [status, categoryId, stock]);
 
   async function updateStatus(id: number, next: AdminProductRow["status"]) {
+    const rejectionReason = next === "rejected" ? window.prompt("Satıcıya ret gerekçesini yazın (en fazla 500 karakter)")?.trim() : undefined;
+    if (next === "rejected" && !rejectionReason) return;
+    if (rejectionReason && rejectionReason.length > 500) {
+      window.alert("Ret gerekçesi 500 karakteri geçemez.");
+      return;
+    }
     setBusyId(id);
     try {
-      await mutateJson(`/admin/products/${id}`, "PATCH", { status: next });
+      await mutateJson(`/admin/products/${id}`, "PATCH", { status: next, rejectionReason });
       await load();
     } finally {
       setBusyId(null);
@@ -125,7 +131,7 @@ export default function ProductsManager() {
           <h3>Bu filtrede ürün yok</h3>
         </div>
       ) : (
-        <div style={{ overflowX: "auto" }}>
+        <div className="admin-table-wrap" role="region" aria-label="Yönetim ürün tablosu" tabIndex={0}>
           <table className="admin-table">
             <thead>
               <tr>

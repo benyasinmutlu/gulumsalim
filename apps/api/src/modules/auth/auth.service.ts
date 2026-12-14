@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import { randomBytes, createHash } from "node:crypto";
 import { env } from "../../config/env";
-import { emailButton, emailHeading, emailMuted, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { emailButton, emailHeading, emailMuted, escapeHtml, renderEmailLayout, sendMail } from "../../lib/mailer";
 import { verifyGoogleIdToken } from "../../lib/google-auth";
 import {
   consumeCustomerResetToken,
@@ -52,7 +52,7 @@ async function sendVerificationEmail(customer: { id: number; email: string; full
   const link = `${env.SITE_URL}/api/auth/verify-email?token=${token}`;
   const body =
     emailHeading("E-posta Adresinizi Doğrulayın") +
-    `<p>Merhaba ${customer.fullName},</p>` +
+    `<p>Merhaba ${escapeHtml(customer.fullName)},</p>` +
     `<p>Gülüm Şalım'a hoş geldiniz! Hesabınızı kullanabilmek için e-posta adresinizi doğrulamanız gerekiyor.</p>` +
     emailButton(link, "E-postamı Doğrula") +
     emailMuted(`Bu bağlantı 24 saat geçerlidir. Buton çalışmazsa: <a href="${link}" style="color:#CC7C94;">${link}</a>`) +
@@ -107,8 +107,9 @@ export async function verifyCustomerCredentials(input: LoginInput) {
 // bkz. kullanıcı isteği: "google ile giriş yap a tıklayınca direkt kayıt
 // yapılsın eksik bilgileri giriş yapınca tamamlatalım" - tek uç hem giriş
 // hem kayıt: googleId ile eşleşme aranır; yoksa aynı e-postaya kayıtlı bir
-// şifre hesabı varsa (Google e-postayı zaten doğruladığı için güvenle) ona
-// bağlanır; o da yoksa YENİ hesap anında açılır. Üyelik Sözleşmesi/KVKK
+// şifre hesabı varsa (Google e-postayı doğruladığı için - email_verified
+// zorunlu, bkz. google-auth.ts - güvenle) ona bağlanır; o da yoksa YENİ
+// hesap anında açılır. Üyelik Sözleşmesi/KVKK
 // onayı bu adımda alınamadığı için (Google popup'ında checkbox yok) yeni
 // hesaplarda membershipConsentAt boş kalır - customer.needsConsent alanı
 // (bkz. auth.routes.ts publicCustomer) frontend'e bunu tamamlatması
@@ -120,7 +121,14 @@ export async function loginWithGoogle(idToken: string) {
   if (byGoogleId) return byGoogleId;
 
   const byEmail = await findCustomerByEmail(identity.email);
-  if (byEmail) return linkGoogleId(byEmail.id, identity.googleId, identity.picture);
+  if (byEmail) {
+    // bkz. auth.repository.ts linkGoogleId: hesap doğrulanmamışsa şifresi
+    // silinir ve bağlı bireysel satıcı hesabının kopyalanmış şifresi bu
+    // rastgele hash'le değiştirilir. Bağlama hesap başına bir kez olduğu
+    // için bcrypt maliyeti önemsiz.
+    const replacementVendorPasswordHash = await bcrypt.hash(randomBytes(32).toString("hex"), SALT_ROUNDS);
+    return linkGoogleId(byEmail.id, identity.googleId, identity.picture, replacementVendorPasswordHash);
+  }
 
   return createGoogleCustomer({
     email: identity.email,
@@ -175,7 +183,7 @@ export async function requestPasswordReset(email: string) {
   const link = `${env.SITE_URL}/sifre-sifirla?token=${token}`;
   const body =
     emailHeading("Şifre Sıfırlama") +
-    `<p>Merhaba ${customer.fullName},</p>` +
+    `<p>Merhaba ${escapeHtml(customer.fullName)},</p>` +
     `<p>Hesabınızın şifresini sıfırlamak için aşağıdaki butona tıklayın.</p>` +
     emailButton(link, "Şifremi Sıfırla") +
     emailMuted(`Bu bağlantı 1 saat geçerlidir. Buton çalışmazsa: <a href="${link}" style="color:#CC7C94;">${link}</a>`) +

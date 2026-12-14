@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   categories,
@@ -14,7 +14,7 @@ import {
   vendors,
 } from "../../db/schema/index";
 import { resolveCollectionLink } from "../content/content.repository";
-import { DEFAULT_COMMISSION_RATE } from "../vendors/commission";
+import { commissionTable, DEFAULT_COMMISSION_RATE } from "../vendors/commission";
 
 // bkz. denetim raporu madde 4: "Yüzlerce satıcı/binlerce ürün/milyonlarca
 // müşteri" gibi anasayfa/satıcı-kayıt metinleri sabit kodluydu, gerçek
@@ -35,7 +35,15 @@ export async function getPublicSiteStats() {
     // hiç gösterilmiyordu - platform varsayılan oranı (satıcıya özel bir
     // oran atanmışsa o, kayıt öncesi bilinemeyeceği için varsayılan gösterilir).
     defaultCommissionRate: DEFAULT_COMMISSION_RATE,
+    // Kategoriye göre komisyon tablosu (bkz. vendors/commission.ts).
+    commissionTable: commissionTable(),
   };
+}
+
+export async function findActiveSectionById(id: number) {
+  const [section] = await db.select().from(homepageSections)
+    .where(and(eq(homepageSections.id, id), eq(homepageSections.isActive, true))).limit(1);
+  return section ?? null;
 }
 
 export async function listActiveSections() {
@@ -59,17 +67,51 @@ export async function findSectionById(id: number) {
 // seviyedeki tüm slug kaynakları (sayfalar/mağazalar/kategoriler/diğer
 // bölümler) AYNI ad alanını paylaşır, çakışma olursa admin'e net bir hata
 // döner (rastgele bir sonek eklemek yerine - admin URL'i bilerek seçiyor).
-export async function isSeoSlugTaken(slug: string, excludeSectionId?: number): Promise<boolean> {
+//
+// bkz. mağaza denetimi VB-2: artık satıcı kaydı, kategori ve CMS sayfası
+// oluşturma/güncelleme de bu kontrolü kullanıyor - kaydın KENDİSİ (aynı
+// bölüm/kategori/sayfa/mağaza) çakışma sayılmasın diye `exclude` ile hariç
+// tutulabilir. Eski çağrılar için ikinci parametre hâlâ düz bir bölüm id'si
+// olabilir.
+export interface SeoSlugExclusion {
+  sectionId?: number;
+  categoryId?: number;
+  pageId?: number;
+  vendorId?: number;
+}
+
+export async function isSeoSlugTaken(slug: string, exclude?: number | SeoSlugExclusion): Promise<boolean> {
+  const exclusion: SeoSlugExclusion = typeof exclude === "number" ? { sectionId: exclude } : (exclude ?? {});
   const [[pageRow], [vendorRow], [catRow], [sectionRow]] = await Promise.all([
-    db.select({ id: pages.id }).from(pages).where(eq(pages.slug, slug)).limit(1),
-    db.select({ id: vendors.id }).from(vendors).where(eq(vendors.storeSlug, slug)).limit(1),
-    db.select({ id: categories.id }).from(categories).where(eq(categories.slug, slug)).limit(1),
+    db
+      .select({ id: pages.id })
+      .from(pages)
+      .where(exclusion.pageId ? and(eq(pages.slug, slug), ne(pages.id, exclusion.pageId)) : eq(pages.slug, slug))
+      .limit(1),
+    db
+      .select({ id: vendors.id })
+      .from(vendors)
+      .where(
+        exclusion.vendorId
+          ? and(eq(vendors.storeSlug, slug), ne(vendors.id, exclusion.vendorId))
+          : eq(vendors.storeSlug, slug),
+      )
+      .limit(1),
+    db
+      .select({ id: categories.id })
+      .from(categories)
+      .where(
+        exclusion.categoryId
+          ? and(eq(categories.slug, slug), ne(categories.id, exclusion.categoryId))
+          : eq(categories.slug, slug),
+      )
+      .limit(1),
     db
       .select({ id: homepageSections.id })
       .from(homepageSections)
       .where(
-        excludeSectionId
-          ? and(eq(homepageSections.seoSlug, slug), ne(homepageSections.id, excludeSectionId))
+        exclusion.sectionId
+          ? and(eq(homepageSections.seoSlug, slug), ne(homepageSections.id, exclusion.sectionId))
           : eq(homepageSections.seoSlug, slug),
       )
       .limit(1),
@@ -91,7 +133,23 @@ export async function findActiveSectionBySlug(slug: string) {
 // Bölüme özel seçilmiş bannerlar (varsa) - homepage-sections.php'deki
 // "Kampanya Bannerları" bölümüne özel banner seçimi. Boş dönerse çağıran
 // taraf (resolveHomepageSections) tüm onaylı+aktif bannerlara düşer.
-export async function listSectionBanners(sectionId: number) {
+//
+// bkz. mağaza denetimi VB-3: bölüme bağlanmış bir satıcı bannerı sonradan
+// düzenlenince (status='pending'), pasife alınınca, reddedilince ya da
+// satıcısı askıya alınınca/kapanınca da anasayfada onaysız içerikle
+// yayınlanmaya devam ediyordu. Herkese açık liste artık listActivePromoBanners
+// ile AYNI filtreyi (onaylı + aktif + satıcısı yoksa ya da aktifse) uygular;
+// yalnız admin'in bölüm düzenleme ekranı `includeUnpublished` ile bağlı tüm
+// bannerları (kaldırabilmek için) görür.
+export async function listSectionBanners(sectionId: number, options: { includeUnpublished?: boolean } = {}) {
+  const conditions = [eq(homepageSectionBanners.sectionId, sectionId)];
+  if (!options.includeUnpublished) {
+    conditions.push(
+      eq(promoBanners.status, "approved"),
+      eq(promoBanners.isActive, true),
+      or(isNull(promoBanners.vendorId), eq(vendors.status, "active"))!,
+    );
+  }
   const rows = await db
     .select({
       id: promoBanners.id,
@@ -107,7 +165,8 @@ export async function listSectionBanners(sectionId: number) {
     })
     .from(homepageSectionBanners)
     .innerJoin(promoBanners, eq(homepageSectionBanners.bannerId, promoBanners.id))
-    .where(eq(homepageSectionBanners.sectionId, sectionId))
+    .leftJoin(vendors, eq(promoBanners.vendorId, vendors.id))
+    .where(and(...conditions))
     .orderBy(asc(homepageSectionBanners.sortOrder));
   if (rows.length === 0) return [];
 
@@ -196,8 +255,8 @@ export async function deleteSection(id: number) {
 // "En çok satan" hesaplaması: order_items.quantity toplamı, sadece ödemesi
 // tamamlanmış siparişlerden. weekly_best için orders.createdAt son 7 günle
 // sınırlanır, best_sellers için sınırsız (tüm zamanlar).
-export async function computeBestSellingProductIds(limit: number, sinceDays?: number): Promise<number[]> {
-  const conditions = [eq(orders.paymentStatus, "paid")];
+export async function computeBestSellingProductIds(limit: number, sinceDays?: number, offset = 0): Promise<number[]> {
+  const conditions = [eq(orders.paymentStatus, "paid"), eq(products.status, "active"), eq(vendors.status, "active"), ne(orderItems.vendorStatus, "cancelled"), ne(orderItems.vendorStatus, "refunded")];
   if (sinceDays !== undefined) {
     const cutoff = new Date(Date.now() - sinceDays * 24 * 60 * 60 * 1000);
     conditions.push(gte(orders.createdAt, cutoff));
@@ -207,24 +266,12 @@ export async function computeBestSellingProductIds(limit: number, sinceDays?: nu
     .select({ productId: orderItems.productId, totalQty: sql<number>`SUM(${orderItems.quantity})`.as("total_qty") })
     .from(orderItems)
     .innerJoin(orders, eq(orderItems.orderId, orders.id))
+    .innerJoin(products, eq(orderItems.productId, products.id))
+    .innerJoin(vendors, eq(products.vendorId, vendors.id))
     .where(and(...conditions))
     .groupBy(orderItems.productId)
-    .orderBy(desc(sql`total_qty`))
-    .limit(limit);
+    .orderBy(desc(sql`total_qty`), desc(orderItems.productId))
+    .limit(limit).offset(offset);
 
   return rows.map((r) => r.productId);
-}
-
-// products tablosuna doğrudan erişim gereken (basit) yardımcılar - diğer
-// modüllerin repository'lerini gereksiz yere çapraz import etmemek için
-// burada tutuluyor.
-export async function findNewArrivalProductIds(limit: number): Promise<number[]> {
-  const rows = await db
-    .select({ id: products.id })
-    .from(products)
-    .innerJoin(vendors, eq(products.vendorId, vendors.id))
-    .where(and(eq(products.status, "active"), eq(vendors.status, "active")))
-    .orderBy(desc(products.createdAt))
-    .limit(limit);
-  return rows.map((r) => r.id);
 }

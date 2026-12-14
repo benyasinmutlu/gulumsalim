@@ -1,7 +1,8 @@
-import { and, desc, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { orderItems, orderRefunds, products, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
+import { orderItems, orderRefunds, products, vendorFeedSources, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
+import { reindexVendorProducts } from "../catalog/search-index.service";
 
 // Herkese açık mağaza listesi/profili - sadece güvenli alanlar (passwordHash,
 // cüzdan bakiyesi, banka bilgisi gibi hassas kolonlar hiç seçilmez).
@@ -22,11 +23,32 @@ export async function listActiveVendors() {
         Number,
       ),
       followerCount: sql<number>`(SELECT COUNT(*) FROM ${vendorFollowers} WHERE ${vendorFollowers.vendorId} = ${outer(vendors.id)})`.mapWith(Number),
-      avgRating: sql<number | null>`(SELECT AVG(${vendorReviews.rating}) FROM ${vendorReviews} WHERE ${vendorReviews.vendorId} = ${outer(vendors.id)} AND ${vendorReviews.status} = 'approved')`,
+      // bkz. mağaza denetimi VU-1: AVG() NUMERIC döner, node-postgres bunu
+      // string ("4.5000000000000000") verir - anasayfadaki
+      // popular-vendors-section avgRating.toFixed() çağrısında SSR çöküyordu.
+      // mapWith(Number) null için çalışmaz (Drizzle null'da decoder atlar),
+      // yani değerlendirmesi olmayan mağaza null kalır.
+      avgRating: sql<number | null>`(SELECT AVG(${vendorReviews.rating}) FROM ${vendorReviews} WHERE ${vendorReviews.vendorId} = ${outer(vendors.id)} AND ${vendorReviews.status} = 'approved')`.mapWith(Number),
     })
     .from(vendors)
     .where(eq(vendors.status, "active"))
-    .orderBy(desc(vendors.createdAt));
+    .orderBy(sql`(SELECT sum(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
+      WHERE oi.vendor_id = ${outer(vendors.id)} AND o.payment_status IN ('paid','refunded')
+      AND oi.vendor_status NOT IN ('cancelled','refunded')
+      AND NOT EXISTS (SELECT 1 FROM order_refunds r WHERE r.order_item_id = oi.id AND r.status = 'refunded')) DESC NULLS LAST`,
+      sql`(SELECT avg(rating) FROM vendor_reviews WHERE vendor_id = ${outer(vendors.id)}
+          AND status = 'approved' HAVING count(*) >= 3) DESC NULLS LAST`,
+      sql`(SELECT count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM order_refunds r WHERE r.order_item_id = oi.id AND r.source = 'vendor_cancel'
+          AND r.status = 'refunded'))::numeric / count(*)
+        FROM order_items oi JOIN orders o ON o.id = oi.order_id
+        WHERE oi.vendor_id = ${outer(vendors.id)} AND o.payment_status IN ('paid','refunded')
+        HAVING count(*) >= 3) ASC NULLS LAST`,
+      sql`(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY delivered_at - shipped_at)
+        FROM shipments WHERE vendor_id = ${outer(vendors.id)} AND direction = 'outbound'
+          AND delivered_at >= shipped_at HAVING count(*) >= 3) ASC NULLS LAST`,
+      sql`(SELECT count(*) FROM products WHERE vendor_id = ${outer(vendors.id)} AND status = 'active') DESC`,
+      desc(vendors.id));
 }
 
 export async function findActiveVendorBySlugPublic(slug: string) {
@@ -57,20 +79,18 @@ export async function findActiveVendorBySlugPublic(slug: string) {
       ),
       followerCount: sql<number>`(SELECT COUNT(*) FROM ${vendorFollowers} WHERE ${vendorFollowers.vendorId} = ${outer(vendors.id)})`.mapWith(Number),
       // bkz. kullanıcı isteği (mockup): "Başarılı Satıcı %" - gerçek bir
-      // formülle hesaplanır (uydurma bir sayı DEĞİL): teslim edilmiş
-      // kalemlerin kaçında GERÇEKTEN parasal iade tamamlanmış (order_refunds.
-      // status='refunded'). Yüzde hesabı route katmanında yapılır (bkz.
-      // public-vendors.routes.ts) - burada sadece iki ham sayaç.
+      // formülle hesaplanır (uydurma bir sayı DEĞİL). Yüzde hesabı route
+      // katmanında yapılır (bkz. public-vendors.routes.ts,
+      // vendor-orders.stats.ts computeVendorSuccessRate) - burada sadece iki
+      // ham sayaç. deliveredCount aynı zamanda "satış" sayısıdır.
       deliveredCount: sql<number>`(SELECT COUNT(*) FROM ${orderItems} WHERE ${orderItems.vendorId} = ${outer(vendors.id)} AND ${orderItems.vendorStatus} = 'delivered')`.mapWith(
         Number,
       ),
-      // bkz. sql-helpers.ts (outer()) - bu alt sorgu order_items VE
-      // order_refunds'ı join ediyor, ikisi de kendi "id" ve "vendor_id"
-      // kolonlarına sahip - Drizzle alt sorgu içindeki kolon referanslarını
-      // tablo adı olmadan render ettiği için ("ambiguous column" hatası)
-      // hem orderItems.id (join koşulu) hem orderItems.vendorId (WHERE)
-      // outer() ile tam nitelenmeli; vendors.id ise gerçek dış tablo referansı.
-      refundedDeliveredCount: sql<number>`(SELECT COUNT(*) FROM ${orderItems} INNER JOIN ${orderRefunds} ON ${orderRefunds.orderItemId} = ${outer(orderItems.id)} WHERE ${outer(orderItems.vendorId)} = ${outer(vendors.id)} AND ${orderItems.vendorStatus} = 'delivered' AND ${orderRefunds.status} = 'refunded')`.mapWith(
+      // bkz. mağaza denetimi VB-7: para iadesi tamamlanınca kalem 'delivered'
+      // değil 'refunded' olur (admin-refunds.repository.ts) - eski "teslim
+      // edilmiş VE iadesi tamamlanmış" sayacı bu yüzden hep 0'dı. Artık
+      // iadesi tamamlanmış kalemler doğrudan sayılır.
+      refundedCount: sql<number>`(SELECT COUNT(*) FROM ${orderItems} WHERE ${orderItems.vendorId} = ${outer(vendors.id)} AND ${orderItems.vendorStatus} = 'refunded')`.mapWith(
         Number,
       ),
     })
@@ -126,8 +146,19 @@ export async function updateVendorProfile(
   return row;
 }
 
+// bkz. satın alma denetimi PF-14: auth.repository.ts findCustomerByEmail ile
+// aynı kural - önce birebir eşleşme, yoksa harf büyüklüğüne duyarsız eşleşme
+// (eski karışık harfli satırlar; birden fazlaysa en eskisi).
 export async function findVendorByEmail(email: string) {
-  const [row] = await db.select().from(vendors).where(eq(vendors.email, email)).limit(1);
+  const trimmed = email.trim();
+  const [exact] = await db.select().from(vendors).where(eq(vendors.email, trimmed)).limit(1);
+  if (exact) return exact;
+  const [row] = await db
+    .select()
+    .from(vendors)
+    .where(sql`lower(${vendors.email}) = ${trimmed.toLowerCase()}`)
+    .orderBy(vendors.id)
+    .limit(1);
   return row ?? null;
 }
 
@@ -253,6 +284,17 @@ export async function countOpenOrderItemsForVendor(vendorId: number): Promise<nu
   return row?.count ?? 0;
 }
 
+// bkz. mağaza denetimi VB-1: hesap kapatılırken sonuçlanmamış iade talebi
+// (müşteri parası henüz iade edilmemiş) kalmamalı - kapalı satıcı panele
+// giremeyeceği için talep sonsuza kadar askıda kalırdı.
+export async function countOpenRefundsForVendor(vendorId: number): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)`.mapWith(Number) })
+    .from(orderRefunds)
+    .where(and(eq(orderRefunds.vendorId, vendorId), sql`${orderRefunds.status} IN ('pending', 'approved', 'item_received', 'refunding')`));
+  return row?.count ?? 0;
+}
+
 // Ürünü/ticari geçmişi olan (dolayısıyla admin_vendors.repository.ts deleteVendorIfNoBusinessHistory
 // ile kalıcı silinemeyen) bir satıcının kendi isteğiyle hesabını kapatması -
 // "banned" ile KARIŞTIRILMAMALI (cezai değil). Vergi/ticari kayıtlar (taxId,
@@ -260,9 +302,22 @@ export async function countOpenOrderItemsForVendor(vendorId: number): Promise<nu
 // KVKK kişisel veri anonimleştirmesi, ticari/muhasebe saklama yükümlülüğünü
 // geçersiz kılmaz. Tüm aktif ürünleri de pasife alınır ki mağaza kapandıktan
 // sonra sitede görünmeye devam etmesin.
+//
+// bkz. mağaza denetimi VB-10 / VB-16: kapanan mağazanın feed kaynakları da
+// aynı transaction'da duraklatılır (kapanmış bir satıcı adına feed
+// çekilip taslak/stok yazılmasın); commit sonrası arama indeksindeki
+// ürünlerin `visible` alanı yeniden hesaplanır (admin-vendors.service.ts
+// applyVendorAction ile aynı reindex).
 export async function closeVendorAccount(vendorId: number): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.update(vendors).set({ status: "closed" }).where(eq(vendors.id, vendorId));
     await tx.update(products).set({ status: "inactive" }).where(and(eq(products.vendorId, vendorId), eq(products.status, "active")));
+    await tx
+      .update(vendorFeedSources)
+      .set({ status: "paused", leaseToken: null, leaseExpiresAt: null, updatedAt: new Date() })
+      .where(and(eq(vendorFeedSources.vendorId, vendorId), ne(vendorFeedSources.status, "paused")));
+  });
+  reindexVendorProducts(vendorId).catch((err) => {
+    console.error("Kapanan satıcının ürünleri yeniden indekslenemedi", { vendorId, err });
   });
 }

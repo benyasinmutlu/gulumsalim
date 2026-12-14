@@ -46,6 +46,7 @@ const adminCampaignsRoutes: FastifyPluginAsync = async (app) => {
       startsAt: patch.startsAt !== undefined ? patch.startsAt : current.startsAt,
       endsAt: patch.endsAt !== undefined ? patch.endsAt : current.endsAt,
       isActive: patch.isActive ?? current.isActive,
+      fundedBy: patch.fundedBy ?? (current.fundedBy === "platform" ? "platform" : "vendor"),
     });
     const scopeId = merged.scope === "all" ? null : merged.scopeId ?? null;
     if (!(await campaignTargetExists(merged.scope, scopeId))) {
@@ -62,6 +63,7 @@ const adminCampaignsRoutes: FastifyPluginAsync = async (app) => {
       startsAt: merged.startsAt ?? null,
       endsAt: merged.endsAt ?? null,
       isActive: merged.isActive,
+      fundedBy: merged.fundedBy,
     });
     return reply.send(campaign);
   });

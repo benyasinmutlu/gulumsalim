@@ -14,6 +14,8 @@ const campaignFieldSchemas = {
     startsAt: z.coerce.date().nullable().optional(),
     endsAt: z.coerce.date().nullable().optional(),
     isActive: z.coerce.boolean(),
+    // İndirimi kim karşılar: mağazayla anlaşmalı kampanya satıcıdan (varsayılan).
+    fundedBy: z.enum(["vendor", "platform"]),
 };
 
 const campaignFields = z.object({
@@ -21,6 +23,7 @@ const campaignFields = z.object({
   scope: campaignFieldSchemas.scope.default("all"),
   value: campaignFieldSchemas.value.default(0),
   isActive: campaignFieldSchemas.isActive.default(true),
+  fundedBy: campaignFieldSchemas.fundedBy.default("vendor"),
 });
 
 function validateCompleteCampaign(input: z.infer<typeof campaignFields>, ctx: z.RefinementCtx) {

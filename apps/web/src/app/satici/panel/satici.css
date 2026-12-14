@@ -2,7 +2,7 @@
     :root{--pr:#111111;--pr-light:rgba(17,17,17,.06);--ac:#6f6b65;--bg:#f6f6f5;--s1:#ffffff;--s2:#f1f1ef;--s3:#e7e6e3;--tx:#151515;--tx2:#5d5b57;--tx3:#77746f;--br:#d9d8d5;--ok:#276344;--er:#a22f35;--wa:#8a5d15;--in:#295cab;--pu:#56535e;--gr:#276344;--radius:14px;--transition:.2s ease;--shadow:0 4px 24px rgba(17,17,17,.08)}
     body{font-family:var(--font-outfit),'Outfit',sans-serif;background:var(--bg);color:var(--tx);min-height:100vh;display:flex}
     a{text-decoration:none;color:inherit}
-    :focus-visible{outline:3px solid #295cab;outline-offset:3px}
+    :focus-visible{outline:2px solid var(--brand-ink);outline-offset:3px}
     textarea.fi{min-height:120px;resize:vertical}
     .sidebar{width:240px;min-height:100vh;background:var(--s1);border-right:1px solid var(--br);display:flex;flex-direction:column;position:fixed;left:0;top:0;bottom:0;z-index:100;transition:var(--transition)}
     .sidebar-logo{padding:20px 20px 16px;border-bottom:1px solid var(--br);display:flex;align-items:center;gap:10px}
@@ -22,8 +22,9 @@
     .vendor-info{flex:1;overflow:hidden}
     .vendor-info strong{display:block;font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .vendor-info small{font-size:10px;color:var(--tx3)}
-    .sidebar-footer a.logout{color:var(--tx3);font-size:18px;transition:var(--transition)}
-    .sidebar-footer a.logout:hover{color:var(--er)}
+    /* bkz. mağaza UI denetimi VU-26: çıkış artık POST yapan bir <button> (bkz. logout-button.tsx). */
+    .sidebar-footer .logout{color:var(--tx3);font-size:18px;transition:var(--transition);background:none;border:0;padding:0;cursor:pointer;font-family:inherit}
+    .sidebar-footer .logout:hover{color:var(--er)}
     .main{margin-left:240px;flex:1;display:flex;flex-direction:column;min-height:100vh}
     .topbar{background:var(--s1);border-bottom:1px solid var(--br);padding:0 24px;height:60px;display:flex;align-items:center;gap:16px;position:sticky;top:0;z-index:50;backdrop-filter:blur(10px)}
     .topbar-title{font-size:16px;font-weight:700;flex:1}
@@ -162,7 +163,7 @@
     .vmn-sheet-list a,.vmn-sheet-logout{display:flex;align-items:center;gap:12px;padding:14px 12px;border-radius:10px;color:var(--tx);font-size:14.5px}
     .vmn-sheet-list a:hover,.vmn-sheet-logout:hover{background:var(--s2)}
     .vmn-sheet-list a i,.vmn-sheet-logout i{width:20px;text-align:center;color:var(--tx3)}
-    .vmn-sheet-logout{color:var(--er)}
+    .vmn-sheet-logout{color:var(--er);width:100%;background:none;border:0;cursor:pointer;font-family:inherit;text-align:left}
     .vmn-sheet-logout i{color:var(--er)}
 
     /* bkz. kullanıcı isteği: "bireysel satıcılar ürün yüklerken hem
@@ -215,4 +216,101 @@
   color: var(--tx3);
   font-size: 0.76rem;
   line-height: 1.4;
+}
+
+/* Satıcı panelleri ortak marka değişkenlerini kullanır. */
+:root {
+    --pr: var(--brand-ink);
+    --pr-light: var(--brand-subtle);
+    --ac: var(--brand-ink);
+    --bg: var(--brand-subtle);
+    --s1: var(--brand-surface);
+    --s2: var(--brand-subtle);
+    --s3: var(--brand-line);
+    --tx: var(--brand-ink);
+    --tx2: var(--brand-muted);
+    --tx3: var(--brand-muted);
+    --br: var(--brand-line);
+    --radius: var(--brand-radius);
+    --color-focus: var(--brand-ink);
+}
+body { font-family: var(--font-primary); }
+.main, .content { min-width: 0; }
+.content { width: 100%; max-width: 1440px; margin-inline: auto; }
+.topbar { background: var(--s1); }
+.topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-logo .logo-icon { color: white; }
+.sidebar-nav a { margin: 2px 8px; border-radius: 10px; }
+.sidebar-nav a.active::before { display: none; }
+.sidebar-nav a.active { font-weight: 700; }
+.card, .stat-card { box-shadow: 0 4px 20px rgb(25 24 27 / 5%); }
+.ch { background: var(--s1); flex-wrap: wrap; }
+.ch h3 { font-size: 16px; }
+.btn-pr { background: var(--pr); }
+.fi { background: var(--s1); }
+.img-preview, .vpc-img img, .wizard-preview img { object-fit: contain; background: var(--s2); }
+.file-drop:focus-within { outline: 2px solid var(--pr); outline-offset: 3px; }
+.product-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 12px; }
+.product-photo { display: grid; align-content: start; gap: 8px; padding: 8px; border: 1px solid var(--br); border-radius: 12px; background: var(--s1); min-width: 0; }
+.product-photo img { width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--s2); border-radius: 8px; }
+.product-photo-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.product-photo-actions button { justify-content: center; min-height: 36px; flex: 1; }
+.product-photo-camera { display: none; }
+@media (max-width: 768px) {
+    .content { padding-inline: 12px; }
+    .content .fi { font-size: 16px; min-height: 44px; scroll-margin-block: 76px 96px; }
+    .content .btn, .content .btn-icon { min-height: 44px; }
+    .content .row4, .content .row3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .content .row2 > *, .content .row3 > *, .content .row4 > * { min-width: 0; }
+    .product-photo-camera { display: inline-flex; }
+    .content .wizard-nav { position: static; flex-wrap: wrap; }
+    .table-wrap { overscroll-behavior-inline: contain; }
+    .table-wrap .panel-records { min-width: 0; display: block; }
+    .panel-records thead { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+    .panel-records tbody { display: grid; gap: 10px; padding: 12px; }
+    .panel-records tbody tr { display: grid; gap: 2px; border: 1px solid var(--br); border-radius: 12px; overflow: hidden; }
+    .panel-records td { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 12px; overflow-wrap: anywhere; }
+    .panel-records td[data-label]::before { content: attr(data-label); font-weight: 600; color: var(--tx2); }
+}
+.product-photo-camera { position: relative; }
+.product-photo-camera:focus-within { outline: 2px solid var(--pr); outline-offset: 3px; }
+.product-camera-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.listing-upload-status { padding-inline: 20px; color: var(--tx2); }
+.listing-upload-status:empty { padding: 0; }
+.wizard-submit-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 768px) {
+    .panel-records { min-width: 0; display: block; }
+    .wizard-submit-actions { flex: 1 1 100%; }
+    .wizard-submit-actions .btn { flex: 1; justify-content: center; }
+}
+
+.edit-photo-grid { margin-bottom: 14px; }
+.edit-photo-grid .btn { justify-content: center; }
+.photo-help { color: var(--tx2); font-size: .87rem; margin-block: 6px 10px; }
+.photo-help:empty { display: none; }
+.content .vendor-state { max-width: 640px; }
+.content .table-wrap:focus-visible { outline-offset: -3px; }
+@media (max-width: 768px) {
+    .content-mobile-pad { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+    .content :is(input, textarea, select, button):focus-visible { scroll-margin-block: 76px 105px; }
+    .wizard-steps .wizard-step-label { display: block; font-size: .69rem; }
+}
+
+.vendor-work h2 { font-size: 1.2rem; }
+.vendor-work-actions, .vendor-work-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.vendor-work-links { margin-top: 12px; }
+.vendor-work-links a { border: 1px solid var(--br); border-radius: 10px; padding: 10px 12px; }
+.vendor-work-links a, .vendor-work-actions a { display: inline-flex; align-items: center; min-height: 44px; }
+.vendor-work-links a:hover { color: var(--ac); border-color: var(--ac); }
+.vendor-list-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 12px 16px; }
+.vendor-list-filters label { flex: 1 1 130px; min-width: 0; }
+.vendor-list-filters .vendor-stock-filter { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+.vendor-list-filters .fi { min-height: 44px; margin-top: 4px; }
+.vendor-listing-preview summary { padding: 12px 16px; min-height: 44px; font-weight: 700; cursor: pointer; }
+.vendor-listing-preview .wizard-preview-img { object-fit: contain; background: var(--s2); }
+.wizard-nav { flex-wrap: wrap; gap: 8px; }
+.wizard-nav .btn { min-height: 44px; }
+@media(max-width: 600px) {
+  .wizard-steps { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:10px; padding:12px; }
+  .wizard-step:not(:last-child)::after { display:none; }
 }

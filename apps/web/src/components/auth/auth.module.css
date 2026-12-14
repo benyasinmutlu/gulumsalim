@@ -5,7 +5,7 @@
 .shell {
   --auth-accent: var(--color-primary, #111111);
   --auth-accent-dark: var(--color-primary-dark, #000000);
-  --auth-gold: var(--color-gold, #8a7658);
+  --auth-gold: var(--color-gold, var(--brand-muted));
   --auth-mauve: var(--color-secondary, #4c4a47);
   --auth-radius: 20px;
   --auth-ease: cubic-bezier(0.16, 1, 0.3, 1);

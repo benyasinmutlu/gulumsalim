@@ -27,7 +27,7 @@ export default async function CompleteConsentPage() {
 
   return (
     <>
-      <div className="ga-wrap">
+      <div className="ga-wrap shop-auth">
         <div className="ga-visual">
           <div className="ga-orb ga-orb1" />
           <div className="ga-orb ga-orb2" />

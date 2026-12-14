@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { headers } from "next/headers";
+import { permanentRedirect } from "next/navigation";
 import { apiFetch, apiFetchJson } from "@/lib/api";
 import { SITE_ORIGIN } from "@/lib/env";
 import type { Category, CustomerProfile, ProductDetail, ProductListItem, ProductQuestion, ProductReviewsResponse, PublicVendorProfile } from "@/lib/types";
@@ -17,6 +18,8 @@ import FollowButton from "@/components/follow-button";
 import FollowerCountStat from "@/components/follower-count-stat";
 import QuestionHelpfulButton from "@/components/question-helpful-button";
 import { CONDITION_LABELS } from "@/lib/product-condition";
+import { AI_GENERATED_LABEL } from "@/lib/ai-types";
+import { discountBadgeText, formatPriceLabel, formatTry, priceDisplay, variantPriceRange } from "@/lib/price-display";
 
 export async function getProduct(slug: string): Promise<ProductDetail | null> {
   const res = await apiFetch(`/products/${slug}`);
@@ -96,15 +99,21 @@ async function getDiscoverFeed(): Promise<DiscoverFeed> {
   }
 }
 
+// bkz. denetim raporu: "Canonical URL" hiç yoktu - bu ürüne HEM /urun/{slug}
+// HEM /{kategori}/{slug} üzerinden erişilebiliyor (bkz. app/(site)/urun/
+// [slug]/page.tsx ve app/(site)/[slug]/[product]/page.tsx yorumları), arama
+// motoruna hangisinin "asıl" olduğu söylenmezse içerik ikiye bölünmüş sayılır.
+// bkz. listeleme denetimi PL-4: aynı kural kategori segmenti tutmayan
+// adreslerin 301 hedefidir - tek yerde tanımlı.
+export function productCanonicalPath(product: Pick<ProductDetail, "slug" | "categoryId">, categories: Category[]): string {
+  const category = categories.find((c) => c.id === product.categoryId);
+  return category ? `/${category.slug}/${product.slug}` : `/urun/${product.slug}`;
+}
+
 export async function getProductMeta(slug: string) {
   const [product, categories] = await Promise.all([getProduct(slug), getCategories()]);
   if (!product) return null;
-  // bkz. denetim raporu: "Canonical URL" hiç yoktu - bu ürüne HEM /urun/{slug}
-  // HEM /{kategori}/{slug} üzerinden erişilebiliyor (bkz. app/(site)/urun/
-  // [slug]/page.tsx ve app/(site)/[slug]/[product]/page.tsx yorumları), arama
-  // motoruna hangisinin "asıl" olduğu söylenmezse içerik ikiye bölünmüş sayılır.
-  const category = categories.find((c) => c.id === product.categoryId);
-  const canonicalPath = category ? `/${category.slug}/${product.slug}` : `/urun/${product.slug}`;
+  const canonicalPath = productCanonicalPath(product, categories);
   const canonical = `${SITE_ORIGIN}${canonicalPath}`;
   return {
     title: `${product.name} | Gülüm Şalım`,
@@ -129,7 +138,8 @@ export async function getProductMeta(slug: string) {
 // (kategorisiz ürünler ya da doğrudan erişim) hem de /{kategori}/{ürün}
 // (kategorili ürünlerin asıl SEO URL'i) aynı gövdeyi kullanır.
 // `expectedCategorySlug` verilirse (iki segmentli rotadan çağrıldığında)
-// ürünün gerçek kategorisiyle eşleşmiyorsa null döner (404 için).
+// ürünün gerçek kategorisiyle eşleşmiyorsa ürünün GÜNCEL kanonik adresine
+// kalıcı (308) yönlendirir. null yalnız ürün yok/gizliyse döner (404 için).
 export default async function ProductDetailView({
   slug,
   expectedCategorySlug,
@@ -138,15 +148,27 @@ export default async function ProductDetailView({
   expectedCategorySlug?: string;
 }): Promise<React.ReactElement | null> {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
-  const product = await getProduct(slug);
+  // Kategoriler ürünle paralel çekilir (önceden sonraki Promise.all içindeydi)
+  // - yönlendirme kararı için ek bir API turu gerekmez.
+  const [product, categories] = await Promise.all([getProduct(slug), getCategories()]);
   if (!product) return null;
 
-  const [{ reviews, summary }, questions, customer, categories, relatedProducts, vendorSummary, sameVendorProducts, discoverFeed] =
+  const category = categories.find((c) => c.id === product.categoryId);
+  // bkz. listeleme denetimi PL-4: 0076 kategori birleştirmesi (elbiseler ->
+  // elbise vb.), satıcının kategori değişikliği ya da admin slug değişikliği
+  // sonrası eski /{kategori}/{ürün} adresleri 404 veriyordu (Google'daki ve
+  // paylaşılan bağlantılar dahil). Ürün görünürse güncel kanonik adrese 301/308.
+  // Kategori listesi alınamadıysa (geçici API hatası) kalıcı yönlendirme
+  // yapılmaz; sayfa normal açılır (canonical etiketi yine doğru adresi söyler).
+  if (expectedCategorySlug && categories.length > 0 && category?.slug !== expectedCategorySlug) {
+    permanentRedirect(productCanonicalPath(product, categories));
+  }
+
+  const [{ reviews, summary }, questions, customer, relatedProducts, vendorSummary, sameVendorProducts, discoverFeed] =
     await Promise.all([
       getReviews(slug),
       getQuestions(slug),
       getCurrentCustomer(),
-      getCategories(),
       getRelatedProducts(slug),
       getVendorSummary(product.vendorSlug),
       getSameVendorProducts(slug),
@@ -155,14 +177,23 @@ export default async function ProductDetailView({
   const personalizedProducts =
     discoverFeed.strategy === "personalized" ? discoverFeed.items.filter((p) => p.id !== product.id).slice(0, 8) : [];
 
-  const category = categories.find((c) => c.id === product.categoryId);
-  if (expectedCategorySlug && category?.slug !== expectedCategorySlug) return null;
 
   // Google'ın arama sonuçlarında zengin snippet (yıldız puanı/fiyat/stok
   // rozeti) gösterebilmesi için schema.org Product yapılandırılmış verisi -
   // önceki halinde sadece isim/açıklama/fiyat vardı, puan/stok/marka/görsel
   // eksikti (bkz. kullanıcı geri bildirimi: "seo mantığı olmalı").
   const totalStock = product.variants.length > 0 ? product.variants.reduce((sum, v) => sum + v.stock, 0) : product.stock;
+  // bkz. listeleme denetimi PL-13: sepet her seçeneği `priceOverride ??
+  // basePrice` ile tahsil eder - fiyat ve indirim buna göre gösterilir,
+  // seçeneğe göre değişiyorsa Google'a AggregateOffer (low/high) verilir.
+  const priceRange = variantPriceRange(product.basePrice, product.variants);
+  const price = priceDisplay({ basePrice: product.basePrice, compareAtPrice: product.compareAtPrice, ...priceRange });
+  // PL-5: eski fiyat yalnız gerçekten yüksekse; aralıkta üstü çizili fiyat
+  // yerine "%x'e varan" rozeti (bkz. price-display.ts, product-card.tsx).
+  const discountText = discountBadgeText(price);
+  const offerUrl = `${SITE_ORIGIN}/${category?.slug ?? "urun"}/${product.slug}`;
+  const offerAvailability = totalStock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock";
+  const offerSeller = { "@type": "Organization", name: product.vendorStoreName };
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -171,14 +202,25 @@ export default async function ProductDetailView({
     sku: product.variants[0]?.sku,
     brand: product.brand ? { "@type": "Brand", name: product.brand } : undefined,
     image: product.images.map((img) => img.url),
-    offers: {
-      "@type": "Offer",
-      url: `${SITE_ORIGIN}/${category?.slug ?? "urun"}/${product.slug}`,
-      price: product.basePrice,
-      priceCurrency: "TRY",
-      availability: totalStock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
-      seller: { "@type": "Organization", name: product.vendorStoreName },
-    },
+    offers: price.isRange
+      ? {
+          "@type": "AggregateOffer",
+          url: offerUrl,
+          lowPrice: priceRange.minPrice,
+          highPrice: priceRange.maxPrice,
+          offerCount: product.variants.length,
+          priceCurrency: "TRY",
+          availability: offerAvailability,
+          seller: offerSeller,
+        }
+      : {
+          "@type": "Offer",
+          url: offerUrl,
+          price: priceRange.minPrice,
+          priceCurrency: "TRY",
+          availability: offerAvailability,
+          seller: offerSeller,
+        },
     ...(summary.total > 0 && {
       aggregateRating: {
         "@type": "AggregateRating",
@@ -210,10 +252,6 @@ export default async function ProductDetailView({
     })),
   };
   const serializedBreadcrumbJsonLd = JSON.stringify(breadcrumbJsonLd).replace(/</g, "\\u003c");
-
-  const discountPercent = product.compareAtPrice
-    ? Math.round((1 - Number(product.basePrice) / Number(product.compareAtPrice)) * 100)
-    : null;
 
   return (
     <main className="main-content">
@@ -250,6 +288,32 @@ export default async function ProductDetailView({
                   {product.isSecondHand && <span className="st st-muted">2. El</span>}
                 </div>
               )}
+
+              <div className="detail-price">
+                <span className="price-current">{formatPriceLabel(price)}</span>
+                {price.oldPrice !== null && <span className="price-old">{formatTry(price.oldPrice)} ₺</span>}
+                {discountText && <span className="badge badge-sale">{discountText}</span>}
+              </div>
+
+              <ProductCampaignBadge
+                productId={product.id}
+                categorySlug={category?.slug ?? ""}
+                vendorSlug={product.vendorSlug}
+                detail
+              />
+
+              <AddToCartButton
+                productId={product.id}
+                packageUnits={product.packageUnits}
+                badge={product.badge}
+                variantBadges={product.variantBadges}
+                variants={product.variants}
+                price={Number(product.basePrice)}
+                priceLabel={formatPriceLabel(price)}
+                priceVaries={price.isRange}
+                stock={product.stock}
+                sizeChart={product.sizeChart}
+              />
 
               <div className="detail-vendor-card">
                 <Link href={`/${product.vendorSlug}`} className="detail-vendor-link">
@@ -306,6 +370,13 @@ export default async function ProductDetailView({
                   style={{ width: "100%", borderRadius: 12, background: "#000", marginTop: "0.8rem", display: "block" }}
                 />
               )}
+              {product.videoUrl && product.videoAiGenerated && (
+                // Yanıltıcı ürün sunumu kuralı: yapay zekâ ile üretilmiş video
+                // müşteriye açıkça belirtilir.
+                <p style={{ fontSize: "0.75rem", color: "var(--tx3)", marginTop: "0.3rem" }}>
+                  <i className="fas fa-magic" aria-hidden="true" /> {AI_GENERATED_LABEL}: video satıcının ürün fotoğrafından yapay zekâ ile oluşturulmuştur.
+                </p>
+              )}
 
               <div style={{ marginTop: "0.8rem" }}>
                 <VirtualTryOn productImage={product.images[0]?.url ?? null} productName={product.name} />
@@ -317,27 +388,6 @@ export default async function ProductDetailView({
                   değerlendirme)
                 </p>
               )}
-
-              <div className="detail-price">
-                <span className="price-current">
-                  {Number(product.basePrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-                </span>
-                {product.compareAtPrice && (
-                  <span className="price-old">
-                    {Number(product.compareAtPrice).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
-                  </span>
-                )}
-                {discountPercent !== null && discountPercent > 0 && (
-                  <span className="badge badge-sale">%{discountPercent} İndirim</span>
-                )}
-              </div>
-
-              <ProductCampaignBadge
-                productId={product.id}
-                categorySlug={category?.slug ?? ""}
-                vendorSlug={product.vendorSlug}
-                detail
-              />
 
               {product.description && <div className="detail-description">{product.description}</div>}
 
@@ -365,17 +415,9 @@ export default async function ProductDetailView({
 
               <FitPanel slug={slug} />
 
-              <AddToCartButton
-                productId={product.id}
-                variants={product.variants}
-                price={Number(product.basePrice)}
-                stock={product.stock}
-                sizeChart={product.sizeChart}
-              />
-
               <div className="detail-features">
                 <div className="feature-item">
-                  <i className="fas fa-shipping-fast" /> Hızlı Kargo
+                  <i className="fas fa-shipping-fast" aria-hidden="true" /> {product.freeShipping ? "Ücretsiz Kargo" : "Kargo ücreti sepette hesaplanır"}
                 </div>
                 <div className="feature-item">
                   <i className="fas fa-undo" /> 14 Gün Koşulsuz İade

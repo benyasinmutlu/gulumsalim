@@ -51,6 +51,8 @@ export default function AccountMenu({ customer }: { customer: CustomerProfile })
           <Link href="/hesabim/favoriler" onClick={() => setOpen(false)}>
             <i className="fas fa-heart" /> Favorilerim
           </Link>
+          <Link href="/hesabim/mesajlarim" onClick={() => setOpen(false)}>Mesajlarım</Link>
+          <Link href="/hesabim/adresler" onClick={() => setOpen(false)}>Adreslerim</Link>
           {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
           <a href="/api/auth/logout" className="header-account-logout">
             <i className="fas fa-sign-out-alt" /> Çıkış Yap

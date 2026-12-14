@@ -1,8 +1,11 @@
+import { InvalidImageError, saveImage } from "../../lib/image-upload";
+import { discoverySchema, discoveryTargets, readDiscovery, saveDiscovery, withCategoryShortcuts } from "../homepage-sections/homepage-discovery";
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
   addSectionBanner,
   deleteSection,
+  findSectionById,
   insertSection,
   isSeoSlugTaken,
   listAllSections,
@@ -19,6 +22,11 @@ import {
   sectionIdParamsSchema,
   updateSectionSchema,
 } from "./admin-homepage-sections.schemas";
+import { isRootSlugReserved } from "../../lib/root-slugs";
+
+// bkz. mağaza denetimi VB-2: statik rotalar/eski kategori yönlendirmeleri
+// [slug] yakalayıcısından önce eşleştiği için bu adreslerde bölüm hiç açılmaz.
+const SECTION_SLUG_RESERVED_MESSAGE = "Bu SEO adresi sistem tarafından ayrılmış, başka bir adres seçin";
 
 const previewSchema = z.object({
   algoType: z.string(),
@@ -27,6 +35,32 @@ const previewSchema = z.object({
 });
 
 const adminHomepageSectionsRoutes: FastifyPluginAsync = async (app) => {
+  app.get("/admin/homepage-discovery", { preHandler: app.requireAdmin }, async () => {
+    const [config, options] = await Promise.all([readDiscovery(), discoveryTargets()]);
+    return {
+      config: withCategoryShortcuts(config, options.categories),
+      options: {
+        ...options,
+        requiredCategoryIds: withCategoryShortcuts(null, options.categories).shortcuts.map(({ categoryId }) => categoryId),
+      },
+    };
+  });
+  app.post("/admin/homepage-discovery/image", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
+    const file = await request.file({ limits: { fileSize: 12 * 1024 * 1024, files: 1 } });
+    if (!file) return reply.status(400).send({ error: { message: "Görsel seçin." } });
+    try {
+      return { image: await saveImage("site/homepage-discovery", await file.toBuffer(), file.mimetype) };
+    } catch (error) {
+      if (error instanceof InvalidImageError) return reply.status(400).send({ error: { message: error.message } });
+      throw error;
+    }
+  });
+  app.patch("/admin/homepage-discovery", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request) => {
+    const input = discoverySchema.parse(request.body);
+    const { categories } = await discoveryTargets();
+    return saveDiscovery(discoverySchema.parse(withCategoryShortcuts(input, categories)));
+  });
+
   app.get("/admin/homepage-sections", { preHandler: app.requireAdmin }, async (_request, reply) => {
     return reply.send(await listAllSections());
   });
@@ -36,6 +70,9 @@ const adminHomepageSectionsRoutes: FastifyPluginAsync = async (app) => {
     { preHandler: [app.requireAdmin, app.csrfProtection] },
     async (request, reply) => {
       const input = createSectionSchema.parse(request.body);
+      if (input.seoSlug && isRootSlugReserved(input.seoSlug)) {
+        return reply.status(409).send({ error: { message: SECTION_SLUG_RESERVED_MESSAGE } });
+      }
       if (input.seoSlug && (await isSeoSlugTaken(input.seoSlug))) {
         return reply.status(409).send({ error: { message: "Bu SEO adresi zaten kullanılıyor" } });
       }
@@ -50,6 +87,14 @@ const adminHomepageSectionsRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const { id } = sectionIdParamsSchema.parse(request.params);
       const input = updateSectionSchema.parse(request.body);
+      // Ayrılmış kelime kontrolü yalnız adres değiştiğinde (mevcut bir bölüm
+      // aynı adresle yeniden kaydedilebilsin).
+      if (input.seoSlug && isRootSlugReserved(input.seoSlug)) {
+        const current = await findSectionById(id);
+        if (current && current.seoSlug !== input.seoSlug) {
+          return reply.status(409).send({ error: { message: SECTION_SLUG_RESERVED_MESSAGE } });
+        }
+      }
       if (input.seoSlug && (await isSeoSlugTaken(input.seoSlug, id))) {
         return reply.status(409).send({ error: { message: "Bu SEO adresi zaten kullanılıyor" } });
       }
@@ -81,7 +126,9 @@ const adminHomepageSectionsRoutes: FastifyPluginAsync = async (app) => {
     { preHandler: app.requireAdmin },
     async (request, reply) => {
       const { id } = sectionIdParamsSchema.parse(request.params);
-      return reply.send(await listSectionBanners(id));
+      // bkz. mağaza denetimi VB-3: admin, yayında olmayanlar dahil bölüme
+      // bağlı tüm bannerları görür (kaldırabilmek için).
+      return reply.send(await listSectionBanners(id, { includeUnpublished: true }));
     },
   );
 

@@ -5,7 +5,7 @@ import { db } from "../../db/client";
 import { customers } from "../../db/schema/customers";
 import { productFavorites, productImages, products } from "../../db/schema/catalog";
 import { env } from "../../config/env";
-import { emailButton, emailHeading, emailProductRow, renderEmailLayout, sendMail } from "../../lib/mailer";
+import { emailButton, emailHeading, emailProductRow, escapeHtml, renderEmailLayout, sendMail } from "../../lib/mailer";
 import { hydrateCart } from "../cart/cart.service";
 import type { CartLine } from "../cart/cart.types";
 import type { Session } from "fastify";
@@ -73,7 +73,7 @@ export async function sendCartAbandonmentReminders(redis: Redis, log: FastifyBas
     try {
       const body =
         emailHeading("Sepetiniz Sizi Bekliyor 🛍️") +
-        `<p>Merhaba ${customer.fullName},</p>` +
+        `<p>Merhaba ${escapeHtml(customer.fullName)},</p>` +
         `<p>Sepetinizde tamamlanmayı bekleyen ürünler var:</p>` +
         itemsHtml +
         `<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="font-size:16px;font-weight:700;text-align:right;padding-top:8px;">Toplam: ${Number(hydrated.subtotal).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</td></tr></table>` +
@@ -144,7 +144,7 @@ export async function sendFavoritesDigest(log: FastifyBaseLogger) {
     try {
       const body =
         emailHeading("Favorileriniz Sizi Bekliyor 💕") +
-        `<p>Merhaba ${customer.fullName},</p>` +
+        `<p>Merhaba ${escapeHtml(customer.fullName)},</p>` +
         `<p>Favorilerinize eklediğiniz ürünlerden bazıları:</p>` +
         itemsHtml +
         emailButton(`${env.SITE_URL}/hesabim/favoriler`, "Tüm Favorilerim");

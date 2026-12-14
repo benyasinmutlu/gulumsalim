@@ -1,52 +1,38 @@
 import Link from "next/link";
-import type { PublicVendorListItem } from "../lib/types";
+import { apiFetchJson } from "@/lib/api";
+import type { PublicVendorListItem, VendorStorefront } from "../lib/types";
+import HomeProductShelf from "./home-product-shelf";
+import FollowButton from "./follow-button";
+import StorefrontProductImage from "./storefront-product-image";
 
-// bkz. kullanıcı isteği (mockup): "Popüler Mağazalar" bölümü - önceki
-// denetimde anasayfada hiç olmadığı tespit edilmişti. /vendors zaten
-// productCount/followerCount/avgRating döndürüyor, yeni bir backend
-// gerekmedi - sadece en popüler (takipçiye göre) mağazaları dairesel
-// avatar şeridinde gösteren yeni bir bileşen.
-export default function PopularVendorsSection({ vendors }: { vendors: PublicVendorListItem[] }) {
-  // bkz. denetim raporu madde 2: "0 ürünlü mağazalar ana sayfada
-  // gösterilmesin" - /magazalar sayfasında zaten uygulanan
-  // productCount > 0 filtresi buraya da taşındı.
-  const popular = vendors
-    .filter((v) => v.productCount > 0)
-    .sort((a, b) => b.followerCount - a.followerCount)
-    .slice(0, 10);
-  if (popular.length === 0) return null;
+export type StoreSettings = { manual: boolean; ids: number[]; active: boolean; startsAt: string | null; endsAt: string | null };
 
-  return (
-    <section className="popular-vendors-section">
-      <div className="container-hero">
-        <div className="section-header section-header-flex">
-          <h2 className="section-title">Popüler Mağazalar</h2>
-          <Link href="/magazalar" className="section-cta">
-            Tümünü Gör
-          </Link>
+export default async function PopularVendorsSection({ vendors, settings }: { vendors: PublicVendorListItem[]; settings?: StoreSettings }) {
+  if (settings && !settings.active) return null;
+  const ids = settings?.ids ?? [];
+  const position = (id: number) => ids.includes(id) ? ids.indexOf(id) : Infinity;
+  const selected = vendors.filter(v => v.productCount > 0 && (!settings?.manual || ids.includes(v.id)))
+    .sort((a,b) => position(a.id) - position(b.id) || 0)
+    .slice(0,10);
+  if (!selected.length) return null;
+  const cards = await Promise.all(selected.map(async store => {
+    const data = await apiFetchJson<VendorStorefront>(`/vendors/${store.storeSlug}`).catch(() => null);
+    const images = data?.products.items.filter(item => item.primaryImageUrl).slice(0,3) ?? [];
+    return <article key={store.id} className="merchant-preview">
+      <Link href={`/${store.storeSlug}`}>
+        <div className="merchant-images">
+          {store.coverImage ? <StorefrontProductImage src={store.coverImage} alt="" loading="lazy" /> :
+            images.map(item => <StorefrontProductImage key={item.id} src={item.primaryImageUrl!} alt="" loading="lazy" />)}
         </div>
-        <div className="popular-vendors-row hscroll">
-          {popular.map((v) => (
-            <Link key={v.id} href={`/${v.storeSlug}`} className="popular-vendor-card">
-              <div className="popular-vendor-avatar">
-                {v.logo ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={v.logo} alt={v.storeName} loading="lazy" decoding="async" />
-                ) : (
-                  v.storeName.charAt(0)
-                )}
-              </div>
-              <span className="popular-vendor-name">{v.storeName}</span>
-              {v.avgRating !== null && (
-                <span className="popular-vendor-rating">
-                  <i className="fas fa-star" /> {v.avgRating.toFixed(1)}
-                </span>
-              )}
-              <span className="popular-vendor-count">{v.productCount} Ürün</span>
-            </Link>
-          ))}
-        </div>
-      </div>
-    </section>
-  );
+        <h3>{store.storeName} {store.isVerified && <i className="fas fa-circle-check" aria-label="Doğrulanmış" />}</h3>
+        <p>{store.productCount} ürün {store.followerCount > 0 && ` · ${store.followerCount} takipçi`}</p>
+        {store.avgRating && <p>★ {Number(store.avgRating).toFixed(1)}</p>}
+      </Link>
+      {data && <FollowButton vendorSlug={store.storeSlug} initialFollowing={data.vendor.isFollowing} />}
+      <Link href={`/${store.storeSlug}`}>Mağazayı Gör</Link>
+    </article>;
+  }));
+  return <section className="container-hero" id="popular-stores"><h2 className="section-title">Popüler Mağazalar</h2>
+    <HomeProductShelf title="Popüler Mağazalar">{cards}<Link href="/magazalar" className="home-shelf-more">Tüm Mağazaları Gör</Link></HomeProductShelf>
+  </section>;
 }

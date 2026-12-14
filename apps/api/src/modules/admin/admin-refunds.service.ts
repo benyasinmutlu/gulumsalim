@@ -1,7 +1,28 @@
-import { refundItemPayment, refundPayment, verifyRefundSignature } from "../orders/iyzico.client";
-import { claimRefundForRelease, commitRefundRelease, resetRefundReleaseClaim, MissingPaymentInfoError } from "./admin-refunds.repository";
+import { refundItemPayment, refundPayment, verifyRefundSignature, type RefundResult } from "../orders/iyzico.client";
+import { normalizeMoney } from "../accounting/accounting-money";
+import {
+  claimRefundForRelease,
+  commitRefundRelease,
+  resetRefundReleaseClaim,
+  MissingPaymentInfoError,
+  type RefundProviderConfirmation,
+} from "./admin-refunds.repository";
 
 export class RefundApiError extends Error {}
+
+// bkz. muhasebe denetim raporu B4: imzası doğrulanmış iyzico yanıtındaki tutar
+// ve conversationId kalıcı yazılır (önceden atılıyordu). Tutar okunamazsa
+// (beklenmez) iyzico'ya istenen tutar kaydedilir ve kaynağı ayrıca işaretlenir.
+export function confirmedRefund(result: RefundResult, requested: { refundAmount: string; conversationId: string }): RefundProviderConfirmation {
+  const providerPrice = normalizeMoney(result.price);
+  const usable = providerPrice !== null && providerPrice !== "0.00";
+  return {
+    refundedAmount: usable ? providerPrice : requested.refundAmount,
+    amountSource: usable ? "provider_response" : "requested_amount",
+    providerRefundRef: result.conversationId ?? requested.conversationId,
+    providerPaymentId: result.paymentId ?? null,
+  };
+}
 
 // bkz. kullanıcı isteği: "ürün satıcıya teslim edildiğinden emin
 // olduğumuzda müşteriye parasını iade edeceğiz" - dış API çağrısı (iyzico)
@@ -15,9 +36,11 @@ export async function releaseRefund(refundId: number, adminIp: string) {
 
   let result;
   try {
+    // Tutar kalem toplamı değil, iyzico'nun bu kalem için tahsil ettiği tutarla
+    // sınırlı iade tutarıdır (bkz. claimRefundForRelease / resolveRefundAmount).
     result = info.refundTarget.mode === "item"
-      ? await refundItemPayment({ paymentTransactionId: info.refundTarget.id, price: info.itemTotal, ip: adminIp })
-      : await refundPayment({ paymentId: info.refundTarget.id, price: info.itemTotal, ip: adminIp });
+      ? await refundItemPayment({ paymentTransactionId: info.refundTarget.id, price: info.refundAmount, ip: adminIp, conversationId: info.conversationId })
+      : await refundPayment({ paymentId: info.refundTarget.id, price: info.refundAmount, ip: adminIp, conversationId: info.conversationId });
   } catch {
     // iyzico iade servisleri idempotent degildir. Ag hatasinda istegin bankada
     // islenip islenmedigi bilinemez; otomatik tekrar cift iadeye yol acabilecegi
@@ -32,7 +55,7 @@ export async function releaseRefund(refundId: number, adminIp: string) {
     throw new RefundApiError("İade yanıtının imzası doğrulanamadı. iyzico panelinden işlemi kontrol edin.");
   }
 
-  return commitRefundRelease(info.refundId, info.orderItemId, info.vendorId, info.vendorNetEarning);
+  return commitRefundRelease(info.refundId, info.orderItemId, info.vendorId, info.vendorNetEarning, confirmedRefund(result, info));
 }
 
 export { MissingPaymentInfoError };

@@ -40,12 +40,22 @@ export async function ensureProductsIndex() {
   await meiliClient.createIndex(PRODUCTS_INDEX, { primaryKey: "id" }).catch(() => {});
   await index.updateSearchableAttributes(["name", "brand", "description", "vendorName"]);
   await index.updateFilterableAttributes([
-    "categoryId", "vendorId", "brand", "sizes", "inStockSizes", "colors", "visible", "onSale", "isSecondHand",
+    "id", "categoryId", "vendorId", "brand", "sizes", "inStockSizes", "inStockColors", "colors", "availableVariantKeys", "featureTokens", "visible", "onSale", "isSecondHand",
     // bkz. denetim raporu madde 11: "Ürün Durumu, Satıcı tipi, Ücretsiz kargo".
     "condition", "freeShipping", "vendorIsIndividual",
+    // bkz. listeleme denetimi PL-2: fiyat aralığı ve "en az N yıldız"
+    // filtreleri (catalog.search.ts basePrice >=/<=, avgRating >=) bu alanlar
+    // yalnız sortable iken Meilisearch'te invalid_search_filter ile
+    // reddediliyordu; filtrelenebilir listede de olmaları gerekir.
+    "basePrice", "avgRating",
+    // bkz. listeleme denetimi PL-13: fiyat filtresi/sıralaması varyant
+    // fiyatlarının en düşüğüne (minPrice) göre; basePrice reindex öncesi
+    // eski dokümanlar için yedek filtre olarak kalır (bkz. price-range.ts).
+    "minPrice",
+    "discountPercent",
   ]);
   await index.updateSortableAttributes([
-    "basePrice", "createdAt", "avgRating",
+    "id", "basePrice", "minPrice", "createdAt", "avgRating", "reviewCount",
     // bkz. denetim raporu madde 12: "En çok satan / En çok beğenilen / En yüksek indirim".
     "salesCount", "favoriteCount", "discountPercent",
   ]);

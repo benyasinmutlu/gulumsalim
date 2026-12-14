@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from "fastify";
 import { createBrand, deleteBrand, listAllBrands, updateBrand } from "./admin-brands.repository";
 import { brandIdParamsSchema, createBrandSchema, updateBrandSchema } from "./admin-brands.schemas";
+import { isUniqueViolation } from "../../lib/pg-errors";
 
 // bkz. denetim raporu: "Marka yönetimi" - admin panelinde markaları
 // listeleme/ekleme/pasife alma/silme. Kategoriler modülüyle aynı (basit
@@ -15,7 +16,8 @@ const adminBrandsRoutes: FastifyPluginAsync = async (app) => {
     try {
       return reply.status(201).send(await createBrand(name, slug));
     } catch (err) {
-      if ((err as { code?: string })?.code === "23505") {
+      // bkz. mağaza denetimi VB-12: drizzle hatayı sarar, pg kodu cause içinde.
+      if (isUniqueViolation(err)) {
         return reply.status(409).send({ error: { message: "Bu marka adı veya adresi zaten kullanılıyor" } });
       }
       throw err;

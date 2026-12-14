@@ -46,10 +46,45 @@ async function getS3(): Promise<S3Client> {
   return s3ClientPromise;
 }
 
+function s3PublicBase(bucket: string, region: string): string {
+  return env.S3_PUBLIC_URL?.replace(/\/+$/, "") ?? `https://${bucket}.s3.${region}.amazonaws.com`;
+}
+
 function s3PublicUrl(key: string): string {
   const cfg = requireS3Config();
-  const base = env.S3_PUBLIC_URL?.replace(/\/+$/, "") ?? `https://${cfg.S3_BUCKET}.s3.${cfg.S3_REGION}.amazonaws.com`;
-  return `${base}/${key}`;
+  return `${s3PublicBase(cfg.S3_BUCKET, cfg.S3_REGION)}/${key}`;
+}
+
+// putObject'in ürettiği anahtar biçimi: "/" ile ayrılmış, "." ile
+// başlamayan güvenli segmentler (ör. "products/12/uuid.webp"). "..", boş
+// segment, sorgu/fragment, ters bölü veya yüzde kodlaması içeren her şey
+// reddedilir.
+const SAFE_STORAGE_KEY = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
+
+// bkz. güvenlik denetimi C1: bir URL'yi YALNIZCA bu sitenin kendi deposuna
+// ait olduğu kanıtlanabiliyorsa depo anahtarına çevirir - local
+// "/uploads/{key}" ya da S3 açık tabanı (S3_PUBLIC_URL veya varsayılan bucket
+// adresi) altındaki "{base}/{key}". Başka host'a ait ya da beklenmeyen
+// biçimdeki her URL için null döner. Eskiden S3'te HERHANGİ bir https
+// URL'nin path'i bucket anahtarı sayılıp siliniyordu.
+export function storedObjectKey(publicUrl: string): string | null {
+  if (!publicUrl) return null;
+  let key: string | null = null;
+  if (publicUrl.startsWith("/uploads/")) {
+    key = publicUrl.slice("/uploads/".length);
+  } else if (env.STORAGE_DRIVER === "s3" && env.S3_BUCKET && env.S3_REGION) {
+    const base = s3PublicBase(env.S3_BUCKET, env.S3_REGION);
+    if (publicUrl.startsWith(`${base}/`)) key = publicUrl.slice(base.length + 1);
+  }
+  return key !== null && SAFE_STORAGE_KEY.test(key) ? key : null;
+}
+
+// URL bu sitenin deposundaki ve verilen sahiplik öneklerinden birinin
+// altındaki bir obje mi (ör. "vendors/12/")? Önekler "/" ile bitmeli ki
+// "vendors/1/" "vendors/12/..."yi kapsamasın.
+export function isOwnedStoredObject(publicUrl: string, ownerPrefixes: readonly string[]): boolean {
+  const key = storedObjectKey(publicUrl);
+  return key !== null && ownerPrefixes.some((prefix) => prefix.endsWith("/") && key.startsWith(prefix));
 }
 
 // key ör. "products/12/uuid.webp" (baştaki slash olmadan). İşlenmiş dosyayı
@@ -84,24 +119,21 @@ export async function putObject(key: string, body: Buffer, contentType: string):
 // da değişince eski dosya arkada "orphan" kalmasın diye. En iyi çaba (best
 // effort): silme başarısız olsa bile çağıran isteği bozmaz. Hem eski local
 // (/uploads/..) hem S3 (http) URL'lerini ele alır, böylece sürücü S3'e
-// geçtikten sonra bile eski local dosyalar temizlenebilir.
+// geçtikten sonra bile eski local dosyalar temizlenebilir. Bu sitenin
+// deposuna ait olmayan URL'ler (başka host, beklenmeyen anahtar) sessizce
+// atlanır (bkz. storedObjectKey).
 export async function deleteObject(publicUrl: string): Promise<void> {
-  if (!publicUrl) return;
+  const key = storedObjectKey(publicUrl);
+  if (!key) return;
   try {
     if (publicUrl.startsWith("/uploads/")) {
-      const rel = publicUrl.replace(/^\/uploads\//, "");
-      await rm(localObjectPath(rel), { force: true });
+      await rm(localObjectPath(key), { force: true });
       return;
     }
-    if (/^https?:\/\//i.test(publicUrl) && env.STORAGE_DRIVER === "s3") {
-      const cfg = requireS3Config();
-      const key = new URL(publicUrl).pathname.replace(/^\/+/, "");
-      if (key) {
-        const { DeleteObjectCommand } = await import("@aws-sdk/client-s3");
-        const client = await getS3();
-        await client.send(new DeleteObjectCommand({ Bucket: cfg.S3_BUCKET, Key: key }));
-      }
-    }
+    const cfg = requireS3Config();
+    const { DeleteObjectCommand } = await import("@aws-sdk/client-s3");
+    const client = await getS3();
+    await client.send(new DeleteObjectCommand({ Bucket: cfg.S3_BUCKET, Key: key }));
   } catch {
     /* orphan kalması kritik değil; isteği bozma */
   }

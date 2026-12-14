@@ -1,16 +1,35 @@
 import { FastifyPluginAsync } from "fastify";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "../../db/client";
+import { orders } from "../../db/schema/index";
+import { verifyOrderAccessToken } from "./order-access-token";
+import {
+  cancelOrderItemByCustomer,
+  CustomerCancelItemNotFoundError,
+  CustomerCancelNotAllowedError,
+} from "./customer-cancel.repository";
+import { notifyCustomerItemCancelled, notifyVendorItemCancelledByCustomer } from "./cancellation-notifications";
+import { listCustomerActiveCoupons } from "./reward-coupon";
+import { findBuyerContractCopy } from "./contract-copy";
 import { InvalidImageError, saveImage } from "../../lib/image-upload";
+import { deleteObject } from "../../lib/storage";
 import {
   addRefundPhoto,
+  assertRefundPhotoAllowed,
   createCustomerRefundRequest,
   DuplicateRefundRequestError,
   InvalidRefundStateError,
   ItemNotDeliveredError,
   listCustomerRefunds,
+  MAX_REFUND_PHOTOS,
   OrderItemNotFoundError,
   RefundNotFoundError,
+  RefundPhotoLimitError,
   submitReturnTracking,
+  WithdrawalNotAllowedError,
 } from "./customer-refunds.repository";
+import { WITHDRAWAL_REASON_MESSAGE } from "./withdrawal-policy";
 import { createRefundRequestSchema, orderItemIdParamsSchema, refundIdParamsSchema, submitTrackingSchema } from "./customer-refunds.schemas";
 
 // bkz. kullanıcı isteği: "iade süreçlerinde ürün iade edildiğinde satıcıya
@@ -18,7 +37,82 @@ import { createRefundRequestSchema, orderItemIdParamsSchema, refundIdParamsSchem
 // panelinden olacak" - müşteri talebi açar+fotoğraf ekler, satıcı panelinde
 // onaylanır/reddedilir (bkz. vendor-orders.routes.ts), onaylanınca müşteri
 // kargo takip kodunu buradan girer.
+const customerCancelParamsSchema = z.object({
+  orderNumber: z.string().trim().min(1).max(64),
+  orderItemId: z.coerce.number().int().positive(),
+});
+const customerCancelBodySchema = z.object({ access: z.string().trim().max(128).optional() }).strict();
+
 const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
+  // bkz. satın alma denetimi PF-9: kargoya verilmeden önce müşteri iptali.
+  // Yetki: oturumdaki müşterinin kendi siparişi ya da (misafir) ödeme
+  // dönüşünde verilen imzalı sipariş erişim anahtarı. Yalnız e-posta ile
+  // sipariş sorgulamak iptal yetkisi VERMEZ.
+  app.post(
+    "/orders/:orderNumber/items/:orderItemId/cancel",
+    { preHandler: [app.csrfProtection] },
+    async (request, reply) => {
+      const { orderNumber, orderItemId } = customerCancelParamsSchema.parse(request.params);
+      const { access } = customerCancelBodySchema.parse(request.body ?? {});
+      const [order] = await db
+        .select({ customerId: orders.customerId })
+        .from(orders)
+        .where(eq(orders.orderNumber, orderNumber))
+        .limit(1);
+      const sessionOwns = Boolean(order && request.session.customerId && order.customerId === request.session.customerId);
+      if (!order || (!sessionOwns && !verifyOrderAccessToken(orderNumber, access))) {
+        return reply.status(404).send({ error: { message: "Sipariş bulunamadı" } });
+      }
+      let result: Awaited<ReturnType<typeof cancelOrderItemByCustomer>>;
+      try {
+        result = await cancelOrderItemByCustomer(orderNumber, orderItemId);
+      } catch (err) {
+        if (err instanceof CustomerCancelItemNotFoundError) {
+          return reply.status(404).send({ error: { message: "Sipariş kalemi bulunamadı" } });
+        }
+        if (err instanceof CustomerCancelNotAllowedError) {
+          return reply.status(409).send({ error: { message: err.message } });
+        }
+        throw err;
+      }
+      const info = {
+        vendorId: result.item.vendorId,
+        customerId: result.customerId,
+        orderNumber: result.orderNumber,
+        productNameSnapshot: result.item.productNameSnapshot,
+        quantity: result.item.quantity,
+        total: result.item.total,
+        paidAmount: result.item.paidAmount,
+      };
+      void Promise.allSettled([notifyCustomerItemCancelled(info, "customer"), notifyVendorItemCancelledByCustomer(info)]).then((results) => {
+        for (const failed of results.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {
+          request.log.warn({ err: failed.reason, orderItemId }, "Müşteri iptali bildirimi gönderilemedi");
+        }
+      });
+      return reply.send({ item: { id: result.item.id, vendorStatus: result.item.vendorStatus, cancelledAt: result.item.cancelledAt } });
+    },
+  );
+
+  // bkz. satın alma denetimi PF-8: "Sözleşmeyi görüntüle" - siparişte saklanan
+  // alıcı kopyası (bireysel satıcı kimliği maskeli). Yetki: oturumdaki sipariş
+  // sahibi ya da imzalı sipariş erişim anahtarı; yetkisiz/var olmayan aynı 404.
+  app.get("/orders/:orderNumber/contract", async (request, reply) => {
+    const { orderNumber } = z.object({ orderNumber: z.string().trim().min(1).max(64) }).parse(request.params);
+    const { access } = z.object({ access: z.string().trim().max(128).optional() }).parse(request.query ?? {});
+    const copy = await findBuyerContractCopy(orderNumber);
+    const sessionOwns = Boolean(copy && request.session.customerId && copy.customerId === request.session.customerId);
+    if (!copy || !copy.html || (!sessionOwns && !verifyOrderAccessToken(orderNumber, access))) {
+      return reply.status(404).send({ error: { message: "Sözleşme bulunamadı" } });
+    }
+    reply.header("Cache-Control", "private, no-store");
+    return reply.send({ orderNumber, html: copy.html });
+  });
+
+  // Hesabım > Kuponlarım: müşteriye özel, kullanılabilir kuponlar (ödül kuponları).
+  app.get("/coupons/mine", { preHandler: app.requireCustomer }, async (request, reply) => {
+    return reply.send(await listCustomerActiveCoupons(request.session.customerId!));
+  });
+
   app.get("/refunds", { preHandler: app.requireCustomer }, async (request, reply) => {
     return reply.send(await listCustomerRefunds(request.session.customerId!));
   });
@@ -42,6 +136,9 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
         if (err instanceof DuplicateRefundRequestError) {
           return reply.status(409).send({ error: { message: "Bu ürün için zaten bir iade talebiniz var" } });
         }
+        if (err instanceof WithdrawalNotAllowedError) {
+          return reply.status(409).send({ error: { code: `withdrawal_${err.reason}`, message: WITHDRAWAL_REASON_MESSAGE[err.reason] } });
+        }
         throw err;
       }
     },
@@ -52,15 +149,24 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
     { preHandler: [app.requireCustomer, app.csrfProtection] },
     async (request, reply) => {
       const { id } = refundIdParamsSchema.parse(request.params);
-      const file = await request.file();
-      if (!file) return reply.status(400).send({ error: { message: "Görsel dosyası gerekli" } });
-      const buffer = await file.toBuffer();
+      let image: string | null = null;
       try {
-        const image = await saveImage("refunds", buffer, file.mimetype);
+        // bkz. satın alma denetimi PF-15: dosya okunup kaydedilmeden ÖNCE
+        // sahiplik/durum/sayı denetimi.
+        await assertRefundPhotoAllowed(request.session.customerId!, id);
+        const file = await request.file();
+        if (!file) return reply.status(400).send({ error: { message: "Görsel dosyası gerekli" } });
+        const buffer = await file.toBuffer();
+        image = await saveImage("refunds", buffer, file.mimetype);
         const refund = await addRefundPhoto(request.session.customerId!, id, image);
-        if (!refund) return reply.status(404).send({ error: { message: "İade talebi bulunamadı" } });
+        if (!refund) {
+          // Eşzamanlı istek sınırı/durumu değiştirdi: yazılan dosya artık sahipsiz.
+          await deleteObject(image).catch(() => {});
+          return reply.status(409).send({ error: { message: `Bu talebe en fazla ${MAX_REFUND_PHOTOS} fotoğraf eklenebilir` } });
+        }
         return reply.status(201).send(refund);
       } catch (err) {
+        if (image) await deleteObject(image).catch(() => {});
         if (err instanceof InvalidImageError) {
           return reply.status(400).send({ error: { message: err.message } });
         }
@@ -69,6 +175,9 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
         }
         if (err instanceof InvalidRefundStateError) {
           return reply.status(409).send({ error: { message: "Bu talebe artık fotoğraf eklenemez" } });
+        }
+        if (err instanceof RefundPhotoLimitError) {
+          return reply.status(409).send({ error: { message: `Bu talebe en fazla ${MAX_REFUND_PHOTOS} fotoğraf eklenebilir` } });
         }
         throw err;
       }
