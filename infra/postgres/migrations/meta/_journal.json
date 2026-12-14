@@ -582,6 +582,27 @@
       "when": 1796037824813,
       "tag": "0082_backfill_delivered_at",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797206137970,
+      "tag": "0083_first_product_publication",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797206341000,
+      "tag": "0084_product_package_units",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797261674941,
+      "tag": "0085_product_rejection_reason",
+      "breakpoints": true
     }
   ]
 }

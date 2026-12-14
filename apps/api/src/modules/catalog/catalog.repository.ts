@@ -1,3 +1,4 @@
+import { attachProductBadges } from "./product-badges";
 import { and, asc, desc, eq, gte, ilike, inArray, lte, lt, or, sql, type SQL } from "drizzle-orm";
 import { outer } from "../../lib/sql-helpers";
 import { db } from "../../db/client";
@@ -26,6 +27,12 @@ export const favoriteCountExpr = sql<number>`(SELECT COUNT(*) FROM ${productFavo
 // checkout denemesi satış sayısına dahil edilmez. DISTINCT customer_id
 // kullanılır ki aynı müşterinin aynı ürünü birden fazla siparişte alması
 // sayıyı yapay şekilde şişirmesin, kaç FARKLI kişinin satın aldığı ölçülsün.
+export const netSalesUnitsExpr = sql<number>`(SELECT COALESCE(SUM(${orderItems.quantity}), 0)
+  FROM ${orderItems} INNER JOIN ${orders} ON ${outer(orders.id)} = ${orderItems.orderId}
+  WHERE ${orderItems.productId} = ${outer(products.id)} AND ${orders.paymentStatus} IN ('paid', 'refunded')
+  AND ${orderItems.vendorStatus} NOT IN ('cancelled', 'refunded')
+  AND NOT EXISTS (SELECT 1 FROM order_refunds WHERE order_refunds.order_item_id = ${outer(orderItems.id)} AND order_refunds.status = 'refunded'))`.mapWith(Number);
+
 export const purchaseCountExpr = sql<number>`(SELECT COUNT(DISTINCT ${orders.customerId}) FROM ${orderItems} INNER JOIN ${orders} ON ${outer(orders.id)} = ${orderItems.orderId} WHERE ${orderItems.productId} = ${outer(products.id)} AND ${orders.paymentStatus} = 'paid')`.mapWith(
   Number,
 );
@@ -93,6 +100,7 @@ export async function listFavoritesByCustomer(customerId: number, vendorId?: num
       name: products.name,
       slug: products.slug,
       basePrice: products.basePrice,
+      packageUnits: products.packageUnits,
       minPrice: minPriceExpr,
       maxPrice: maxPriceExpr,
       compareAtPrice: products.compareAtPrice,
@@ -148,7 +156,7 @@ export async function findActiveProductIdBySlug(slug: string) {
 
 interface ListProductsParams {
   categoryIds?: number[];
-  vendorId?: number;
+  vendorId?: number | number[];
   minPrice?: number;
   maxPrice?: number;
   search?: string;
@@ -201,10 +209,10 @@ export async function findTopViewedCategories(limit: number) {
   return rows;
 }
 
-export async function listActiveProducts(params: ListProductsParams) {
+function browseConditions(params: ListProductsParams) {
   const conditions: SQL[] = [eq(products.status, "active"), eq(vendors.status, "active")];
   if (params.categoryIds?.length) conditions.push(inArray(products.categoryId, params.categoryIds));
-  if (params.vendorId !== undefined) conditions.push(eq(products.vendorId, params.vendorId));
+  if (params.vendorId !== undefined) conditions.push(Array.isArray(params.vendorId) ? inArray(products.vendorId, params.vendorId) : eq(products.vendorId, params.vendorId));
   // bkz. listeleme denetimi PL-13: kartta gösterilen etkin en düşük fiyata göre.
   if (params.minPrice !== undefined) conditions.push(gte(minPriceExpr, String(params.minPrice)));
   if (params.maxPrice !== undefined) conditions.push(lte(minPriceExpr, String(params.maxPrice)));
@@ -230,11 +238,23 @@ export async function listActiveProducts(params: ListProductsParams) {
   if (params.condition) conditions.push(eq(products.condition, params.condition));
   if (params.freeShipping) conditions.push(eq(products.freeShipping, true));
   if (params.vendorType) conditions.push(eq(vendors.vendorType, params.vendorType));
+  return conditions;
+}
+
+export async function countActiveProducts(params: ListProductsParams) {
+  const [row] = await db.select({ total: sql<number>`count(*)`.mapWith(Number) })
+    .from(products).innerJoin(vendors, eq(products.vendorId, vendors.id)).where(and(...browseConditions(params)));
+  return row?.total ?? 0;
+}
+
+export async function listActiveProducts(params: ListProductsParams) {
+  const publicationDate = sql<Date>`coalesce(nullif(${products.firstPublishedAt}, 'epoch'::timestamptz), ${products.createdAt})`.mapWith(products.createdAt);
+  const conditions = browseConditions(params);
   if (params.cursor) {
     const cursorDate = new Date(params.cursor.createdAt);
     const cursorCondition = or(
-      lt(products.createdAt, cursorDate),
-      and(eq(products.createdAt, cursorDate), lt(products.id, params.cursor.id)),
+      lt(publicationDate, cursorDate),
+      and(eq(publicationDate, cursorDate), lt(products.id, params.cursor.id)),
     );
     if (cursorCondition) conditions.push(cursorCondition);
   }
@@ -245,10 +265,11 @@ export async function listActiveProducts(params: ListProductsParams) {
       name: products.name,
       slug: products.slug,
       basePrice: products.basePrice,
+      packageUnits: products.packageUnits,
       minPrice: minPriceExpr,
       maxPrice: maxPriceExpr,
       compareAtPrice: products.compareAtPrice,
-      createdAt: products.createdAt,
+      createdAt: publicationDate,
       vendorStoreName: vendors.storeName,
       vendorSlug: vendors.storeSlug,
       categorySlug: categories.slug,
@@ -267,7 +288,7 @@ export async function listActiveProducts(params: ListProductsParams) {
     .innerJoin(vendors, eq(products.vendorId, vendors.id))
     .innerJoin(categories, eq(products.categoryId, categories.id))
     .where(and(...conditions))
-    .orderBy(desc(products.createdAt), desc(products.id))
+    .orderBy(desc(publicationDate), desc(products.id))
     // Bir fazla satır çekilir: sıradaki sayfa var mı yok mu, ekstra bir
     // COUNT sorgusu atmadan bu şekilde anlaşılır.
     .limit(params.limit + 1);
@@ -284,8 +305,8 @@ export async function listActiveProducts(params: ListProductsParams) {
 const MAX_CARD_IMAGES = 6;
 
 export async function attachPrimaryImages<T extends { id: number }>(
-  rows: T[],
-): Promise<(T & { primaryImageUrl: string | null; imageUrls: string[] })[]> {
+  rows: T[], includeBadges = true,
+) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
   const images = await db
@@ -301,11 +322,12 @@ export async function attachPrimaryImages<T extends { id: number }>(
     if (list.length < MAX_CARD_IMAGES) list.push(img.url);
     allByProductId.set(img.productId, list);
   }
-  return rows.map((row) => ({
+  const withImages = rows.map((row) => ({
     ...row,
     primaryImageUrl: primaryByProductId.get(row.id) ?? allByProductId.get(row.id)?.[0] ?? null,
     imageUrls: allByProductId.get(row.id) ?? [],
   }));
+  return includeBadges ? attachProductBadges(withImages) : withImages;
 }
 
 // Go keşfet servisinden dönen ürün ID'lerini ürün kartı verisine çevirir.
@@ -325,6 +347,7 @@ export async function findProductsByIds(ids: number[]) {
       name: products.name,
       slug: products.slug,
       basePrice: products.basePrice,
+      packageUnits: products.packageUnits,
       minPrice: minPriceExpr,
       maxPrice: maxPriceExpr,
       compareAtPrice: products.compareAtPrice,
@@ -381,6 +404,7 @@ export async function findProductBySlug(slug: string) {
       attributes: products.attributes,
       brand: products.brand,
       basePrice: products.basePrice,
+      packageUnits: products.packageUnits,
       compareAtPrice: products.compareAtPrice,
       categoryId: products.categoryId,
       vendorId: products.vendorId,

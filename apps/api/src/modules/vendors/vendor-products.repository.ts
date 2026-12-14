@@ -125,6 +125,7 @@ interface ProductWriteInput {
   videoAiGenerated?: boolean;
   stock?: number;
   sizeChart?: ProductSizeChartInput;
+  packageUnits?: number;
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10) - bkz. catalog.ts yorumu.
   weightGrams?: number;
   widthCm?: string;
@@ -151,6 +152,7 @@ interface ProductCreateInput {
   status?: "draft" | "pending";
   stock?: number;
   sizeChart?: ProductSizeChartInput;
+  packageUnits?: number;
   // Ürün-zeka yakın-kopya parmak izi (product-intelligence/dedupe). Kopya
   // tespiti için insert'te saklanır; opsiyonel (eski akışlar boş bırakabilir).
   fingerprint?: string;
@@ -407,6 +409,7 @@ export async function duplicateVendorProduct(vendorId: number, sourceId: number,
       vendorId, slug, name: `${source.name.slice(0, 183)} (taslak kopyası)`,
       categoryId: source.categoryId, description: source.description, attributes: source.attributes,
       brand: source.brand, basePrice: source.basePrice, compareAtPrice: source.compareAtPrice,
+      packageUnits: source.packageUnits,
       condition: source.condition, freeShipping: source.freeShipping, sizeChart: source.sizeChart,
       weightGrams: source.weightGrams, widthCm: source.widthCm, heightCm: source.heightCm, lengthCm: source.lengthCm,
       status: "draft", stock: 0,

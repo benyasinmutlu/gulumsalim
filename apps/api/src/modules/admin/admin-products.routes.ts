@@ -34,7 +34,7 @@ const adminProductsRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch("/admin/products/:id", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
     const { id } = productIdParamsSchema.parse(request.params);
-    const { status } = updateProductStatusSchema.parse(request.body);
+    const { status, rejectionReason } = updateProductStatusSchema.parse(request.body);
     if (status === "active") {
       try {
         await assertProductReadyForPublication(id);
@@ -45,7 +45,7 @@ const adminProductsRoutes: FastifyPluginAsync = async (app) => {
         throw err;
       }
     }
-    const row = await updateProductStatus(id, status);
+    const row = await updateProductStatus(id, status, rejectionReason);
     if (!row) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     // bkz. güvenlik denetimi M2: bu kayıt aynı zamanda ürünün moderasyon
     // durumudur (bkz. product-moderation.repository.ts) - satıcının admin

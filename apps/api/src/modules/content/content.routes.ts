@@ -1,3 +1,4 @@
+import { collectionPage } from "../catalog/collection-page";
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
@@ -121,7 +122,7 @@ const contentRoutes: FastifyPluginAsync = async (app) => {
     const id = /^secki-([1-9]\d*)$/.exec(slug)?.[1];
     const collection = id && Number.isSafeInteger(Number(id)) ? await findPublicHomepageCollection(Number(id)) : null;
     if (!collection) return reply.status(404).send({ error: { message: "Koleksiyon bulunamadı" } });
-    return reply.send(collection);
+    return reply.send({ ...collection, ...collectionPage(collection.products, request.query) });
   });
 
   app.get("/homepage-collections", async (_request, reply) => {

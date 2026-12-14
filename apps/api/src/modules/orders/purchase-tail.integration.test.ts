@@ -104,6 +104,29 @@ describe.runIf(Boolean(integrationDatabaseUrl))("purchase tail integration", () 
     await pool?.end();
   });
 
+  it("snapshots pack contents while reserving and restoring stock in packs", async () => {
+    const [packageProduct] = await db.insert(schema.products).values({
+      vendorId, categoryId: (await db.select({ categoryId: schema.products.categoryId })
+        .from(schema.products).where(eq(schema.products.id, productId)))[0]!.categoryId,
+      name: "Paket stok testi", slug: `package-stock-${suffix}`, basePrice: "300.00",
+      packageUnits: 3, stock: 5, status: "active",
+    }).returning();
+    const id = packageProduct!.id;
+    const created = await orderRepo.createOrder({
+      customerId, orderNumber: `TAIL-PACKAGE-${suffix}`, subtotal: "600.00", shippingFee: "0.00", total: "600.00",
+      shippingAddress: recipient,
+      items: [{ vendorId, productId: id, paymentItemRef: `TAIL-PACKAGE-${suffix}-1`,
+        productNameSnapshot: "Paket stok testi", packageUnits: 3, unitPrice: "300.00", quantity: 2, total: "600.00" }],
+    });
+    expect(created.items[0]).toMatchObject({ packageUnits: 3, quantity: 2, total: "600.00" });
+    const stock = async () => (await db.select({ stock: schema.products.stock })
+      .from(schema.products).where(eq(schema.products.id, id)))[0]?.stock;
+    expect(await stock()).toBe(3);
+    await expect(db.update(schema.products).set({ packageUnits: 4 }).where(eq(schema.products.id, id))).rejects.toThrow();
+    await orderRepo.markOrderPaymentFailed(created.order.id);
+    expect(await stock()).toBe(5);
+  });
+
   it("PF-12: keeps the purchase-time variant label after the variant is renamed", async () => {
     const { order: withSnapshot } = await makeOrder({}, "M / Siyah");
     const { order: legacy } = await makeOrder();

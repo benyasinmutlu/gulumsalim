@@ -1,3 +1,4 @@
+import { collectionPage } from "../catalog/collection-page";
 import { and, asc, eq } from "drizzle-orm";
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
@@ -324,8 +325,9 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
       .where(eq(collectionProducts.collectionId, collection.id))
       .orderBy(asc(collectionProducts.sortOrder), asc(collectionProducts.id));
     const products = await findProductsByIds(memberships.map((m) => m.productId));
-    recordContentEvent("collection", collection.id, "view").catch(() => {});
-    return reply.send({ vendor, collection, products });
+    const page = collectionPage(products, request.query);
+    if (!Number((request.query as {offset?: string}).offset)) recordContentEvent("collection", collection.id, "view").catch(() => {});
+    return reply.send({ vendor, collection, ...page });
   });
 };
 

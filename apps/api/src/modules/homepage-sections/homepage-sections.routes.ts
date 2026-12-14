@@ -1,3 +1,4 @@
+import { discoveryTargets, readDiscovery, resolveDiscovery } from "./homepage-discovery";
 import { z } from "zod";
 import { FastifyPluginAsync } from "fastify";
 import { getPublicSiteStats } from "./homepage-sections.repository";
@@ -5,6 +6,11 @@ import { commissionTable, DEFAULT_COMMISSION_RATE } from "../vendors/commission"
 import { resolveHomepageSections, resolveSectionBySlug, resolveSectionListing } from "./homepage-sections.service";
 
 const homepageSectionsRoutes: FastifyPluginAsync = async (app) => {
+  app.get("/homepage-discovery", async () => {
+    const config = await readDiscovery();
+    return resolveDiscovery(config, await discoveryTargets());
+  });
+
   // bkz. denetim raporu madde 4: pazarlama metinlerindeki ("binlerce ürün",
   // "milyonlarca müşteri" vb.) sabit sayıların yerini alacak, herkese açık
   // gerçek platform sayaçları.

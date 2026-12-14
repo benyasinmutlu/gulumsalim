@@ -182,6 +182,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       // route'u reddeder (bkz. aşağıdaki "active" kontrolü).
       stock: vendor?.vendorType === "individual" ? 1 : (input.stock ?? 0),
       sizeChart: input.sizeChart,
+      packageUnits: vendor?.vendorType === "business" ? input.packageUnits : undefined,
       weightGrams: input.weightGrams,
       widthCm: input.widthCm?.toFixed(1),
       heightCm: input.heightCm?.toFixed(1),
@@ -301,6 +302,13 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     // 400 mesajında sızdırıyordu - ürün bu satıcının değilse hemen 404.
     if (!current) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    }
+
+    if (input.packageUnits !== undefined && input.packageUnits !== current.packageUnits) {
+      const vendor = await findVendorById(request.session.vendorId!);
+      if (vendor?.vendorType !== "business" || current.status !== "draft" || current.firstPublishedAt !== null) {
+        return reply.status(409).send({ error: { message: "Paket içeriği yalnızca ilk yayından önce kurumsal taslaklarda değiştirilebilir." } });
+      }
     }
 
     // bkz. listeleme denetimi PL-10: istenen adres başka üründeyse 409 yerine
@@ -444,6 +452,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       ...(cleanBrand !== undefined ? { brand: cleanBrand } : {}),
       slug: slugPatch,
       basePrice: input.basePrice?.toFixed(2),
+      packageUnits: input.packageUnits,
       compareAtPrice: input.compareAtPrice === null ? null : input.compareAtPrice?.toFixed(2),
       defectDescription: input.hasDefect === false ? undefined : restInput.defectDescription,
       ...(isSecondHandOverride !== undefined ? { isSecondHand: isSecondHandOverride } : {}),

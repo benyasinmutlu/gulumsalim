@@ -102,6 +102,7 @@ export const createProductSchema = z
     // yoksayılıp hep 1'e zorlanır, bkz. vendor-products.routes.ts).
     stock: z.coerce.number().int().min(0).max(1_000_000).optional(),
     sizeChart: sizeChartSchema,
+    packageUnits: z.coerce.number().int().min(1).max(100).optional(),
     ...defectFields,
     ...shippingDimensionFields,
   })
@@ -132,6 +133,7 @@ export const updateProductSchema = z
     isSecondHand: z.coerce.boolean().optional(),
     stock: z.coerce.number().int().min(0).max(1_000_000).optional(),
     sizeChart: sizeChartSchema,
+    packageUnits: z.coerce.number().int().min(1).max(100).optional(),
     ...defectFields,
     ...shippingDimensionFields,
   })

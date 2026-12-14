@@ -1,3 +1,15 @@
+async function campaignScope(id?: number) {
+  if (!id) return undefined;
+  const { listLiveCampaignRows } = await import("../orders/campaign.repository");
+  const campaign = (await listLiveCampaignRows()).find(row => row.id === id);
+  if (!campaign) return "id = -1";
+  if (campaign.scope === "all") return undefined;
+  const key = { product: "id", vendor: "vendorId", category: "categoryId" }[campaign.scope];
+  return `${key} = ${campaign.scopeId ?? -1}`;
+}
+
+import { fieldsForCategory, parseFeatureSelections } from "./category-filters";
+import { attachProductBadges } from "./product-badges";
 import { decodeCursor, encodeCursor } from "../../lib/pagination";
 import { findActiveVendorBySlugPublic } from "../vendors/vendor.repository";
 import { getProductFacets as getProductFacetsFromIndex, needsSearchIndex, searchProducts } from "./catalog.search";
@@ -7,6 +19,7 @@ import {
   findProductBySlug,
   getCategoryIdWithDescendants,
   listActiveCategories,
+  countActiveProducts,
   listActiveProducts,
 } from "./catalog.repository";
 import type { ListProductsQuery } from "./catalog.schemas";
@@ -29,19 +42,23 @@ export async function getCategories() {
 
 export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePrefs | null) {
   let categoryIds: number[] | undefined;
+  let featureFields: string[] = [];
   if (query.category) {
     const category = await findCategoryBySlug(query.category);
     if (!category) return { items: [], nextCursor: null };
     // Üst kategori (ör. "Giyim") ziyaret edilince alt kategorilerinin
     // ürünleri de gelsin diye (bkz. getCategoryIdWithDescendants yorumu).
     categoryIds = await getCategoryIdWithDescendants(category.id);
+    if (query.features) featureFields = await fieldsForCategory(category.id);
   }
 
-  let vendorId: number | undefined;
+  let vendorId: number | number[] | undefined;
   if (query.vendor) {
-    const vendor = await findActiveVendorBySlugPublic(query.vendor);
-    if (!vendor) return { items: [], nextCursor: null };
-    vendorId = vendor.id;
+    const slugs = [...new Set(query.vendor.split(",").filter(Boolean))];
+    const matches = await Promise.all(slugs.map(slug => findActiveVendorBySlugPublic(slug)));
+    const ids = matches.flatMap(store => store ? [store.id] : []);
+    if (!ids.length) return { items: [], nextCursor: null };
+    vendorId = ids.length === 1 ? ids[0] : ids;
   }
 
   // "Bedenime uygun": profildeki bedenler + komşuları (stok-farkında filtre).
@@ -53,6 +70,7 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
     categoryIds,
     vendorId,
     size: query.size,
+    features: Object.fromEntries(Object.entries(parseFeatureSelections(query.features)).filter(([key]) => featureFields.includes(key))),
     sizes: fitSizes && fitSizes.length > 0 ? fitSizes : undefined,
     color: query.color,
     brand: query.brand,
@@ -63,6 +81,7 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
     minDiscountPercent: query.minDiscountPercent,
     secondHand: query.secondHand,
     condition: query.condition,
+    campaignFilter: await campaignScope(query.campaignId),
     freeShipping: query.freeShipping,
     vendorType: query.vendorType,
     sort: query.sort,
@@ -77,7 +96,7 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
     // bozuk/başka yoldan kalma değer (NaN) offset'i bozuyordu -> ilk sayfa.
     const requestedPage = query.cursor ? Number(query.cursor) : 0;
     const page = Number.isSafeInteger(requestedPage) && requestedPage >= 0 ? requestedPage : 0;
-    const { items, hasMore } = await searchProducts({ ...filterParams, page, limit: query.limit });
+    const { items, hasMore, total } = await searchProducts({ ...filterParams, page, limit: query.limit, exactCount: query.includeTotal });
     // Meilisearch dokümanı favori/satış/görüntülenme sayaçlarını taşımaz
     // (bkz. catalog.repository.ts fetchSocialProofByIds yorumu) - burada
     // Postgres'ten canlı eklenir, Postgres yolunun (listActiveProducts)
@@ -89,7 +108,7 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
       favoriteCount: counts.get(item.id)?.favoriteCount ?? 0,
       purchaseCount: counts.get(item.id)?.purchaseCount ?? 0,
     }));
-    return { items: enriched, nextCursor: hasMore ? String(page + 1) : null };
+    return { items: await attachProductBadges(enriched), total, nextCursor: hasMore ? String(page + 1) : null };
   }
 
   // bkz. listeleme denetimi PL-20: elle üretilmiş {"id":1,"createdAt":"x"}
@@ -98,7 +117,7 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
   const cursor =
     decodedCursor && Number.isSafeInteger(decodedCursor.id) && !Number.isNaN(Date.parse(decodedCursor.createdAt)) ? decodedCursor : null;
 
-  const rows = await listActiveProducts({
+  const browseParams = {
     categoryIds,
     minPrice: query.minPrice,
     maxPrice: query.maxPrice,
@@ -106,18 +125,20 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
     minDiscountPercent: query.minDiscountPercent,
     secondHand: query.secondHand,
     condition: query.condition,
+    campaignFilter: await campaignScope(query.campaignId),
     freeShipping: query.freeShipping,
     vendorType: query.vendorType,
     cursor,
     limit: query.limit,
-  });
+  };
+  const [rows, total] = await Promise.all([listActiveProducts(browseParams), query.includeTotal ? countActiveProducts(browseParams) : undefined]);
 
   const hasMore = rows.length > query.limit;
   const items = hasMore ? rows.slice(0, query.limit) : rows;
   const last = items[items.length - 1];
   const nextCursor = hasMore && last ? encodeCursor({ createdAt: last.createdAt.toISOString(), id: last.id }) : null;
 
-  return { items, nextCursor };
+  return { items, nextCursor, total };
 }
 
 // bkz. kullanıcı isteği: "filtrelerde renk ve marka gibi şeyleri
@@ -127,24 +148,22 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
 // döndürecek) değerleri gösterir.
 export async function getProductFacets(query: ListProductsQuery) {
   let categoryIds: number[] | undefined;
+  let featureFields: string[] = [];
   if (query.category) {
     const category = await findCategoryBySlug(query.category);
     if (!category) return { brands: [], colors: [] };
     categoryIds = await getCategoryIdWithDescendants(category.id);
+    if (query.features) featureFields = await fieldsForCategory(category.id);
   }
 
-  let vendorId: number | undefined;
-  if (query.vendor) {
-    const vendor = await findActiveVendorBySlugPublic(query.vendor);
-    if (!vendor) return { brands: [], colors: [] };
-    vendorId = vendor.id;
-  }
-
+  if (categoryIds?.[0]) featureFields = await fieldsForCategory(categoryIds[0]);
   return getProductFacetsFromIndex({
+    featureFields,
     search: query.search,
     categoryIds,
-    vendorId,
+
     size: query.size,
+    features: Object.fromEntries(Object.entries(parseFeatureSelections(query.features)).filter(([key]) => featureFields.includes(key))),
     minRating: query.minRating,
     minPrice: query.minPrice,
     maxPrice: query.maxPrice,
@@ -152,11 +171,15 @@ export async function getProductFacets(query: ListProductsQuery) {
     minDiscountPercent: query.minDiscountPercent,
     secondHand: query.secondHand,
     condition: query.condition,
+    campaignFilter: await campaignScope(query.campaignId),
     freeShipping: query.freeShipping,
     vendorType: query.vendorType,
   });
 }
 
 export async function getProductBySlug(slug: string) {
-  return findProductBySlug(slug);
+  const product = await findProductBySlug(slug);
+  if (!product) return null;
+  const [enriched] = await attachProductBadges([product], true);
+  return enriched ?? null;
 }

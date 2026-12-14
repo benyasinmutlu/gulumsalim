@@ -82,7 +82,7 @@ describe("searchProducts price sort/filter", () => {
     const result = await searchProducts({ sort: "price-asc", minPrice: 120, page: 0, limit: 24 });
 
     const options = search.mock.calls[0]?.[1];
-    expect(options?.sort).toEqual(["minPrice:asc"]);
+    expect(options?.sort).toEqual(["minPrice:asc", "id:desc"]);
     expect(options?.filter).toContain("(minPrice >= 120 OR (minPrice NOT EXISTS AND basePrice >= 120))");
     expect(result.items[0]).toMatchObject({ basePrice: "100.00", minPrice: "150.00", maxPrice: "175.00" });
     expect(result.items[1]).toMatchObject({ basePrice: "80.00", minPrice: "80.00", maxPrice: "80.00" });

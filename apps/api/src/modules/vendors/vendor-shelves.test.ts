@@ -69,8 +69,8 @@ describe("searchPopularProductsByVendors", () => {
     expect(mocks.multiSearch).toHaveBeenCalledTimes(1);
     expect(mocks.multiSearch.mock.calls[0]?.[0]).toEqual({
       queries: [
-        { indexUid: "products", q: "", filter: "visible = true AND vendorId = 10", sort: ["avgRating:desc"], limit: 8 },
-        { indexUid: "products", q: "", filter: "visible = true AND vendorId = 20", sort: ["avgRating:desc"], limit: 8 },
+        { indexUid: "products", q: "", filter: "visible = true AND vendorId = 10", sort: ["avgRating:desc", "id:desc"], limit: 8 },
+        { indexUid: "products", q: "", filter: "visible = true AND vendorId = 20", sort: ["avgRating:desc", "id:desc"], limit: 8 },
       ],
     });
     expect(mocks.search).not.toHaveBeenCalled();
@@ -85,7 +85,7 @@ describe("searchPopularProductsByVendors", () => {
     const shelves = await searchPopularProductsByVendors([10, 20], 4);
 
     expect(mocks.search).toHaveBeenCalledTimes(2);
-    expect(mocks.search.mock.calls[0]?.[1]).toMatchObject({ filter: "visible = true AND vendorId = 10", sort: ["avgRating:desc"], limit: 4 });
+    expect(mocks.search.mock.calls[0]?.[1]).toMatchObject({ filter: "visible = true AND vendorId = 10", sort: ["avgRating:desc", "id:desc"], limit: 4 });
     expect(shelves.get(10)?.map((item) => item.id)).toEqual([1]);
     expect(shelves.get(20)).toEqual([]);
   });

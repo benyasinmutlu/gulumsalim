@@ -4,8 +4,11 @@ import { meiliPriceFilter } from "./price-range";
 export interface SearchProductsParams {
   search?: string;
   categoryIds?: number[];
-  vendorId?: number;
+  vendorId?: number | number[];
   size?: string;
+  exactCount?: boolean;
+  features?: Record<string, string[]>;
+  featureFields?: string[];
   // "Bedenime uygun göster": kullanıcının profildeki bedenleri + ±1 komşuları,
   // stok-farkında (inStockSizes) eşleşir. size (tekil facet) ile birlikte de
   // gelebilir; ikisi AND'lenir.
@@ -20,9 +23,10 @@ export interface SearchProductsParams {
   secondHand?: boolean;
   // bkz. denetim raporu madde 11: "Ürün Durumu, Satıcı tipi, Ücretsiz kargo".
   condition?: string;
+  campaignFilter?: string;
   freeShipping?: boolean;
   vendorType?: "individual" | "business";
-  sort?: "price-asc" | "price-desc" | "newest" | "popular" | "best_selling" | "most_favorited" | "highest_discount";
+  sort?: "price-asc" | "price-desc" | "newest" | "popular" | "best_selling" | "most_favorited" | "most_reviewed" | "highest_discount";
   page: number;
   limit: number;
 }
@@ -34,6 +38,7 @@ export interface SearchProductsParams {
 export function needsSearchIndex(params: Omit<SearchProductsParams, "page" | "limit">): boolean {
   return Boolean(
     params.search ||
+      Object.keys(params.features ?? {}).length ||
       params.size ||
       params.sizes?.length ||
       params.color ||
@@ -43,6 +48,7 @@ export function needsSearchIndex(params: Omit<SearchProductsParams, "page" | "li
       (params.sort && params.sort !== "newest") ||
       params.secondHand ||
       params.condition ||
+      params.campaignFilter ||
       params.freeShipping ||
       params.vendorType,
   );
@@ -50,6 +56,7 @@ export function needsSearchIndex(params: Omit<SearchProductsParams, "page" | "li
 
 const SORT_MAP: Record<NonNullable<SearchProductsParams["sort"]>, string[]> = {
   // bkz. listeleme denetimi PL-13: kartta gösterilen etkin en düşük fiyat.
+  most_reviewed: ["reviewCount:desc"],
   "price-asc": ["minPrice:asc"],
   "price-desc": ["minPrice:desc"],
   newest: ["createdAt:desc"],
@@ -67,12 +74,28 @@ const SORT_MAP: Record<NonNullable<SearchProductsParams["sort"]>, string[]> = {
 // Renk/marka'nın KENDİSİ bu filtreye dahil edilmez - aksi halde bir renk
 // seçildiğinde diğer renkler facet'ten düşerdi (tek seçim aynı anda birini
 // göstermesi gerekirken sıfırlanmış gibi görünürdü).
+function appendVariantFilter(filters: string[], params: Pick<SearchProductsParams, "size" | "sizes" | "color">) {
+  const sizes = params.size?.split(",").map((value) => value.trim()).filter(Boolean).slice(0, 12) ?? params.sizes ?? [];
+  const colors = params.color?.split(",").map((value) => value.trim()).filter(Boolean).slice(0, 12) ?? [];
+  const compatibleSizes = params.size && params.sizes?.length ? sizes.filter((size) => params.sizes!.includes(size)) : sizes;
+  if (!compatibleSizes.length && sizes.length) {
+    filters.push("id = -1");
+    return;
+  }
+  if (!sizes.length && !colors.length) return;
+  const keys = (compatibleSizes.length ? compatibleSizes : [null]).flatMap((size) =>
+    (colors.length ? colors : [null]).map((color) => JSON.stringify(JSON.stringify([size, color]))));
+  filters.push(`availableVariantKeys IN [${keys.join(", ")}]`);
+}
+
 export async function getProductFacets(params: Omit<SearchProductsParams, "page" | "limit" | "color" | "brand" | "sort">) {
   const filters: string[] = ["visible = true"];
   if (params.categoryIds?.length) filters.push(`categoryId IN [${params.categoryIds.join(",")}]`);
-  if (params.vendorId !== undefined) filters.push(`vendorId = ${params.vendorId}`);
-  if (params.size) filters.push(`sizes = ${JSON.stringify(params.size)}`);
-  if (params.sizes?.length) filters.push(`inStockSizes IN [${params.sizes.map((s) => JSON.stringify(s)).join(", ")}]`);
+  if (params.vendorId !== undefined) filters.push(Array.isArray(params.vendorId) ? `vendorId IN [${params.vendorId.join(",")}]` : `vendorId = ${params.vendorId}`);
+  appendVariantFilter(filters, params);
+  for (const [key, values] of Object.entries(params.features ?? {})) {
+    if (values.length) filters.push(`featureTokens IN [${values.map((value) => JSON.stringify(JSON.stringify([key, value]))).join(", ")}]`);
+  }
   if (params.minRating !== undefined) filters.push(`avgRating >= ${params.minRating}`);
   if (params.minPrice !== undefined) filters.push(meiliPriceFilter(">=", params.minPrice));
   if (params.maxPrice !== undefined) filters.push(meiliPriceFilter("<=", params.maxPrice));
@@ -80,19 +103,35 @@ export async function getProductFacets(params: Omit<SearchProductsParams, "page"
   if (params.minDiscountPercent !== undefined) filters.push(`discountPercent >= ${params.minDiscountPercent}`);
   if (params.secondHand) filters.push("isSecondHand = true");
   if (params.condition) filters.push(`condition = ${JSON.stringify(params.condition)}`);
+  if (params.campaignFilter) filters.push(params.campaignFilter);
   if (params.freeShipping) filters.push("freeShipping = true");
   if (params.vendorType) filters.push(`vendorIsIndividual = ${params.vendorType === "individual"}`);
 
   const result = await meiliClient.index(PRODUCTS_INDEX).search(params.search ?? "", {
     filter: filters.join(" AND "),
-    facets: ["brand", "colors"],
+    facets: ["vendorId", "minPrice", "brand", "inStockColors", "inStockSizes", "featureTokens", "condition", "onSale", "avgRating"],
     limit: 0,
   });
 
   const dist = result.facetDistribution ?? {};
   const brands = Object.keys(dist.brand ?? {}).sort((a, b) => a.localeCompare(b, "tr"));
-  const colors = Object.keys(dist.colors ?? {}).sort((a, b) => a.localeCompare(b, "tr"));
-  return { brands, colors };
+  const colors = Object.keys(dist.inStockColors ?? {}).sort((a, b) => a.localeCompare(b, "tr"));
+  const options = new Map<string, string[]>();
+  for (const token of Object.keys(dist.featureTokens ?? {})) {
+    const [key, value] = JSON.parse(token) as [string, string];
+    options.set(key, [...(options.get(key) ?? []), value]);
+  }
+  const sizeOrder = ["XXS","XS","S","M","L","XL","XXL","3XL","4XL","5XL"];
+  const sizes = Object.keys(dist.inStockSizes ?? {}).sort((a,b) => {
+    const index = (size: string) => sizeOrder.includes(size) ? sizeOrder.indexOf(size) : sizeOrder.length;
+    return index(a) - index(b) || a.localeCompare(b, "tr", { numeric: true });
+  });
+  return { brands, colors, sizes, vendorIds: Object.keys(dist.vendorId ?? {}).map(Number),
+    priceRange: result.facetStats?.minPrice, counts: { brands: dist.brand, sizes: dist.inStockSizes, colors: dist.inStockColors },
+    filterOrder: params.featureFields, conditions: Object.keys(dist.condition ?? {}),
+    hasDiscounts: Boolean(dist.onSale?.true), hasRatings: Object.keys(dist.avgRating ?? {}).some((rating) => Number(rating) > 0),
+    features: (params.featureFields ?? []).flatMap((key) => options.get(key)?.length ? [{ key, values: options.get(key)! }] : []) };
+
 }
 
 export async function searchProducts(params: SearchProductsParams) {
@@ -101,12 +140,14 @@ export async function searchProducts(params: SearchProductsParams) {
   // seçilince kendi id'si + alt kategorilerinin id'leri birlikte gelir,
   // Meilisearch'ün "IN" söz dizimiyle tek filtrede eşleştirilir.
   if (params.categoryIds?.length) filters.push(`categoryId IN [${params.categoryIds.join(",")}]`);
-  if (params.vendorId !== undefined) filters.push(`vendorId = ${params.vendorId}`);
-  if (params.size) filters.push(`sizes = ${JSON.stringify(params.size)}`);
+  if (params.vendorId !== undefined) filters.push(Array.isArray(params.vendorId) ? `vendorId IN [${params.vendorId.join(",")}]` : `vendorId = ${params.vendorId}`);
   // Bedenime uygun: stoğu olan bedenlerden herhangi biri eşleşsin (OR).
-  if (params.sizes?.length) filters.push(`inStockSizes IN [${params.sizes.map((s) => JSON.stringify(s)).join(", ")}]`);
-  if (params.color) filters.push(`colors = ${JSON.stringify(params.color)}`);
-  if (params.brand) filters.push(`brand = ${JSON.stringify(params.brand)}`);
+  appendVariantFilter(filters, params);
+  for (const [key, values] of Object.entries(params.features ?? {})) {
+    if (values.length) filters.push(`featureTokens IN [${values.map((value) => JSON.stringify(JSON.stringify([key, value]))).join(", ")}]`);
+  }
+
+  if (params.brand) filters.push(`brand IN [${params.brand.split(",").slice(0,12).map(value => JSON.stringify(value)).join(", ")}]`);
   if (params.minRating !== undefined) filters.push(`avgRating >= ${params.minRating}`);
   if (params.minPrice !== undefined) filters.push(meiliPriceFilter(">=", params.minPrice));
   if (params.maxPrice !== undefined) filters.push(meiliPriceFilter("<=", params.maxPrice));
@@ -114,19 +155,22 @@ export async function searchProducts(params: SearchProductsParams) {
   if (params.minDiscountPercent !== undefined) filters.push(`discountPercent >= ${params.minDiscountPercent}`);
   if (params.secondHand) filters.push("isSecondHand = true");
   if (params.condition) filters.push(`condition = ${JSON.stringify(params.condition)}`);
+  if (params.campaignFilter) filters.push(params.campaignFilter);
   if (params.freeShipping) filters.push("freeShipping = true");
   if (params.vendorType) filters.push(`vendorIsIndividual = ${params.vendorType === "individual"}`);
 
   const result = await meiliClient.index(PRODUCTS_INDEX).search(params.search ?? "", {
     filter: filters.join(" AND "),
-    sort: params.sort ? SORT_MAP[params.sort] : undefined,
-    offset: params.page * params.limit,
-    limit: params.limit,
+    sort: params.sort ? [...SORT_MAP[params.sort], "id:desc"] : ["id:desc"],
+    ...(params.exactCount ? { page: params.page + 1, hitsPerPage: params.limit } : { offset: params.page * params.limit, limit: params.limit }),
   });
 
   return {
     items: (result.hits as MeiliProductDoc[]).map(toProductListItem),
-    hasMore: result.estimatedTotalHits !== undefined && (params.page + 1) * params.limit < result.estimatedTotalHits,
+    total: "totalHits" in result && typeof result.totalHits === "number" ? result.totalHits : undefined,
+    hasMore: params.exactCount
+      ? ("totalPages" in result && typeof result.totalPages === "number" ? result.totalPages : 0) > params.page + 1
+      : (result.estimatedTotalHits ?? 0) > (params.page + 1) * params.limit,
   };
 }
 
@@ -144,7 +188,7 @@ export async function searchPopularProductsByVendors(vendorIds: number[], limit:
         indexUid: PRODUCTS_INDEX,
         q: "",
         filter: `visible = true AND vendorId = ${vendorId}`,
-        sort: SORT_MAP.popular,
+        sort: [...SORT_MAP.popular, "id:desc"],
         limit,
       })),
     });
@@ -178,6 +222,7 @@ function toProductListItem(doc: MeiliProductDoc) {
     id: doc.id,
     name: doc.name,
     slug: doc.slug,
+    packageUnits: doc.packageUnits ?? 1,
     basePrice: doc.basePrice.toFixed(2),
     // bkz. listeleme denetimi PL-13: reindex öncesi eski dokümanda alan yok.
     minPrice: (doc.minPrice ?? doc.basePrice).toFixed(2),
@@ -210,6 +255,7 @@ interface MeiliProductDoc {
   name: string;
   slug: string;
   basePrice: number;
+  packageUnits?: number;
   minPrice?: number;
   maxPrice?: number;
   compareAtPrice: number | null;

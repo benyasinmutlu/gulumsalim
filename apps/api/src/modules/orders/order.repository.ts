@@ -192,7 +192,10 @@ export async function restoreOrderItemStock(tx: Tx, orderId: number): Promise<nu
         .set({ stock: sql`${productVariants.stock} + ${item.quantity}` })
         .where(eq(productVariants.id, item.variantId))
         .returning({ stock: productVariants.stock });
-      if (updated) await enqueueVariantStockSyncTx(tx, item.variantId, updated.stock);
+      if (updated) {
+        await enqueueVariantStockSyncTx(tx, item.variantId, updated.stock);
+        reindex.push(item.productId);
+      }
       continue;
     }
     const productId = await restoreProductStock(tx, item.productId, item.quantity, item.reservedAt);
@@ -222,7 +225,7 @@ export async function restoreOrderItemStockSingle(tx: Tx, orderItemId: number): 
       .where(eq(productVariants.id, item.variantId))
       .returning({ stock: productVariants.stock });
     if (updated) await enqueueVariantStockSyncTx(tx, item.variantId, updated.stock);
-    return [];
+    return updated ? [item.productId] : [];
   }
   const productId = await restoreProductStock(tx, item.productId, item.quantity, item.reservedAt);
   return productId !== null ? [productId] : [];
@@ -246,6 +249,7 @@ export async function fetchProductsForCheckout(productIds: number[]) {
 }
 
 interface CreateOrderItemInput {
+  packageUnits?: number;
   vendorId: number;
   productId: number;
   paymentItemRef: string;
@@ -352,7 +356,7 @@ async function createOrderOnce(data: CreateOrderInput) {
 export async function createOrder(data: CreateOrderInput) {
   const created = await withTransactionRetry(() => createOrderOnce(data));
   // bkz. PL-7: rezervasyonla pasife düşen bireysel ürün aramadan çıksın.
-  syncProductsToIndexAfterCommit(created.individualProductIds);
+  syncProductsToIndexAfterCommit([...created.individualProductIds, ...data.items.map((item) => item.productId)]);
   return { order: created.order, items: created.items };
 }
 
@@ -522,7 +526,7 @@ export async function markOrderPaid(
   paymentId: string | undefined,
   paymentItems: Array<{ orderItemId: number; paymentTransactionId: string; paidPrice?: string }>,
 ): Promise<boolean> {
-  return db.transaction(async (tx) => {
+  const indexedIds = await db.transaction(async (tx) => {
     const paidAt = new Date();
     const transitioned = await tx
       .update(orders)
@@ -541,7 +545,7 @@ export async function markOrderPaid(
         couponId: orders.couponId,
         campaignId: orders.campaignId,
       });
-    if (transitioned.length !== 1) return false;
+    if (transitioned.length !== 1) return null;
     for (const item of paymentItems) {
       const updated = await tx
         .update(orderItems)
@@ -599,8 +603,11 @@ export async function markOrderPaid(
       campaignId: paidOrder.campaignId,
       items: paidItems,
     }));
-    return true;
+    return paidItems.map((item) => item.productId);
   });
+  if (indexedIds === null) return false;
+  syncProductsToIndexAfterCommit(indexedIds);
+  return true;
 }
 
 export async function findOrderItemsForPayment(orderId: number) {
@@ -643,6 +650,7 @@ export async function findOrderItemsWithProductInfo(orderId: number) {
       vendorId: orderItems.vendorId,
       categoryId: products.categoryId,
       quantity: orderItems.quantity,
+      packageUnits: orderItems.packageUnits,
     })
     .from(orderItems)
     .innerJoin(products, eq(orderItems.productId, products.id))
@@ -676,6 +684,7 @@ export async function findOrderItemsForDetail(orderId: number) {
       productNameSnapshot: orderItems.productNameSnapshot,
       unitPrice: orderItems.unitPrice,
       quantity: orderItems.quantity,
+      packageUnits: orderItems.packageUnits,
       total: orderItems.total,
       vendorStatus: orderItems.vendorStatus,
       vendorStoreName: vendors.storeName,

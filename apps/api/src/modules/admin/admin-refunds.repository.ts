@@ -1,3 +1,4 @@
+import { syncProductToIndexInBackground } from "../catalog/search-index.service";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
@@ -158,7 +159,7 @@ export async function commitRefundRelease(
   netEarningToDeduct: string | null,
   confirmation: RefundProviderConfirmation,
 ) {
-  return db.transaction(async (tx) => {
+  const committed = await db.transaction(async (tx) => {
     const refundedAt = new Date();
     const [refund] = await tx
       .update(orderRefunds)
@@ -176,7 +177,7 @@ export async function commitRefundRelease(
       .update(orderItems)
       .set({ vendorStatus: "refunded" })
       .where(eq(orderItems.id, orderItemId))
-      .returning({ orderId: orderItems.orderId });
+      .returning({ orderId: orderItems.orderId, productId: orderItems.productId });
     if (!item) throw new Error("Sipariş kalemi bulunamadı");
 
     // Escrow: kazanç serbest bırakılmadıysa bakiyede yoktur (düşülecek bir şey
@@ -204,8 +205,10 @@ export async function commitRefundRelease(
       vendorWalletDebit: debit?.walletDebit ?? null,
     }));
 
-    return refund;
+    return { refund: refund, productId: item.productId };
   });
+  syncProductToIndexInBackground(committed.productId, "iade sonrası satış");
+  return committed.refund;
 }
 
 export async function resetRefundReleaseClaim(refundId: number): Promise<boolean> {
@@ -221,7 +224,7 @@ export async function resetRefundReleaseClaim(refundId: number): Promise<boolean
 // panelinden dogruladiktan sonra yerel muhasebeye guvenle yansitir. Provider'a
 // ikinci bir para iadesi istegi GONDERMEZ.
 export async function confirmRefundReleaseAfterProviderCheck(refundId: number) {
-  return db.transaction(async (tx) => {
+  const committed = await db.transaction(async (tx) => {
     const [refund] = await tx
       .select({
         orderItemId: orderRefunds.orderItemId,
@@ -234,7 +237,7 @@ export async function confirmRefundReleaseAfterProviderCheck(refundId: number) {
       .limit(1);
     if (!refund) throw new InvalidRefundStateError();
     const [item] = await tx
-      .select({ orderId: orderItems.orderId, total: orderItems.total })
+      .select({ orderId: orderItems.orderId, productId: orderItems.productId, total: orderItems.total })
       .from(orderItems)
       .where(eq(orderItems.id, refund.orderItemId))
       .limit(1);
@@ -274,6 +277,8 @@ export async function confirmRefundReleaseAfterProviderCheck(refundId: number) {
       refundedAt,
       vendorWalletDebit: debit?.walletDebit ?? null,
     }));
-    return updated;
+    return { refund: updated, productId: item.productId };
   });
+  syncProductToIndexInBackground(committed.productId, "iade sonrası satış");
+  return committed.refund;
 }

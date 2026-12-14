@@ -66,8 +66,8 @@ export async function listAllProducts({ status, search, vendorId, categoryId, st
     .limit(200);
 }
 
-export async function updateProductStatus(id: number, status: "draft" | "pending" | "active" | "inactive" | "rejected") {
-  const [row] = await db.update(products).set({ status, updatedAt: new Date() }).where(eq(products.id, id)).returning({ id: products.id, name: products.name });
+export async function updateProductStatus(id: number, status: "draft" | "pending" | "active" | "inactive" | "rejected", rejectionReason?: string) {
+  const [row] = await db.update(products).set({ status, rejectionReason: status === "rejected" ? rejectionReason ?? null : null, updatedAt: new Date() }).where(eq(products.id, id)).returning({ id: products.id, name: products.name });
   return row ?? null;
 }
 

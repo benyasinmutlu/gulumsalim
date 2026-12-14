@@ -241,6 +241,7 @@ export const orderItems = pgTable("order_items", {
   variantLabel: text("variant_label"),
   unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
   quantity: integer("quantity").notNull(),
+  packageUnits: integer("package_units").notNull().default(1),
   total: numeric("total", { precision: 10, scale: 2 }).notNull(),
   // Kazanan kampanyanın bu kaleme düşen payı (satın alma anında donmuş).
   // Satıcı finansmanlı kampanyada hakediş brütü total - campaign_discount
@@ -276,6 +277,7 @@ export const orderItems = pgTable("order_items", {
   orderIdx: index("idx_order_items_order").on(table.orderId),
   shipmentIdx: index("idx_order_items_shipment").on(table.shipmentId),
   paymentItemRefUnique: uniqueIndex("uniq_order_items_payment_item_ref").on(table.paymentItemRef),
+  packageUnitsCheck: check("order_item_package_units_check", sql`${table.packageUnits} BETWEEN 1 AND 100`),
   moneyCheck: check("order_item_money_check", sql`${table.quantity} > 0 AND ${table.unitPrice} >= 0 AND ${table.total} = ${table.unitPrice} * ${table.quantity}`),
 }));
 

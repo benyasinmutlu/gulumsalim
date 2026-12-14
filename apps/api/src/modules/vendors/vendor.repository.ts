@@ -32,7 +32,23 @@ export async function listActiveVendors() {
     })
     .from(vendors)
     .where(eq(vendors.status, "active"))
-    .orderBy(desc(vendors.createdAt));
+    .orderBy(sql`(SELECT sum(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
+      WHERE oi.vendor_id = ${outer(vendors.id)} AND o.payment_status IN ('paid','refunded')
+      AND oi.vendor_status NOT IN ('cancelled','refunded')
+      AND NOT EXISTS (SELECT 1 FROM order_refunds r WHERE r.order_item_id = oi.id AND r.status = 'refunded')) DESC NULLS LAST`,
+      sql`(SELECT avg(rating) FROM vendor_reviews WHERE vendor_id = ${outer(vendors.id)}
+          AND status = 'approved' HAVING count(*) >= 3) DESC NULLS LAST`,
+      sql`(SELECT count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM order_refunds r WHERE r.order_item_id = oi.id AND r.source = 'vendor_cancel'
+          AND r.status = 'refunded'))::numeric / count(*)
+        FROM order_items oi JOIN orders o ON o.id = oi.order_id
+        WHERE oi.vendor_id = ${outer(vendors.id)} AND o.payment_status IN ('paid','refunded')
+        HAVING count(*) >= 3) ASC NULLS LAST`,
+      sql`(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY delivered_at - shipped_at)
+        FROM shipments WHERE vendor_id = ${outer(vendors.id)} AND direction = 'outbound'
+          AND delivered_at >= shipped_at HAVING count(*) >= 3) ASC NULLS LAST`,
+      sql`(SELECT count(*) FROM products WHERE vendor_id = ${outer(vendors.id)} AND status = 'active') DESC`,
+      desc(vendors.id));
 }
 
 export async function findActiveVendorBySlugPublic(slug: string) {

@@ -1,3 +1,5 @@
+import { InvalidImageError, saveImage } from "../../lib/image-upload";
+import { discoverySchema, discoveryTargets, readDiscovery, saveDiscovery, withCategoryShortcuts } from "../homepage-sections/homepage-discovery";
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import {
@@ -33,6 +35,32 @@ const previewSchema = z.object({
 });
 
 const adminHomepageSectionsRoutes: FastifyPluginAsync = async (app) => {
+  app.get("/admin/homepage-discovery", { preHandler: app.requireAdmin }, async () => {
+    const [config, options] = await Promise.all([readDiscovery(), discoveryTargets()]);
+    return {
+      config: withCategoryShortcuts(config, options.categories),
+      options: {
+        ...options,
+        requiredCategoryIds: withCategoryShortcuts(null, options.categories).shortcuts.map(({ categoryId }) => categoryId),
+      },
+    };
+  });
+  app.post("/admin/homepage-discovery/image", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
+    const file = await request.file({ limits: { fileSize: 12 * 1024 * 1024, files: 1 } });
+    if (!file) return reply.status(400).send({ error: { message: "Görsel seçin." } });
+    try {
+      return { image: await saveImage("site/homepage-discovery", await file.toBuffer(), file.mimetype) };
+    } catch (error) {
+      if (error instanceof InvalidImageError) return reply.status(400).send({ error: { message: error.message } });
+      throw error;
+    }
+  });
+  app.patch("/admin/homepage-discovery", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request) => {
+    const input = discoverySchema.parse(request.body);
+    const { categories } = await discoveryTargets();
+    return saveDiscovery(discoverySchema.parse(withCategoryShortcuts(input, categories)));
+  });
+
   app.get("/admin/homepage-sections", { preHandler: app.requireAdmin }, async (_request, reply) => {
     return reply.send(await listAllSections());
   });

@@ -1,9 +1,11 @@
+import { computeBestSellingProductIds } from "../homepage-sections/homepage-sections.repository";
+import { featureKeys, fieldsForCategory } from "./category-filters";
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { emitBehavioralEvent } from "../analytics/events.client";
 import { recordProductView } from "../../lib/view-history";
 import { getCartCounts } from "../../lib/cart-product-index";
-import { findProductVendorAndCategory, findRedirectForOldProductSlug, getSearchHighlights, incrementProductViewCount, listActiveProducts, listFavoritesByCustomer, toggleFavorite } from "./catalog.repository";
+import { findProductVendorAndCategory, findRedirectForOldProductSlug, getSearchHighlights, incrementProductViewCount, findProductsByIds, listActiveProducts, listFavoritesByCustomer, toggleFavorite } from "./catalog.repository";
 import { getTopSearchQueries, recordContentEvent, recordSearchQuery } from "../analytics/content-analytics.repository";
 import { getSearchMatches, getSearchSuggestions } from "./search-suggest.service";
 import { isAllowedSearchQuery, normalizeSearchQuery, shouldRecordSearchQuery } from "./search-query-rules";
@@ -23,6 +25,11 @@ const fitFeedbackSchema = z.object({
 });
 
 const catalogRoutes: FastifyPluginAsync = async (app) => {
+  app.get("/categories/:id/fields", async (request) => {
+    const { id } = z.object({ id: z.coerce.number().int().positive().safe() }).parse(request.params);
+    return { fields: (await fieldsForCategory(id)).filter((field) => (featureKeys as readonly string[]).includes(field)) };
+  });
+
   app.get("/categories", async (_request, reply) => {
     return reply.send(await getCategories());
   });
@@ -78,6 +85,12 @@ const catalogRoutes: FastifyPluginAsync = async (app) => {
     const cartCounts = await getCartCounts(app.redis, result.items.map((i) => i.id));
     const items = result.items.map((item) => ({ ...item, cartCount: cartCounts.get(item.id) ?? 0 }));
     return reply.send({ ...result, items });
+  });
+
+  app.get("/products/recommended", async () => {
+    const best = await computeBestSellingProductIds(8, 30);
+    if (best.length >= 4) return { title: "En Çok Satanlar", items: await findProductsByIds(best) };
+    return { title: "Yeni Gelenler", items: (await listActiveProducts({ limit: 8 })).slice(0, 8) };
   });
 
   app.get("/products/:slug", async (request, reply) => {

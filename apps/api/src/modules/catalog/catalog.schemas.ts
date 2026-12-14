@@ -11,6 +11,7 @@ export const queryBooleanSchema = z.preprocess((value) => {
 export const listProductsQuerySchema = z.object({
   category: z.string().optional(),
   cursor: z.string().optional(),
+  includeTotal: queryBooleanSchema,
   limit: z.coerce.number().int().min(1).max(50).default(12),
   minPrice: z.coerce.number().nonnegative().optional(),
   maxPrice: z.coerce.number().nonnegative().optional(),
@@ -27,25 +28,27 @@ export const listProductsQuerySchema = z.object({
   // products.freeShipping, vendors.vendorType), sadece sorgu/index katmanına
   // hiç bağlanmamıştı.
   condition: z.enum(["new_with_tags", "new_without_tags", "very_good", "good", "used"]).optional(),
+  campaignId: z.coerce.number().int().positive().optional(),
   freeShipping: queryBooleanSchema,
   vendorType: z.enum(["individual", "business"]).optional(),
   // Meilisearch tabanlı facet filtreleri/sıralama (bkz. catalog.search.ts) -
   // bunlardan biri verilirse sorgu Postgres keyset yerine Meilisearch'e gider.
-  size: z.string().optional(),
+  size: z.string().max(240).optional(),
   // "Bedenime uygun göster" anahtarı - açıkken sunucu, giriş yapmış müşterinin
   // profildeki bedenlerini (+ ±1 komşu, stok-farkında) filtre olarak uygular.
   // Beden bilgisi istemciden GELMEZ, tek kaynak profildir.
   fitToMe: queryBooleanSchema,
-  color: z.string().optional(),
+  color: z.string().max(240).optional(),
+  features: z.string().max(2500).optional(),
   brand: z.string().optional(),
-  vendor: z.string().optional(),
+  vendor: z.string().max(2048).refine(value => value.split(",").length <= 30).optional(),
   minRating: z.coerce.number().min(1).max(5).optional(),
   // bkz. denetim raporu madde 12: "En çok satan / En çok beğenilen / En
   // yüksek indirim" sıralamaları - Meilisearch dokümanına eklenen sortable
   // salesCount/favoriteCount/discountPercent alanlarını kullanır (bkz.
   // catalog.search.ts SORT_MAP, search-index.service.ts).
   sort: z
-    .enum(["price-asc", "price-desc", "newest", "popular", "best_selling", "most_favorited", "highest_discount"])
+    .enum(["price-asc", "price-desc", "newest", "popular", "best_selling", "most_favorited", "most_reviewed", "highest_discount"])
     .optional(),
 });
 

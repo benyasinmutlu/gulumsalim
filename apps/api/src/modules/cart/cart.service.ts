@@ -125,6 +125,7 @@ export async function hydrateCart(cart: CartLine[], options: HydrateCartOptions 
     variantLabel?: string;
     image: string | null;
     unitPrice: string;
+    packageUnits?: number;
     quantity: number;
     lineTotal: string;
     availableStock?: number;
@@ -197,6 +198,7 @@ export async function hydrateCart(cart: CartLine[], options: HydrateCartOptions 
       variantLabel,
       image: imageMap.get(product.id) ?? null,
       unitPrice,
+      ...((product.packageUnits ?? 1) > 1 ? { packageUnits: product.packageUnits } : {}),
       quantity,
       lineTotal: lineTotal.toFixed(2),
       availableStock,

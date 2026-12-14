@@ -1,8 +1,9 @@
+import { featureFilterTokens } from "./category-filters";
 import { and, avg, count, eq } from "drizzle-orm";
 import { db } from "../../db/client";
 import { categories, productReviews, products, productVariants, vendors } from "../../db/schema/index";
 import { meiliClient, PRODUCTS_INDEX } from "../../lib/meilisearch";
-import { attachPrimaryImages, favoriteCountExpr, purchaseCountExpr } from "./catalog.repository";
+import { attachPrimaryImages, favoriteCountExpr, netSalesUnitsExpr } from "./catalog.repository";
 import { discountPercent, hasRealDiscount } from "../product-intelligence/normalize/discount";
 import { effectivePriceRange } from "./price-range";
 
@@ -17,8 +18,10 @@ async function buildProductDocument(productId: number) {
       name: products.name,
       slug: products.slug,
       description: products.description,
+      attributes: products.attributes,
       brand: products.brand,
       basePrice: products.basePrice,
+      packageUnits: products.packageUnits,
       compareAtPrice: products.compareAtPrice,
       categoryId: products.categoryId,
       categoryName: categories.name,
@@ -27,6 +30,7 @@ async function buildProductDocument(productId: number) {
       vendorName: vendors.storeName,
       vendorSlug: vendors.storeSlug,
       createdAt: products.createdAt,
+      firstPublishedAt: products.firstPublishedAt,
       isSecondHand: products.isSecondHand,
       vendorType: vendors.vendorType,
       productStatus: products.status,
@@ -39,7 +43,7 @@ async function buildProductDocument(productId: number) {
       // görüntülenen sayı arama sonrası Postgres'ten tazelenir (bkz.
       // catalog.service.ts fetchSocialProofByIds), bu yüzden hafif gecikmeli
       // olması (senkronizasyon anındaki değer) sorun değil.
-      salesCount: purchaseCountExpr,
+      salesCount: netSalesUnitsExpr,
       favoriteCount: favoriteCountExpr,
     })
     .from(products)
@@ -63,7 +67,7 @@ async function buildProductDocument(productId: number) {
       .select({ average: avg(productReviews.rating), total: count(productReviews.id) })
       .from(productReviews)
       .where(and(eq(productReviews.productId, productId), eq(productReviews.status, "approved"))),
-    attachPrimaryImages([{ id: row.id }]),
+    attachPrimaryImages([{ id: row.id }], false),
   ]);
 
   // bkz. listeleme denetimi PL-13: kart/sıralama/filtre/indirim, sepetin
@@ -79,6 +83,7 @@ async function buildProductDocument(productId: number) {
     description: row.description,
     brand: row.brand,
     basePrice,
+    packageUnits: row.packageUnits,
     minPrice,
     maxPrice,
     compareAtPrice,
@@ -89,11 +94,18 @@ async function buildProductDocument(productId: number) {
     vendorName: row.vendorName,
     vendorSlug: row.vendorSlug,
     primaryImageUrl: withImage?.primaryImageUrl ?? null,
-    createdAt: row.createdAt.getTime(),
+    createdAt: row.firstPublishedAt?.getTime() || row.createdAt.getTime(),
     sizes: [...new Set(variants.map((v) => v.size).filter((s): s is string => !!s))],
     // "Bedenime uygun göster" filtresi bunu kullanır: sadece stoğu >0 olan
     // varyantların bedenleri - "M var ama stok 0" ürün filtreye girmesin.
+    inStockColors: [...new Set(variants.flatMap((variant) => variant.stock > 0 && variant.color ? [variant.color] : []))],
     inStockSizes: [...new Set(variants.filter((v) => v.size && v.stock > 0).map((v) => v.size as string))],
+    featureTokens: featureFilterTokens(row.attributes),
+    availableVariantKeys: [...new Set(variants.filter((variant) => variant.stock > 0).flatMap(({ size, color }) => [
+      ...(size ? [JSON.stringify([size, null])] : []),
+      ...(color ? [JSON.stringify([null, color])] : []),
+      ...(size && color ? [JSON.stringify([size, color])] : []),
+    ]))],
     colors: [...new Set(variants.map((v) => v.color).filter((c): c is string => !!c))],
     avgRating: ratingRow[0]?.average ? Number(ratingRow[0].average) : 0,
     reviewCount: ratingRow[0]?.total ?? 0,

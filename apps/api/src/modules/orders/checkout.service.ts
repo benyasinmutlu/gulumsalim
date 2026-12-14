@@ -303,6 +303,7 @@ export async function previewContract(
     return {
       vendorId: product.vendorId,
       productNameSnapshot: item.productName,
+      ...(item.packageUnits ? { packageUnits: item.packageUnits } : {}),
       variantLabel: item.variantLabel,
       unitPrice: item.unitPrice,
       quantity: item.quantity,
@@ -420,9 +421,10 @@ export async function startCheckout(
       paymentItemRef: randomUUID(),
       variantId: item.variantId,
       productNameSnapshot: item.productName,
+      ...(item.packageUnits ? { packageUnits: item.packageUnits } : {}),
       // bkz. satın alma denetimi PF-12: beden/renk sipariş kalemine donmuş
       // kopya olarak yazılır (order_items.variant_label) ve sözleşmeye girer.
-      variantLabel: item.variantLabel || undefined,
+      variantLabel: [item.variantLabel, (item.packageUnits ?? 1) > 1 ? `${item.packageUnits} parçalı paket` : undefined].filter(Boolean).join(" · ") || undefined,
       unitPrice: item.unitPrice,
       quantity: item.quantity,
       total: item.lineTotal,
