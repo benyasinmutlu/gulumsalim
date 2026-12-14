@@ -80,11 +80,14 @@ export async function drainAccountingOutboxOnce(
 
 export function startAccountingDrainer(log: FastifyBaseLogger): void {
   if (timer) return;
-  const provider = resolveAccountingProvider(env);
+  let notConfigured: string | null = null;
+  const provider = resolveAccountingProvider(env, undefined, (reason) => {
+    notConfigured = reason;
+  });
   const mode = accountingDrainerMode({ enabled: env.ACCOUNTING_ENABLED, dryRun: env.ACCOUNTING_DRY_RUN }, provider);
   if (mode === "off" || !provider) {
     if (env.ACCOUNTING_ENABLED) {
-      log.warn({ provider: env.ACCOUNTING_PROVIDER ?? null }, "ACCOUNTING_ENABLED=true ama kayıtlı bir muhasebe sağlayıcısı yok; olaylar outbox'ta birikiyor");
+      log.warn({ provider: env.ACCOUNTING_PROVIDER ?? null, reason: notConfigured }, "ACCOUNTING_ENABLED=true ama muhasebe sağlayıcısı kullanılamıyor; olaylar outbox'ta birikiyor");
     }
     return;
   }

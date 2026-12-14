@@ -12,6 +12,12 @@ function envFlag(defaultValue: boolean) {
     .transform((value) => (value === undefined ? defaultValue : ["true", "1", "yes", "on"].includes(value)));
 }
 
+// Boş string'i "tanımsız" sayan opsiyonel alan (systemd EnvironmentFile'da
+// "MIKRO_API_KEY=" gibi boş satırlar boot'u kırmasın).
+function optionalEnv<T extends z.ZodTypeAny>(schema: T) {
+  return z.preprocess((value) => (value === undefined || value === "" ? undefined : value), schema.optional());
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -97,6 +103,49 @@ const envSchema = z.object({
   ACCOUNTING_DRY_RUN: envFlag(true),
   ACCOUNTING_POLL_INTERVAL_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(15_000),
   ACCOUNTING_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(25),
+  // Mikro Jump (MikroAPI, şirket içi kurulum) muhasebe adapter'ı - bkz.
+  // docs/MIKRO_INTEGRATION.md. ACCOUNTING_PROVIDER=mikro iken kullanılır;
+  // zorunlu alanlardan biri eksikse worker başlamaz (uyarı loglanır), API
+  // yine açılır. Şifre ve API anahtarı ASLA loglanmaz.
+  MIKRO_API_URL: optionalEnv(z.string().url()),
+  MIKRO_API_KEY: optionalEnv(z.string().min(1)),
+  MIKRO_FIRMA_KODU: optionalEnv(z.string().trim().min(1).max(50)),
+  MIKRO_KULLANICI_KODU: optionalEnv(z.string().trim().min(1).max(50)),
+  MIKRO_SIFRE: optionalEnv(z.string().min(1)),
+  MIKRO_FIRMA_NO: z.coerce.number().int().min(0).max(9999).default(0),
+  MIKRO_SUBE_NO: z.coerce.number().int().min(0).max(9999).default(0),
+  MIKRO_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(20_000),
+  // Satıcı cari kodu = önek + satıcı id (ör. "GS.S.17"). Muhasebeci hesap
+  // planına göre belirler (ör. "120.GS."); sonradan değiştirilirse eski
+  // satıcılar için yeni cari açılır.
+  MIKRO_CARI_KOD_ONEKI: z.string().trim().regex(/^[A-Za-z0-9._-]{1,15}$/).default("GS.S."),
+  MIKRO_FATURA_SERI: z.string().trim().regex(/^[A-Za-z0-9]{1,10}$/).default("GS"),
+  MIKRO_KDV_ORANI: z.coerce.number().int().min(0).max(100).default(20),
+  // Mikro vergi pointer'ı (VergiListesiV2 ile doğrulanır; %20 genelde 4).
+  MIKRO_KDV_PNTR: z.coerce.number().int().min(0).max(20).default(4),
+  // Platform tutarları (komisyon, AI ücreti, ceza) KDV dahil mi?
+  MIKRO_TUTARLAR_KDV_DAHIL: envFlag(true),
+  // Mikro'daki hizmet kartı kodları. Komisyon zorunlu; diğerleri boşsa ilgili
+  // olaylar insan incelemesine (needs_review) düşer.
+  MIKRO_HIZMET_KOMISYON: optionalEnv(z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/)),
+  MIKRO_HIZMET_YAPAY_ZEKA: optionalEnv(z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/)),
+  MIKRO_HIZMET_CEZA: optionalEnv(z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/)),
+  // Muhasebeci kararları (bkz. runbook açık sorular). DİKKAT: siparişe bağlı
+  // bir olay needs_review'a düşerse aynı siparişin sonraki olayları (ör.
+  // komisyon faturası) da bekler; bu yüzden varsayılanlar "gönderme"dir ve
+  // olay outbox'ta "skipped" + gerekçeyle kalır (sonradan aktarılabilir).
+  // ceza: "fatura" = MIKRO_HIZMET_CEZA ile hizmet faturası; "gonderme" = Mikro'ya yazılmaz.
+  MIKRO_CEZA_MODU: z.enum(["fatura", "gonderme"]).default("gonderme"),
+  // ürün satışı/iptal/iade: "satici_keser" = ürün faturasını satıcı keser
+  // (sözleşme §2.2), Mikro'ya gönderilmez; "inceleme" = karar verilene kadar
+  // bekletilir (sipariş olaylarını durdurur!).
+  MIKRO_URUN_SATIS_MODU: z.enum(["satici_keser", "inceleme"]).default("satici_keser"),
+  // satıcıya yapılan dönemsel ödeme: "gonderme" = muhasebeci banka hareketinden
+  // işler; "inceleme" = her ödeme admin listesinde beklesin.
+  MIKRO_ODEME_MODU: z.enum(["gonderme", "inceleme"]).default("gonderme"),
+  // Fatura şablonu (JSON dosyası yolu). Boşsa yerleşik FaturaKaydetV3 hizmet
+  // faturası şablonu kullanılır (bkz. providers/mikro.template.ts).
+  MIKRO_FATURA_SABLONU_DOSYASI: optionalEnv(z.string().min(1)),
   // Geç kargo cezasının yürürlük anı (bu andan önce ödenen siparişlere ceza
   // yazılmaz). Boşsa vendors/late-shipment-penalty.ts varsayılanı (2026-12-01).
   LATE_SHIPMENT_PENALTY_EFFECTIVE_FROM: z.preprocess((value) => (value === "" ? undefined : value), z.coerce.date().optional()),
