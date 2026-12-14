@@ -10223,7 +10223,7 @@ body:has(.shop-shell) { overflow-x: clip; }
 .ga-wrap .ga-card button:disabled { opacity:.65; cursor:wait; }
 .ga-wrap.ga-vendor-register .ga-visual { background:linear-gradient(145deg,#111,#363638); }
 @media(min-width:901px) {
-    .ga-wrap.shop-auth .ga-visual { background:linear-gradient(0deg,#000b,transparent 62%,#0005),url('/category-images/fashion-campaign-mobile.webp') center 28%/cover; }
+    .ga-wrap.shop-auth .ga-visual { background:linear-gradient(0deg,#000b,transparent 62%,#0005),url('/category-images/fashion-campaign-mobile.webp') 90% center/cover; }
     .ga-wrap .ga-panel { padding:60px 36px; }
 }
 @media(max-width:900px) {
