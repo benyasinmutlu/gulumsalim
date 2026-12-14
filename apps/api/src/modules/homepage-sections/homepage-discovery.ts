@@ -3,7 +3,7 @@ import { badgeRulesSchema } from "../catalog/product-badges";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/client";
-import { settings } from "../../db/schema/index";
+import { settings, vendors } from "../../db/schema/index";
 import { listActiveCategories } from "../catalog/catalog.repository";
 import { listLiveCampaignRows } from "../orders/campaign.repository";
 import { listPublicCollections } from "../content/content.repository";
@@ -14,14 +14,27 @@ const image = z.string().trim().max(1500).refine((url) =>
   /^\/(?:uploads|category-images)\/[a-zA-Z0-9_./-]+$/.test(url) && !url.split("/").includes("..")
   || /^https:\/\/[^\s/]+\/[^\s]*$/i.test(url));
 const list = z.enum(["all", "newest", "sale", "best"]);
+const internalPath = z.string().trim().max(600).refine(value => {
+  if (!/^\/(?!\/)/.test(value) || /[\\\s\x00-\x1f]/.test(value)) return false;
+  try {
+    const url = new URL(value, "https://gulumsalim.com");
+    const path = decodeURIComponent(url.pathname);
+    return url.origin === "https://gulumsalim.com" && !/^\/(api|admin|_next|satici)(\/|$)/i.test(path)
+      && !path.includes("//") && !path.includes("\\") && !path.includes("%");
+  } catch { return false; }
+}, "Geçerli bir site içi adres girin");
 const target = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("category"), value: id }),
   z.object({ kind: z.literal("collection"), value: z.string().max(180) }),
   z.object({ kind: z.literal("campaign"), value: id }),
+  z.object({ kind: z.literal("store"), value: id }),
+  z.object({ kind: z.literal("link"), value: internalPath }),
   z.object({ kind: z.literal("list"), value: list }),
 ]);
 const date = z.string().datetime({ offset: true }).nullable().default(null);
 const card = z.object({
+  description: z.string().trim().max(140).optional(),
+  editorial: z.boolean().optional(),
   title: z.string().trim().min(1).max(90), desktop: image, mobile: image,
   active: z.boolean(), startsAt: date, endsAt: date, target,
 }).refine((value) => !value.startsAt || !value.endsAt || Date.parse(value.startsAt) < Date.parse(value.endsAt), {
@@ -46,10 +59,12 @@ export async function readDiscovery() {
 }
 
 export async function discoveryTargets() {
-  const [categories, collections, campaigns] = await Promise.all([
+  const [categories, collections, campaigns, stores] = await Promise.all([
     listActiveCategories(), listPublicCollections(), listLiveCampaignRows(),
+    db.select({id:vendors.id, slug:vendors.storeSlug}).from(vendors).where(eq(vendors.status,"active")),
   ]);
   return {
+    stores,
     categories: categories.map(({ id, name, slug, parentId, image }) => ({ id, name, slug, parentId, image })),
     collections: collections.map(({ href, title }) => ({ href, title })),
     campaigns: campaigns.map(({ id, name }) => ({ id, title: name, href: `/kampanyalar#kampanya-${id}` })),
@@ -90,12 +105,28 @@ export function resolveDiscovery(config: DiscoverySettings | null, options: Awai
     },
     tiers: resolved.tiers?.filter((row) => row.active && (!row.startsAt || Date.parse(row.startsAt) <= now) && (!row.endsAt || Date.parse(row.endsAt) > now)),
     cards: resolved.cards.flatMap((card) => {
-      if (card.target.kind !== "campaign" || !card.active ||
+      if ((card.target.kind !== "campaign" && !card.editorial) || !card.active ||
           (card.startsAt && Date.parse(card.startsAt) > now) ||
           (card.endsAt && Date.parse(card.endsAt) <= now)) return [];
-      const campaignId = card.target.value;
-      const match = options.campaigns.find(({ id }) => id === campaignId);
-      return match ? [{ title: card.title, desktop: card.desktop, mobile: card.mobile, href: match.href }] : [];
+      const t = card.target;
+      let href: string | undefined;
+      switch (t.kind) {
+        case "category": {
+          const item = options.categories.find(c => c.id === t.value);
+          if (item) href = "/" + item.slug;
+          break;
+        }
+        case "store": {
+          const store = options.stores.find(c => c.id === t.value);
+          if (store) href = "/" + store.slug;
+          break;
+        }
+        case "campaign": href = options.campaigns.find(c => c.id === t.value)?.href; break;
+        case "collection": href = options.collections.find(c => c.href === t.value)?.href; break;
+        case "link": href = t.value; break;
+        case "list": href = { all:"/urunler", newest:"/urunler?sort=newest", sale:"/urunler?saleOnly=true", best:"/urunler?sort=best_selling" }[t.value]; break;
+      }
+      return href ? [{ title:card.title, description:card.description, desktop:card.desktop, mobile:card.mobile, href }] : [];
     }),
     shortcuts: resolved.shortcuts.flatMap((item) => {
       const category = options.categories.find((category) => category.id === item.categoryId);

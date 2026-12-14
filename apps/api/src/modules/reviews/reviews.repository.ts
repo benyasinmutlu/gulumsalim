@@ -55,13 +55,15 @@ export async function insertReview(data: {
   orderItemId: number;
   rating: number;
   comment?: string;
+  photoWebp?: string;
 }) {
   const [row] = await db.insert(productReviews).values(data).returning();
   if (!row) throw new Error("Değerlendirme kaydedilemedi");
   // bkz. mağaza denetimi VU-23: satıcı bildirimi artık gönderimde değil,
   // admin onayında gider (notifyVendorOfApprovedReview) - gelen kutusu
   // yalnız onaylı değerlendirmeleri listelediği için bildirim boşa çıkıyordu.
-  return row;
+  const {photoWebp, ...review} = row;
+  return {...review, hasPhoto:!!photoWebp};
 }
 
 export async function notifyVendorOfApprovedReview(productId: number) {
@@ -79,6 +81,7 @@ export async function listApprovedReviews(productId: number) {
       id: productReviews.id,
       rating: productReviews.rating,
       comment: productReviews.comment,
+      hasPhoto: sql<boolean>`${productReviews.photoWebp} IS NOT NULL`,
       createdAt: productReviews.createdAt,
       customerName: customers.fullName,
       vendorReply: productReviews.vendorReply,
@@ -106,6 +109,7 @@ export async function listReviewsByCustomer(customerId: number) {
       id: productReviews.id,
       rating: productReviews.rating,
       comment: productReviews.comment,
+      hasPhoto: sql<boolean>`${productReviews.photoWebp} IS NOT NULL`,
       status: productReviews.status,
       createdAt: productReviews.createdAt,
       productId: productReviews.productId,
@@ -128,6 +132,7 @@ export async function listAllReviews(status?: "pending" | "approved" | "rejected
       productId: productReviews.productId,
       rating: productReviews.rating,
       comment: productReviews.comment,
+      hasPhoto: sql<boolean>`${productReviews.photoWebp} IS NOT NULL`,
       vendorReply: productReviews.vendorReply,
       status: productReviews.status,
       createdAt: productReviews.createdAt,
@@ -187,6 +192,7 @@ export async function listVendorReviews(vendorId: number) {
       productName: products.name,
       rating: productReviews.rating,
       comment: productReviews.comment,
+      hasPhoto: sql<boolean>`${productReviews.photoWebp} IS NOT NULL`,
       status: productReviews.status,
       vendorReply: productReviews.vendorReply,
       createdAt: productReviews.createdAt,
@@ -216,4 +222,19 @@ export async function replyToReview(reviewId: number, reply: string) {
     .where(eq(productReviews.id, reviewId))
     .returning({ id: productReviews.id });
   return row ?? null;
+}
+
+export async function reviewPhoto(id:number, moderation = false) {
+  const [row] = await db.select({photo:productReviews.photoWebp}).from(productReviews)
+    .innerJoin(products,eq(products.id,productReviews.productId))
+    .innerJoin(vendors,eq(vendors.id,products.vendorId))
+    .where(and(eq(productReviews.id,id),moderation ? undefined : and(
+      eq(productReviews.status,"approved"),eq(products.status,"active"),eq(vendors.status,"active")
+    )));
+  return row?.photo ? Buffer.from(row.photo,"base64") : null;
+}
+export async function removeReviewPhoto(id:number) {
+  const [row] = await db.update(productReviews).set({photoWebp:null})
+    .where(eq(productReviews.id,id)).returning({productId:productReviews.productId});
+  return row?.productId;
 }

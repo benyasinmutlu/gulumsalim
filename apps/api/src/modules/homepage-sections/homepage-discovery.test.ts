@@ -5,7 +5,7 @@ const categories = ["giyim", "elbise", "aksesuar", "cantalar", "ayakkabilar"].ma
   id: index + 1, name: slug, slug, parentId: slug === "elbise" ? 1 : null, image: null,
 }));
 const campaigns = [{ id: 8, title: "Kampanya", href: "/kampanyalar#kampanya-8" }];
-const options = { categories, campaigns, collections: [] };
+const options = { stores: [], categories, campaigns, collections: [] };
 
 it("only shows published cards with an active campaign target within their own dates", () => {
   const image = "/category-images/category-elbiseler.jpg";
@@ -49,4 +49,16 @@ it("hides scheduled stores and expired discounts and rejects invalid cover paths
   expect(result.stores?.active).toBe(false);
   expect(result.tiers).toEqual([]);
   expect(discoverySchema.safeParse({ ...config, tiers: [{ ...config.tiers?.[0], image: "/uploads/../private" }] }).success).toBe(false);
+});
+
+it("publishes independent editorial targets without reviving legacy cards or allowing redirects", () => {
+  const card = { title:"Sezon", desktop:"/category-images/a.webp", mobile:"/category-images/b.webp", editorial:true, active:true };
+  const parse = (target:unknown) => discoverySchema.parse({shortcuts:[],cards:[{...card,target}]});
+  const resolve = (target:unknown) => resolveDiscovery(parse(target),options).cards[0]?.href;
+  expect(resolve({kind:"category",value:2})).toBe("/elbise");
+  expect(resolve({kind:"category",value:999})).toBeUndefined();
+  expect(resolve({kind:"link",value:"/urunler?size=M"})).toBe("/urunler?size=M");
+  for (const value of ["//external.test","/api/orders","/\\external.test","https://external.test"]) {
+    expect(()=>parse({kind:"link",value})).toThrow();
+  }
 });

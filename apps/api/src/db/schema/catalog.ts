@@ -204,6 +204,7 @@ export const productImages = pgTable("product_images", {
 }));
 
 export const productReviews = pgTable("product_reviews", {
+  photoWebp: text("photo_webp"),
   id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
   productId: bigint("product_id", { mode: "number" }).notNull().references(() => products.id),
   customerId: bigint("customer_id", { mode: "number" }).notNull(),
