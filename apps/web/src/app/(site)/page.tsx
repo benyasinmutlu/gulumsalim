@@ -217,7 +217,7 @@ export default async function Home() {
     getVendors(),
     getCampaignVendors(),
     getNewestProducts(),
-    apiFetchJson<{ stores?: import("@/components/popular-vendors-section").StoreSettings; tiers?: {percent:number; image:string}[]; cards: { title: string; desktop: string; mobile: string; href: string }[]; shortcuts: HeroCategoryShowcaseItem[] } | null>("/homepage-discovery").catch(() => null),
+    apiFetchJson<{ stores?: import("@/components/popular-vendors-section").StoreSettings; tiers?: {percent:number; image:string}[]; cards: { title: string; description?:string; desktop: string; mobile: string; href: string }[]; shortcuts: HeroCategoryShowcaseItem[] } | null>("/homepage-discovery").catch(() => null),
   ]);
   const saleProductIds = new Set(saleProducts.map((product) => product.id));
   const nonSaleTrendProducts = seasonTrendCandidates.filter((product) => !saleProductIds.has(product.id));
@@ -244,7 +244,7 @@ export default async function Home() {
                   {discovery.cards.length > 1 && <source srcSet={card.mobile} />}
                   <img src={card.desktop} alt="" loading={index === 0 ? "eager" : "lazy"} />
                 </picture>
-                <span className="discovery-banner-copy">{card.title}<span aria-hidden="true">↗</span></span>
+                <span className="discovery-banner-copy">{card.title}{card.description && <small>{card.description}</small>}<span aria-hidden="true">↗</span></span>
               </Link>
             ))}
           </div>
