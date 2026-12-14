@@ -31,6 +31,7 @@ export interface ProductListingParams {
   // bkz. denetim raporu madde 11: "Ürün Durumu, Satıcı tipi, Ücretsiz kargo".
   condition?: string;
   campaignId?: string;
+  photoReviews?: string;
   freeShipping?: string;
   vendorType?: string;
 }
@@ -78,6 +79,7 @@ interface ListingFacets {
   filterOrder?: string[];
   conditions?: string[];
   hasDiscounts?: boolean;
+  hasPhotos?:boolean;
   hasRatings?: boolean;
 }
 async function getFacets(params: ProductListingParams): Promise<ListingFacets> {
@@ -155,6 +157,7 @@ export default async function ProductListing({
             filterOrder={facets.filterOrder}
             conditions={facets.conditions}
             hasDiscounts={facets.hasDiscounts}
+            hasPhotos={facets.hasPhotos}
             hasRatings={facets.hasRatings}
             initial={params}
             basePath={basePath}

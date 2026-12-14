@@ -1588,3 +1588,8 @@ select.admin-form-control {
 .discovery-editor label { display: grid; align-content: start; gap: 4px; min-width: 0; }
 .discovery-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .discovery-editor-actions button { min-height: 40px; padding: 0 6px; }
+.editorial-previews {display:grid; grid-template-columns:2fr 1fr;gap:12px;grid-column:1/-1}
+.editorial-previews figure {margin:0;min-width:0}
+.editorial-previews figure div {aspect-ratio:10/3;background-size:cover;background-position:center;display:flex;align-items:center;padding:5%;font-weight:650;overflow-wrap:anywhere}
+.editorial-previews figure+figure div{aspect-ratio:3/2}
+.editorial-previews figure:first-child div[data-editorial=true] {background-size:contain;background-repeat:no-repeat;background-position:right;background-color:#f5f5f5;}

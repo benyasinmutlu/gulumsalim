@@ -98,9 +98,10 @@ export async function mutateJson<T>(
 // Görsel yükleme gibi multipart istekler için - Content-Type elle
 // ayarlanmaz, tarayıcı FormData'dan doğru boundary'li Content-Type'ı
 // kendisi üretir.
-export async function uploadFile<T>(path: string, file: File): Promise<T> {
+export async function uploadFile<T>(path: string, file: File, fields: Record<string,string> = {}): Promise<T> {
   const csrfToken = await getCsrfToken();
   const formData = new FormData();
+  for (const [key,value] of Object.entries(fields)) formData.append(key,value);
   formData.append("file", file);
 
   const res = await fetch(`/api${path}`, {

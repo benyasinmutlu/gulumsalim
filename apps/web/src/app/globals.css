@@ -9893,7 +9893,7 @@ body:has(.shop-shell) .filter-sidebar-mobile .pt-panel-actions .btn-primary {
         scrollbar-gutter: stable;
     }
     .shop-shell .catalog-edit .catalog-sticky-toolbar {
-        position: sticky; top: var(--catalog-top); z-index: 8;
+        position:relative; top:auto; z-index:8;
         background: var(--brand-surface); border-block: 1px solid var(--brand-line);
         padding-block-start: 6px; margin-bottom: 10px;
     }
@@ -10161,7 +10161,7 @@ body:has(.shop-shell) .filter-sidebar-mobile .pt-panel-actions .btn-primary {
 body:has(.shop-shell) { overflow-x: clip; }
 .shop-shell { --list-anchor: var(--measured-header, var(--header-height)); }
 .shop-shell .catalog-edit .catalog-sticky-toolbar, .shop-shell .compact-list-heading {
-    position: sticky; top: var(--list-anchor); z-index: 12; background: #fff;
+    position:relative; top:auto; z-index:12; background: #fff;
     padding: 7px 0; margin: 0 0 12px; border: 0; border-bottom: 1px solid #ddd;
     transition: top .3s ease;
 }
@@ -10209,29 +10209,52 @@ body:has(.shop-shell) { overflow-x: clip; }
 .shop-shell .header-search .search-box[data-keyboard]:focus-within { outline:1px solid #19181b; outline-offset:2px; }
 .shop-shell .header-search .ss-popular-products { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(95px,100%),1fr)); gap:10px; }
 .shop-shell .header-search .ss-popular-product { width:100%; min-width:0; }
-.ga-wrap .ga-panel { background:#fff; color:#19181b; }
-.ga-wrap .ga-card { width:min(100%,440px); margin:auto; }
-.ga-wrap .ga-card h2 { font:700 clamp(25px,2.2vw,34px)/1.15 var(--font-body,sans-serif); letter-spacing:-.035em; }
-.ga-wrap .ga-card .ga-sub { color:#555; line-height:1.55; margin:10px 0 26px; }
-.ga-wrap .ga-card label { font-weight:550; line-height:1.45; }
-.ga-wrap .ga-card input:not([type=checkbox],[type=radio],[type=file]),.ga-wrap .ga-card select {
-    min-height:46px; background:#fafafa; border:1px solid #ccc; border-radius:8px;
-    font-size:16px; scroll-margin-block:90px;
-}
-.ga-wrap .ga-card :is(input,select):focus-visible { outline:2px solid #19181b; outline-offset:1px; }
-.ga-wrap .ga-card button[type=submit] { min-height:48px; border-radius:8px; background:#19181b; color:white; font-weight:650; }
-.ga-wrap .ga-card button:disabled { opacity:.65; cursor:wait; }
-.ga-wrap.ga-vendor-register .ga-visual { background:linear-gradient(145deg,#111,#363638); }
-@media(min-width:901px) {
-    .ga-wrap.shop-auth .ga-visual { background:linear-gradient(0deg,#000b,transparent 62%,#0005),url('/category-images/fashion-campaign-mobile.webp') 90% center/cover; }
-    .ga-wrap .ga-panel { padding:60px 36px; }
-}
-@media(max-width:900px) {
-    .ga-wrap .ga-visual { display:none; }
-    .ga-wrap { display:block; min-height:100dvh; }
-    .ga-wrap .ga-panel { padding:66px 20px max(36px,env(safe-area-inset-bottom)); width:100%; }
-    .ga-wrap .ga-card { padding:0; }
-}
 .business-step { font-weight:650; padding:12px; background:#f5f5f5; border-left:3px solid #19181b; }
 .business-back,.business-reveal { min-height:44px; display:flex; gap:8px; align-items:center; color:#19181b; font-size:.86rem; }
 .business-back { border:0; background:none; text-decoration:underline; cursor:pointer; }
+
+.shop-shell .catalog-edit .catalog-sort-desktop .catalog-sort-options {
+    width:min(230px,80vw); gap:0; padding:4px; z-index:22; border-radius:9px;
+    max-height:min(300px,var(--sort-room,300px)); overflow-y:auto; overscroll-behavior:contain;
+}
+.catalog-sort-desktop[data-above] .catalog-sort-options { top:auto; bottom:calc(100% + 4px); }
+.shop-shell .catalog-edit .catalog-sort-desktop .catalog-sort-options button {
+    display:flex; align-items:center; justify-content:space-between; height:36px; min-height:36px;
+    padding:0 10px; line-height:1.25; font-size:13.5px; font-weight:400;
+    color:#19181b; background:white; border:0; border-radius:5px; box-shadow:none;
+}
+.shop-shell .catalog-edit .catalog-sort-desktop .catalog-sort-options button:is(:hover,:focus-visible) { background:#f5f5f5; }
+.shop-shell .catalog-edit .catalog-sort-desktop .catalog-sort-options button[aria-pressed=true] { font-weight:700; }
+.filter-sidebar .catalog-filter-content :is(.sidebar-category-list,.catalog-feature-filter,.pt-size-list) {
+    max-height:none; overflow:visible; padding-bottom:2px;
+}
+.shop-shell .catalog-edit .filter-sidebar-desktop {
+    padding-block:0 12px; height:auto; max-height:calc(100dvh - var(--measured-header,68px));
+    scrollbar-gutter:stable; scroll-padding:6px 0 18px;
+}
+.catalog-filter-group summary { min-height:38px; }
+@media(prefers-reduced-motion:no-preference){
+    .catalog-filter-group[open] .catalog-filter-content { animation:reveal-filter .15s ease-out; }
+    @keyframes reveal-filter { from { opacity:.35;transform:translateY(-3px) } }
+}
+.discovery-banner-copy small { display:block; font:500 .46em/1.2 system-ui; }
+.photo-only:has(input:checked) + .review-list .review-card:not([data-photo=true]) {display:none}
+.review-upload,.photo-only {display:grid;gap:8px;margin:12px 0;font-size:.84rem}
+.photo-only {display:flex;align-items:center;min-height:42px}
+.review-upload input{width:100%;min-width:0}
+.review-thumb {padding:0;margin:6px 12px 6px 0;cursor:zoom-in;border:1px solid #ddd;border-radius:8px;overflow:hidden;vertical-align:middle}
+.review-thumb img {display:block;width:90px;height:90px;object-fit:contain;background:#fafafa}
+.photo-zoom {margin:auto;max-width:96vw;border:0;border-radius:12px;padding:12px}
+.photo-zoom button {display:block;margin-left:auto;min-height:44px;padding:0 14px;cursor:pointer}
+.photo-zoom img {max-width:88vw;max-height:74dvh;object-fit:contain}
+.photo-zoom::backdrop {background:#000b}
+@media (min-width:769px) {
+    .discovery-banner-track[data-card-count="1"] img[src^="/category-images/editorial-"] {
+        object-fit:contain;object-position:right center;mask-image:linear-gradient(90deg,transparent 39%,black 60%);
+    }
+}
+.discovery-banner:has(img[src^="/category-images/editorial-"]) .discovery-banner-copy {
+    background:linear-gradient(90deg,#fff9 50%,transparent);font-size:clamp(1.05rem,3.1vw,3.1rem);
+    padding-inline:5% 0;
+}
+.discovery-banner-track:not([data-card-count="1"]) .discovery-banner:has(img[src^="/category-images/editorial-"]) .discovery-banner-copy {font-size:clamp(1rem,1.65vw,1.6rem)}

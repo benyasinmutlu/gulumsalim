@@ -1,5 +1,5 @@
 import { featureFilterTokens } from "./category-filters";
-import { and, avg, count, eq } from "drizzle-orm";
+import { and, avg, count, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { categories, productReviews, products, productVariants, vendors } from "../../db/schema/index";
 import { meiliClient, PRODUCTS_INDEX } from "../../lib/meilisearch";
@@ -64,7 +64,7 @@ async function buildProductDocument(productId: number) {
       .from(productVariants)
       .where(eq(productVariants.productId, productId)),
     db
-      .select({ average: avg(productReviews.rating), total: count(productReviews.id) })
+      .select({ photo: sql<boolean>`bool_or(${productReviews.photoWebp} IS NOT NULL)`, average: avg(productReviews.rating), total: count(productReviews.id) })
       .from(productReviews)
       .where(and(eq(productReviews.productId, productId), eq(productReviews.status, "approved"))),
     attachPrimaryImages([{ id: row.id }], false),
@@ -108,6 +108,7 @@ async function buildProductDocument(productId: number) {
     ]))],
     colors: [...new Set(variants.map((v) => v.color).filter((c): c is string => !!c))],
     avgRating: ratingRow[0]?.average ? Number(ratingRow[0].average) : 0,
+    hasReviewPhoto: !!ratingRow[0]?.photo,
     reviewCount: ratingRow[0]?.total ?? 0,
     // bkz. listeleme denetimi PL-5: eski fiyat güncel fiyatın altında/eşitse
     // (ör. feed kampanyası bitti) ürün "indirimli" sayılmaz - SQL saleOnly

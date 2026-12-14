@@ -82,6 +82,7 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
     secondHand: query.secondHand,
     condition: query.condition,
     campaignFilter: await campaignScope(query.campaignId),
+    photoReviews: query.photoReviews,
     freeShipping: query.freeShipping,
     vendorType: query.vendorType,
     sort: query.sort,
@@ -126,6 +127,7 @@ export async function getProducts(query: ListProductsQuery, sizePrefs?: SizePref
     secondHand: query.secondHand,
     condition: query.condition,
     campaignFilter: await campaignScope(query.campaignId),
+    photoReviews: query.photoReviews,
     freeShipping: query.freeShipping,
     vendorType: query.vendorType,
     cursor,
@@ -172,6 +174,7 @@ export async function getProductFacets(query: ListProductsQuery) {
     secondHand: query.secondHand,
     condition: query.condition,
     campaignFilter: await campaignScope(query.campaignId),
+    photoReviews: query.photoReviews,
     freeShipping: query.freeShipping,
     vendorType: query.vendorType,
   });

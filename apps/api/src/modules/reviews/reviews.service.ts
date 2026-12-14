@@ -8,7 +8,7 @@ export class AlreadyReviewedError extends Error {}
 export async function submitReview(
   customerId: number,
   productId: number,
-  data: { rating: number; comment?: string },
+  data: { rating: number; comment?: string; photoWebp?:string },
 ) {
   const orderItem = await findReviewableOrderItem(customerId, productId);
   if (!orderItem) throw new NotPurchasedError();
@@ -20,6 +20,7 @@ export async function submitReview(
       orderItemId: orderItem.id,
       rating: data.rating,
       comment: data.comment,
+      ...(data.photoWebp && {photoWebp:data.photoWebp}),
     });
   } catch (err) {
     // Çift tıklama gibi bir yarış durumunda unique index bunu yakalar

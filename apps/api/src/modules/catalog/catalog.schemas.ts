@@ -29,6 +29,7 @@ export const listProductsQuerySchema = z.object({
   // hiç bağlanmamıştı.
   condition: z.enum(["new_with_tags", "new_without_tags", "very_good", "good", "used"]).optional(),
   campaignId: z.coerce.number().int().positive().optional(),
+  photoReviews: queryBooleanSchema,
   freeShipping: queryBooleanSchema,
   vendorType: z.enum(["individual", "business"]).optional(),
   // Meilisearch tabanlı facet filtreleri/sıralama (bkz. catalog.search.ts) -

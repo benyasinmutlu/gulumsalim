@@ -1,3 +1,6 @@
+import { maxReviewBytes, normalizeReviewPhoto } from "./review-photo";
+import { reviewIdParamsSchema } from "./reviews.schemas";
+import { reviewPhoto, findReviewableOrderItem } from "./reviews.repository";
 import { FastifyPluginAsync } from "fastify";
 import { findActiveProductIdBySlug } from "../catalog/catalog.repository";
 import { getReviewSummary, listApprovedReviews, listPendingReviewItems, listReviewsByCustomer } from "./reviews.repository";
@@ -5,6 +8,12 @@ import { createReviewSchema } from "./reviews.schemas";
 import { AlreadyReviewedError, NotPurchasedError, submitReview } from "./reviews.service";
 
 const reviewsRoutes: FastifyPluginAsync = async (app) => {
+  app.get("/reviews/:id/photo",async (request, reply) => {
+    const photo = await reviewPhoto(reviewIdParamsSchema.parse(request.params).id);
+    reply.header("Cache-Control","private, no-store");
+    return photo ? reply.type("image/webp").send(photo) : reply.code(404).send();
+  });
+
   app.get("/my/reviews", { preHandler: app.requireCustomer }, async (request, reply) => {
     return reply.send(await listReviewsByCustomer(request.session.customerId!));
   });
@@ -35,9 +44,28 @@ const reviewsRoutes: FastifyPluginAsync = async (app) => {
       if (!product) {
         return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
       }
-      const input = createReviewSchema.parse(request.body);
+      let payload: unknown = request.body;
+      let photoWebp: string | undefined;
+      if (request.isMultipart()) {
+        if (!await findReviewableOrderItem(request.session.customerId!,product.id)) {
+          return reply.code(403).send({error:{message:"Değerlendirilebilir teslimat bulunamadı."}});
+        }
+        try {
+          const file = await request.file({limits:{files:1,fields:2,fileSize:maxReviewBytes}});
+          if (!file || file.fieldname !== "file") throw new Error();
+          const bytes = await file.toBuffer();
+          if (file.file.truncated) throw new Error();
+          const {rating,comment} = file.fields;
+          payload = {rating:Number(rating && "value" in rating ? rating.value : 0),
+            comment:comment && "value" in comment ? comment.value : undefined};
+          photoWebp = await normalizeReviewPhoto(bytes,file.mimetype);
+        } catch {
+          return reply.code(400).send({error:{message:"Fotoğraf yüklenemedi. En fazla 5 MB JPEG, PNG veya WebP seçin."}});
+        }
+      }
+      const input = createReviewSchema.parse(payload);
       try {
-        const review = await submitReview(request.session.customerId!, product.id, input);
+        const review = await submitReview(request.session.customerId!, product.id, {...input,photoWebp});
         return reply.status(201).send(review);
       } catch (err) {
         if (err instanceof NotPurchasedError) {

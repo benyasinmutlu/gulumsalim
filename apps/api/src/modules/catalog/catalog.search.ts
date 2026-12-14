@@ -24,6 +24,7 @@ export interface SearchProductsParams {
   // bkz. denetim raporu madde 11: "Ürün Durumu, Satıcı tipi, Ücretsiz kargo".
   condition?: string;
   campaignFilter?: string;
+  photoReviews?: boolean;
   freeShipping?: boolean;
   vendorType?: "individual" | "business";
   sort?: "price-asc" | "price-desc" | "newest" | "popular" | "best_selling" | "most_favorited" | "most_reviewed" | "highest_discount";
@@ -49,6 +50,7 @@ export function needsSearchIndex(params: Omit<SearchProductsParams, "page" | "li
       params.secondHand ||
       params.condition ||
       params.campaignFilter ||
+      params.photoReviews ||
       params.freeShipping ||
       params.vendorType,
   );
@@ -104,12 +106,13 @@ export async function getProductFacets(params: Omit<SearchProductsParams, "page"
   if (params.secondHand) filters.push("isSecondHand = true");
   if (params.condition) filters.push(`condition = ${JSON.stringify(params.condition)}`);
   if (params.campaignFilter) filters.push(params.campaignFilter);
+  if (params.photoReviews) filters.push("hasReviewPhoto = true");
   if (params.freeShipping) filters.push("freeShipping = true");
   if (params.vendorType) filters.push(`vendorIsIndividual = ${params.vendorType === "individual"}`);
 
   const result = await meiliClient.index(PRODUCTS_INDEX).search(params.search ?? "", {
     filter: filters.join(" AND "),
-    facets: ["vendorId", "minPrice", "brand", "inStockColors", "inStockSizes", "featureTokens", "condition", "onSale", "avgRating"],
+    facets: ["vendorId", "minPrice", "brand", "inStockColors", "inStockSizes", "featureTokens", "hasReviewPhoto", "condition", "onSale", "avgRating"],
     limit: 0,
   });
 
@@ -129,6 +132,7 @@ export async function getProductFacets(params: Omit<SearchProductsParams, "page"
   return { brands, colors, sizes, vendorIds: Object.keys(dist.vendorId ?? {}).map(Number),
     priceRange: result.facetStats?.minPrice, counts: { brands: dist.brand, sizes: dist.inStockSizes, colors: dist.inStockColors },
     filterOrder: params.featureFields, conditions: Object.keys(dist.condition ?? {}),
+    hasPhotos: Boolean(dist.hasReviewPhoto?.true),
     hasDiscounts: Boolean(dist.onSale?.true), hasRatings: Object.keys(dist.avgRating ?? {}).some((rating) => Number(rating) > 0),
     features: (params.featureFields ?? []).flatMap((key) => options.get(key)?.length ? [{ key, values: options.get(key)! }] : []) };
 
@@ -156,6 +160,7 @@ export async function searchProducts(params: SearchProductsParams) {
   if (params.secondHand) filters.push("isSecondHand = true");
   if (params.condition) filters.push(`condition = ${JSON.stringify(params.condition)}`);
   if (params.campaignFilter) filters.push(params.campaignFilter);
+  if (params.photoReviews) filters.push("hasReviewPhoto = true");
   if (params.freeShipping) filters.push("freeShipping = true");
   if (params.vendorType) filters.push(`vendorIsIndividual = ${params.vendorType === "individual"}`);
 

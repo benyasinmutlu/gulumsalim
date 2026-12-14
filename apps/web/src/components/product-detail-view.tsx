@@ -1,3 +1,4 @@
+import ReviewPhoto from "./review-photo";
 import Link from "next/link";
 import { headers } from "next/headers";
 import { permanentRedirect } from "next/navigation";
@@ -439,6 +440,7 @@ export default async function ProductDetailView({
                 <h2 className="section-title">Değerlendirmeler {reviews.length > 0 && `(${reviews.length})`}</h2>
               </div>
 
+              {reviews.some(r=>r.hasPhoto) && <label className="photo-only"><input type="checkbox"/> Fotoğraflı Yorumlar</label>}
               <div className="review-list">
                 {reviews.length === 0 ? (
                   !customer && (
@@ -448,12 +450,13 @@ export default async function ProductDetailView({
                   )
                 ) : (
                   reviews.map((r) => (
-                    <div key={r.id} className="review-card">
+                    <div key={r.id} className="review-card" data-photo={r.hasPhoto}>
                       <div className="review-card-head">
                         <strong>{r.customerName}</strong>
                         <StarRating value={r.rating} />
                       </div>
                       {r.comment && <p>{r.comment}</p>}
+                      {r.hasPhoto && <ReviewPhoto src={`/api/reviews/${r.id}/photo`}/>}
                       <div className="review-card-date">{new Date(r.createdAt).toLocaleDateString("tr-TR")}</div>
                       {r.vendorReply && (
                         <div className="review-vendor-reply">

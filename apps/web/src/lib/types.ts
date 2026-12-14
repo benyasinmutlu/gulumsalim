@@ -1004,6 +1004,7 @@ export interface VendorStorefront {
 }
 
 export interface ProductReview {
+  hasPhoto?: boolean;
   id: number;
   rating: number;
   comment: string | null;
@@ -1054,6 +1055,7 @@ export interface ProductQuestion {
 }
 
 export interface AdminPendingReview {
+  hasPhoto?: boolean;
   id: number;
   productId: number;
   productName: string;

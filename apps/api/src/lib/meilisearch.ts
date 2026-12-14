@@ -40,7 +40,7 @@ export async function ensureProductsIndex() {
   await meiliClient.createIndex(PRODUCTS_INDEX, { primaryKey: "id" }).catch(() => {});
   await index.updateSearchableAttributes(["name", "brand", "description", "vendorName"]);
   await index.updateFilterableAttributes([
-    "id", "categoryId", "vendorId", "brand", "sizes", "inStockSizes", "inStockColors", "colors", "availableVariantKeys", "featureTokens", "visible", "onSale", "isSecondHand",
+    "id", "categoryId", "vendorId", "brand", "sizes", "inStockSizes", "inStockColors", "colors", "availableVariantKeys", "featureTokens", "hasReviewPhoto", "visible", "onSale", "isSecondHand",
     // bkz. denetim raporu madde 11: "Ürün Durumu, Satıcı tipi, Ücretsiz kargo".
     "condition", "freeShipping", "vendorIsIndividual",
     // bkz. listeleme denetimi PL-2: fiyat aralığı ve "en az N yıldız"

@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 
-type Target = { kind: "category" | "campaign"; value: number } | { kind: "collection" | "list"; value: string };
-type Card = { title: string; desktop: string; mobile: string; active: boolean; startsAt: string | null; endsAt: string | null; target: Target };
+type Target = { kind: "category" | "campaign" | "store"; value: number } | { kind: "collection" | "list" | "link"; value: string };
+type Card = { editorial?:boolean; description?:string; title: string; desktop: string; mobile: string; active: boolean; startsAt: string | null; endsAt: string | null; target: Target };
 type Shortcut = { categoryId: number; image: string };
 type BadgeKind = "new" | "bestseller" | "low_stock";
 const badgeLabels: Record<BadgeKind, string> = { new: "Yeni Ürün", bestseller: "En Çok Satan", low_stock: "Sınırlı Stok" };
@@ -58,7 +58,14 @@ export default function DiscoveryManager() {
   const shops = config.stores ?? { ...schedule, manual: false, ids: [] as number[] };
   const tiers = config.tiers ?? tierDefaults;
   const updateTier = (index: number, patch: Partial<Tier>) => setConfig({ ...config, tiers: tiers.map((tier, i) => index === i ? { ...tier, ...patch } : tier) });
-  const campaignTargets = options.campaigns;
+  const destinations: {label:string; target:Target}[] = [
+    ...options.categories.map(c => ({label:"Kategori · "+c.name, target:{kind:"category" as const,value:c.id}})),
+    ...options.collections.map(c => ({label:"Koleksiyon · "+c.title, target:{kind:"collection" as const,value:c.href}})),
+    ...options.campaigns.map(c => ({label:"Kampanya · "+c.title, target:{kind:"campaign" as const,value:c.id}})),
+    ...stores.map(c => ({label:"Mağaza · "+c.storeName, target:{kind:"store" as const,value:c.id}})),
+    ...Object.entries({all:"Tüm Ürünler",sale:"İndirimli Ürünler",newest:"Yeni Gelenler",best:"Çok Satanlar"}).map(([value,label])=>({label,target:{kind:"list" as const,value}})),
+    {label:"Filtreli liste veya site içi adres", target:{kind:"link",value:"/urunler?"}},
+  ];
   const unused = options.categories.find((row) => !config.shortcuts.some((shortcut) => shortcut.categoryId === row.id));
   async function upload(file: File | undefined, update: (image: string) => void) {
     if (!file) return;
@@ -148,22 +155,27 @@ export default function DiscoveryManager() {
                   aria-label={`${label} dosyası`} onChange={(event) => void upload(event.target.files?.[0], (image) => updateCard(i, { [key]: image }))} />}
               </div>
             ))}
-            <label>Hedef<select className="admin-form-control" value={`${row.target.kind}:${row.target.value}`} onChange={(event) => {
-              updateCard(i, { target: { kind: "campaign", value: Number(event.target.value.slice("campaign:".length)) } });
-            }}>
-              {!campaignTargets.some(({ id }) => row.target.kind === "campaign" && row.target.value === id) &&
-                <option value={`${row.target.kind}:${row.target.value}`}>Önceki hedef · Vitrinde gösterilmez</option>}
-              {campaignTargets.map(({ id, title }) => <option key={id} value={`campaign:${id}`}>{title}</option>)}
+            <label>Açıklama<input maxLength={140} value={row.description ?? ""} onChange={e=>updateCard(i,{description:e.target.value})}/></label>
+            <div className="editorial-previews">
+              {(["desktop","mobile"] as const).map(key=>row[key] && <figure key={key}>
+                <figcaption>{key==="desktop"?"Masaüstü":"Mobil"}</figcaption>
+                <div data-editorial={row[key].startsWith("/category-images/editorial-")} style={{backgroundImage:`url(${JSON.stringify(row[key])})`}}>{row.title}</div>
+              </figure>)}
+            </div>
+            <label>Hedef<select className="admin-form-control" value={destinations.findIndex(d=>d.target.kind===row.target.kind && (row.target.kind==="link" || row.target.value===d.target.value))}
+              onChange={e=>updateCard(i,{target:destinations[Number(e.target.value)].target,editorial:true})}>
+              <option disabled value="-1">Hedef kullanılamıyor</option>
+              {destinations.map((d,n)=><option key={n} value={n}>{d.label}</option>)}
             </select></label>
+            {row.target.kind==="link" && <label>Site içi adres<input required pattern="/.*" value={row.target.value} onChange={e=>updateCard(i,{target:{kind:"link",value:e.target.value}})}/></label>}
             {([["startsAt", "Başlangıç"], ["endsAt", "Bitiş"]] as const).map(([key, label]) => (
               <label key={key}>{label}<input className="admin-form-control" type="datetime-local" value={dateInput(row[key])} onChange={(e) => updateCard(i, { [key]: e.target.value ? new Date(e.target.value).toISOString() : null })} /></label>
             ))}
-            <label><input type="checkbox" checked={row.active} onChange={(e) => updateCard(i, { active: e.target.checked })} /> Yayında</label>
+            <label><input type="checkbox" checked={row.active && (row.target.kind==="campaign" || !!row.editorial)} onChange={(e) => updateCard(i, { editorial:true, active: e.target.checked })} /> Yayında</label>
             {ordering("cards", i)}
           </fieldset>
         ))}
-        {campaignTargets.length === 0 && <p>Vitrin kartı eklemek için geçerli bir kampanya yayında olmalı.</p>}
-        <button type="button" className="admin-btn" disabled={!campaignTargets.length || config.cards.length >= 18} onClick={() => setConfig({ ...config, cards: [...config.cards, { title: "", desktop: "", mobile: "", active: false, startsAt: null, endsAt: null, target: { kind: "campaign", value: campaignTargets[0].id } }] })}>Vitrin kartı ekle</button>
+        <button type="button" className="admin-btn" disabled={config.cards.length >= 18} onClick={() => setConfig({ ...config, cards: [...config.cards, { title: "", desktop: "", mobile: "", active: false, startsAt: null, endsAt: null, editorial:true, target: { kind: "list", value: "newest" } }] })}>Vitrin kartı ekle</button>
         {config.shortcuts.map((row, i) => (
           <fieldset key={i}>
             <legend>Kategori kısayolu {i + 1}</legend>

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { AdminPendingReview } from "@/lib/types";
+import ReviewPhoto from "@/components/review-photo";
 import StarRating from "@/components/star-rating";
 
 const FILTERS: { value: AdminPendingReview["status"] | ""; label: string }[] = [
@@ -92,6 +93,14 @@ export default function ReviewsModeration() {
                   </div>
                 </div>
               </div>
+              {r.hasPhoto && <div><ReviewPhoto src={`/api/admin/reviews/${r.id}/photo`}/>
+                <button className="admin-btn" disabled={busyId!==null} onClick={async()=>{
+                  if(!confirm("Fotoğraf kalıcı olarak kaldırılsın mı? Yorum korunacak."))return;
+                  setBusyId(r.id);
+                  try{await mutateJson(`/admin/reviews/${r.id}/photo`,"DELETE");await load()}
+                  catch{alert("Fotoğraf kaldırılamadı. Tekrar deneyin.")}
+                  finally{setBusyId(null)}
+                }}>Fotoğrafı kaldır</button></div>}
               {r.comment && <p>{r.comment}</p>}
               {r.vendorReply && (
                 <div style={{ marginTop: 10, padding: "10px 14px", background: "var(--admin-surface-2)", borderRadius: 8, fontSize: "0.8rem" }}>

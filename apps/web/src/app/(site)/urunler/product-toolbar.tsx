@@ -30,6 +30,7 @@ interface FiltersInitial {
   sort?: string;
   condition?: string;
   campaignId?: string;
+  photoReviews?: string;
   freeShipping?: string;
   vendorType?: string;
 }
@@ -71,7 +72,7 @@ export default function ProductToolbar({
   resultCount,
   sizes = [],
   featureOptions = [],
-  filterOrder, conditions, hasDiscounts, hasRatings,
+  filterOrder, conditions, hasDiscounts, hasRatings, hasPhotos,
   children,
 }: {
   categories: Category[];
@@ -101,6 +102,7 @@ export default function ProductToolbar({
   filterOrder?: string[];
   conditions?: string[];
   hasDiscounts?: boolean;
+  hasPhotos?:boolean;
   hasRatings?: boolean;
   children: ReactNode;
 }) {
@@ -119,6 +121,7 @@ export default function ProductToolbar({
   const [saleOnly, setSaleOnly] = useState(initial.saleOnly === "true");
   const [secondHand, setSecondHand] = useState(initial.secondHand === "true");
   const [campaignId, setCampaignId] = useState(initial.campaignId ?? "");
+  const [photoReviews,setPhotos] = useState(initial.photoReviews === "true");
   const [freeShipping, setFreeShipping] = useState(initial.freeShipping === "true");
   const [condition, setCondition] = useState(initial.condition ?? "");
   const [vendorType, setVendorType] = useState(initial.vendorType ?? "");
@@ -164,7 +167,7 @@ export default function ProductToolbar({
       minDiscountPercent: initial.minDiscountPercent,
       sort: initial.sort,
       condition: condition || undefined,
-      campaignId, freeShipping: freeShipping ? "true" : undefined,
+      campaignId, photoReviews:photoReviews?"true":undefined, freeShipping: freeShipping ? "true" : undefined,
       vendorType: vendorType || undefined,
       ...overrides,
     };
@@ -243,9 +246,9 @@ export default function ProductToolbar({
 
   function appliedFilters(): FiltersInitial {
     const { category, search, saleOnly, secondHand, size, fitToMe, color, features, brand, vendor,
-      minPrice, maxPrice, minRating, minDiscountPercent, sort, condition, campaignId, freeShipping, vendorType } = initial;
+      minPrice, maxPrice, minRating, minDiscountPercent, sort, condition, campaignId, photoReviews, freeShipping, vendorType } = initial;
     return { category, search, saleOnly, secondHand, size, fitToMe, color, features, brand, vendor,
-      minPrice, maxPrice, minRating, minDiscountPercent, sort, condition, campaignId, freeShipping, vendorType };
+      minPrice, maxPrice, minRating, minDiscountPercent, sort, condition, campaignId, photoReviews, freeShipping, vendorType };
   }
 
   function filterChips(values: FiltersInitial): { label: string; remove?: Partial<FiltersInitial> }[] {
@@ -271,6 +274,7 @@ export default function ProductToolbar({
       ["maxPrice", values.maxPrice && `En çok ${values.maxPrice} ₺`],
       ["secondHand", values.secondHand === "true" ? "İkinci el" : undefined],
       ["campaignId", values.campaignId && (campaigns.find(c => String(c.id) === values.campaignId)?.name ?? "Kampanya")],
+      ["photoReviews",values.photoReviews==="true"?"Fotoğraflı Yorumlar":undefined],
       ["freeShipping", values.freeShipping === "true" ? "Ücretsiz kargo" : undefined],
       ["fitToMe", values.fitToMe === "true" ? "Bedenime uygun" : undefined],
       ["condition", PRODUCT_CONDITIONS.find((entry) => entry.value === values.condition)?.label],
@@ -286,7 +290,7 @@ export default function ProductToolbar({
   const draftFilters = filterChips({
     size, color, features, brand, vendor, minRating, minPrice, maxPrice, condition, vendorType,
     saleOnly: saleOnly ? "true" : undefined, secondHand: secondHand ? "true" : undefined,
-    campaignId, freeShipping: freeShipping ? "true" : undefined, fitToMe: fitToMe ? "true" : undefined,
+    campaignId, photoReviews:photoReviews?"true":undefined, freeShipping: freeShipping ? "true" : undefined, fitToMe: fitToMe ? "true" : undefined,
     minDiscountPercent: initial.minDiscountPercent,
   });
 
@@ -295,7 +299,7 @@ export default function ProductToolbar({
     Kategori: Number(Boolean(initial.category)), Beden: selectedCount(size), Renk: selectedCount(color),
     Marka: selectedCount(brand), Mağaza: selectedCount(vendor), Fiyat: [minPrice,maxPrice].filter(Boolean).length,
     Kondisyon: Number(Boolean(condition)), Puan: Number(Boolean(minRating)), İndirim: Number(!saleScope && saleOnly),
-    "Satıcı Tipi": Number(Boolean(vendorType)), "Alışveriş seçenekleri": [fitToMe,secondHand,freeShipping].filter(Boolean).length,
+    "Satıcı Tipi": Number(Boolean(vendorType)), "Alışveriş seçenekleri": [fitToMe,secondHand,freeShipping,photoReviews].filter(Boolean).length,
   };
   function chips(items: ReturnType<typeof filterChips>, applied = false) {
     return items.length > 0 && (
@@ -320,13 +324,14 @@ export default function ProductToolbar({
     setVendor(initial.vendor ?? ""); setMinPrice(initial.minPrice ?? ""); setMaxPrice(initial.maxPrice ?? "");
     setCondition(initial.condition ?? ""); setVendorType(initial.vendorType ?? "");
     setFitToMe(initial.fitToMe === "true"); setSaleOnly(saleScope);
+    setPhotos(initial.photoReviews==="true");
     setCampaignId(initial.campaignId ?? "");
     setSecondHand(initial.secondHand === "true"); setFreeShipping(initial.freeShipping === "true");
   }
 
   const currentDraftKey = JSON.stringify([
     initial.minRating, initial.features, initial.size, initial.color, initial.brand, initial.vendor, initial.minPrice, initial.maxPrice,
-    initial.condition, initial.vendorType, initial.fitToMe, initial.saleOnly, initial.secondHand, initial.campaignId, initial.freeShipping,
+    initial.condition, initial.vendorType, initial.fitToMe, initial.saleOnly, initial.secondHand, initial.campaignId, initial.photoReviews, initial.freeShipping,
   ]);
   const [draftKey, setDraftKey] = useState(currentDraftKey);
   if (draftKey !== currentDraftKey) {
@@ -341,16 +346,53 @@ export default function ProductToolbar({
   }
 
   function clearFilters() {
-    setCampaignId(""); setFeatures(undefined); setMinRating(""); setSize(""); setColor(""); setBrand(""); setVendor("");
+    setPhotos(false); setCampaignId(""); setFeatures(undefined); setMinRating(""); setSize(""); setColor(""); setBrand(""); setVendor("");
     setMinPrice(""); setMaxPrice(""); setCondition(""); setVendorType("");
     setFitToMe(false); setSaleOnly(saleScope); setSecondHand(false); setFreeShipping(false);
     applyFilters({
       size: undefined, color: undefined, features: undefined, brand: undefined, vendor: undefined,
       minRating: undefined, minPrice: undefined, maxPrice: undefined, condition: undefined, vendorType: undefined,
-      fitToMe: undefined, saleOnly: undefined, secondHand: undefined, campaignId: undefined, freeShipping: undefined,
+      fitToMe: undefined, saleOnly: undefined, secondHand: undefined, campaignId: undefined, photoReviews: undefined, freeShipping: undefined,
       minDiscountPercent: undefined,
     });
   }
+
+  useEffect(() => {
+    const menu = desktopSort.current;
+    if (!menu) return;
+    const sidebar = document.querySelector<HTMLElement>(".filter-sidebar-desktop");
+    const fitPanel = () => {
+      if (!sidebar || !sidebar.offsetWidth) return;
+      const header = document.querySelector(".sticky-header-wrap")?.getBoundingClientRect().bottom ?? 0;
+      const top = Math.max(header,sidebar.getBoundingClientRect().top);
+      sidebar.style.maxHeight = Math.max(0,innerHeight-top) + "px";
+    };
+    const observer = new ResizeObserver(fitPanel);
+    const header = document.querySelector(".sticky-header-wrap");
+    if (header) observer.observe(header);
+    fitPanel();
+    const outside = (e: PointerEvent) => { if (!menu.contains(e.target as Node)) menu.open = false; };
+    const place = () => {
+      fitPanel();
+      if (!menu.open) return;
+      const rect = menu.getBoundingClientRect();
+      const below = innerHeight - rect.bottom - 12;
+      const above = rect.top - (document.querySelector(".sticky-header-wrap")?.getBoundingClientRect().bottom ?? 0) - 12;
+      menu.toggleAttribute("data-above", below < 300 && above > below);
+      menu.style.setProperty("--sort-room", Math.max(0, above > below && below < 300 ? above : below) + "px");
+    };
+    menu.addEventListener("toggle", place);
+    document.addEventListener("pointerdown", outside);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, { passive:true });
+    return () => {
+      observer.disconnect();
+      menu.removeEventListener("toggle", place);
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place);
+    };
+  }, []);
 
   function sortOptions(desktop = false) {
     return SORT_OPTIONS.map((option) => (
@@ -474,10 +516,10 @@ export default function ProductToolbar({
 
     return (
       <>
-        <div className="pt-panel-head">
+        {idSuffix === "mobile" && <div className="pt-panel-head">
           <h2>Filtreler</h2>
           {idSuffix === "mobile" && <button type="button" className="pt-panel-close" aria-label="Kapat" onClick={() => setPanel(null)}>×</button>}
-        </div>
+        </div>}
         {idSuffix === "mobile" && chips(draftFilters)}
         <FilterGroup count={selections["Kategori"]} title="Kategori" initiallyOpen>
           <input className="form-control" aria-label="Kategorilerde ara" placeholder="Kategori ara" value={categoryQuery} onChange={(event) => setCategoryQuery(event.target.value)} />
@@ -504,6 +546,7 @@ export default function ProductToolbar({
           </button>
           <label className="pt-panel-checkbox"><input type="checkbox" checked={secondHand}
             onChange={(event) => setSecondHand(event.target.checked)} /> Yalnızca 2. El Ürünler</label>
+          {(hasPhotos || photoReviews) && <label className="pt-panel-checkbox"><input type="checkbox" checked={photoReviews} onChange={e=>setPhotos(e.target.checked)}/> Fotoğraflı Yorumlar</label>}
           <label className="pt-panel-checkbox"><input type="checkbox" checked={freeShipping}
             onChange={(event) => setFreeShipping(event.target.checked)} /> Ücretsiz Kargo</label>
         </FilterGroup>
