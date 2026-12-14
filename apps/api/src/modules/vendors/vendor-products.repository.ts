@@ -44,6 +44,8 @@ export async function listVendorProducts(vendorId: number) {
       defectDescription: products.defectDescription,
       defectPhotoUrl: sql<string | null>`(SELECT ${productImages.url} FROM ${productImages} WHERE ${productImages.productId} = ${outer(products.id)} AND ${productImages.isDefectPhoto} = true LIMIT 1)`,
       status: products.status,
+      rejectionReason: products.rejectionReason,
+      packageUnits: products.packageUnits,
       viewCount: products.viewCount,
       createdAt: products.createdAt,
       updatedAt: products.updatedAt,
