@@ -48,6 +48,7 @@ import {
   InvalidContractAcceptanceError,
   maskIdentityNumber,
   normalizeAcceptanceUserAgent,
+  paymentResultQueryState,
   previewContract,
   startCheckout,
   ZeroTotalCheckoutError,
@@ -108,6 +109,7 @@ beforeEach(() => {
 
 const pendingOut = { orderNumber: baseOrder.orderNumber, success: false, outcome: "pending", pending: true };
 const failedOut = { orderNumber: baseOrder.orderNumber, success: false, outcome: "failed" };
+const orphanedOut = { orderNumber: baseOrder.orderNumber, success: false, outcome: "orphaned" };
 
 describe("handlePaymentCallback (app/ canonical)", () => {
   it("returns null for an unknown provider token without calling iyzico", async () => {
@@ -261,7 +263,8 @@ describe("handlePaymentCallback (app/ canonical)", () => {
 
     const out = await handlePaymentCallback(fakeApp, "provider-token");
 
-    expect(out).toEqual(failedOut);
+    // Para çekildi: "başarısız, tekrar deneyin" değil, "inceleniyor" sonucu.
+    expect(out).toEqual(orphanedOut);
     expect(emitBehavioralEvent).not.toHaveBeenCalled();
     // bkz. muhasebe denetim raporu H1: para çekildi, sipariş failed - kayıt +
     // error log; otomatik iade veya failed->paid yok.
@@ -299,8 +302,73 @@ describe("handlePaymentCallback (app/ canonical)", () => {
 
     const out = await handlePaymentCallback(fakeApp, "provider-token");
 
-    expect(out).toEqual(failedOut);
+    expect(out).toEqual(orphanedOut);
     expect(fakeApp.log.error).toHaveBeenCalledTimes(2);
+  });
+
+  // Asıl senaryo: mutabakat siparişi zaman aşımıyla (PAYMENT_ABANDON_MS)
+  // "failed" kapattıktan sonra iyzico'dan doğrulanmış SUCCESS geliyor.
+  it("reports a late verified success on a timed-out order as orphaned and records it once", async () => {
+    const timedOut = { ...baseOrder, paymentStatus: "failed" };
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(timedOut as never);
+    vi.mocked(markOrderPaid).mockResolvedValue(false); // koşullu pending->paid geçişi tutmaz
+    vi.mocked(recordOrphanedPayment).mockResolvedValue(true);
+
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(out).toEqual(orphanedOut);
+    expect(out?.success).toBe(false);
+    expect(recordOrphanedPayment).toHaveBeenCalledTimes(1);
+    expect(recordOrphanedPayment).toHaveBeenCalledWith(expect.objectContaining({
+      orderId: baseOrder.id,
+      paymentId: "pay-1",
+      orderPaymentStatus: "failed",
+    }));
+    // Sipariş yeniden açılmaz, stok/kupon/satış event'lerine dokunulmaz.
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    expect(emitBehavioralEvent).not.toHaveBeenCalled();
+    expect(createNotification).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it("keeps the orphaned outcome stable when the same late callback is replayed", async () => {
+    const timedOut = { ...baseOrder, paymentStatus: "failed" };
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(timedOut as never);
+    vi.mocked(markOrderPaid).mockResolvedValue(false);
+    // Outbox idempotencyKey (payment.orphaned:<orderId>:<paymentId>): ilk
+    // kayıt yazılır, tekrarı onConflictDoNothing ile false döner.
+    vi.mocked(recordOrphanedPayment).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const first = await handlePaymentCallback(fakeApp, "provider-token");
+    const replay = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(first).toEqual(orphanedOut);
+    expect(replay).toEqual(orphanedOut);
+    const [firstInput, replayInput] = vi.mocked(recordOrphanedPayment).mock.calls.map(([input]) => input);
+    expect(replayInput).toMatchObject({ orderId: firstInput!.orderId, paymentId: firstInput!.paymentId });
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    expect(emitBehavioralEvent).not.toHaveBeenCalled();
+  });
+
+  it("still reports an ordinary failure on an already-failed order as failed", async () => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue({ status: "success", paymentStatus: "FAILURE", token: "provider-token", basketId: baseOrder.orderNumber } as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue({ ...baseOrder, paymentStatus: "failed" } as never);
+
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(out).toEqual(failedOut);
+    expect(recordOrphanedPayment).not.toHaveBeenCalled();
+  });
+});
+
+describe("paymentResultQueryState (/siparis-sonucu success= değeri)", () => {
+  it("keeps the legacy true/false/pending values and maps orphaned to review", () => {
+    expect(paymentResultQueryState("paid")).toBe("true");
+    expect(paymentResultQueryState("failed")).toBe("false");
+    expect(paymentResultQueryState("pending")).toBe("pending");
+    expect(paymentResultQueryState("orphaned")).toBe("review");
   });
 });
 

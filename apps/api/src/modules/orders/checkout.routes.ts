@@ -22,6 +22,8 @@ import {
   EmptyCartError,
   GuestEmailRequiredError,
   handlePaymentCallback,
+  paymentResultQueryState,
+  type PaymentResultQueryState,
   IdempotencyConflictError,
   CheckoutInProgressError,
   InsufficientStockError,
@@ -260,7 +262,10 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
   // Sipariş önce token'la bulunur; işleme sırasında ne olursa olsun tarayıcı
   // /siparis-sonucu'na "doğrulanıyor" (pending) durumuyla yönlendirilir.
   // success=pending: sonuç kesinleşmedi, mutabakat tekrar soracak.
-  const resultUrl = (orderNumber: string | null, state: "true" | "false" | "pending") =>
+  // success=review: doğrulanmış ödeme, zaman aşımıyla "failed" kapanmış
+  // siparişe geç geldi (outcome "orphaned") - para alındı, admin inceliyor;
+  // müşteriye tekrar ödeme yapmaması söylenir.
+  const resultUrl = (orderNumber: string | null, state: PaymentResultQueryState) =>
     orderNumber
       ? `${siteOrigin}/siparis-sonucu?order=${encodeURIComponent(orderNumber)}&success=${state}&access=${createOrderAccessToken(orderNumber)}`
       : `${siteOrigin}/siparis-sonucu?success=${state}`;
@@ -289,8 +294,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
         request.session.couponCode = undefined;
         syncCartProductIndex(app.redis, request.session.sessionId, request.session.cart.map((c) => c.productId)).catch(() => {});
       }
-      const state = result.outcome === "paid" ? "true" : result.outcome === "pending" ? "pending" : "false";
-      return reply.redirect(resultUrl(result.orderNumber, state));
+      return reply.redirect(resultUrl(result.orderNumber, paymentResultQueryState(result.outcome)));
     } catch (err) {
       app.log.error(
         { err, orderNumber },

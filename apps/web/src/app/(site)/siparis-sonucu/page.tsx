@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFetchJson } from "@/lib/api";
+import type { SiteSettings } from "@/lib/types";
 import StripAccessToken from "./strip-access-token";
 
 // bkz. satın alma denetimi PF-11: bu sayfa adreste sipariş erişim anahtarı
@@ -48,13 +49,33 @@ async function getOrder(orderNumber: string, access?: string): Promise<OrderLook
 // yönlendirdiği için eski sitenin birebir HTML'i çıkarılamadı - site
 // genelindeki .cart-section / .empty-state diliyle tutarlı bir sonuç
 // ekranı kuruldu.
-type ResultView = "paid" | "pending" | "failed" | "locked";
+type ResultView = "paid" | "pending" | "failed" | "locked" | "review";
+
+// Destek iletişimi footer/İletişim sayfasıyla aynı kaynaktan (admin ayarları).
+async function getSupportContact(): Promise<SiteSettings> {
+  try {
+    return await apiFetchJson<SiteSettings>("/site-settings");
+  } catch {
+    return {};
+  }
+}
 
 // bkz. satın alma denetimi PF-1/PF-4: görünüm, bulunabildiğinde siparişin
 // GERÇEK ödeme durumundan seçilir (yalnız URL'deki success bayrağından
 // değil). success=pending: ödeme dönüşü kesin sonuç alamadı ya da işlenirken
 // hata oldu - sipariş "pending" bekletiliyor, mutabakat tekrar soracak.
-function resolveView(lookup: OrderLookup, hasAccess: boolean, hasOrder: boolean): ResultView {
+// success=review: ödeme alındı ama sipariş zaman aşımıyla iptal edilmişti
+// (API outcome "orphaned"); sipariş "failed" görünse de müşteriye "tekrar
+// deneyin" denmez - ekip inceler. Sipariş sonradan ödendi/iade edildiyse
+// gerçek durum gösterilir. Erişim anahtarı adresten silindikten sonra
+// yenilenen sayfada da aynı uyarı kalır (sipariş bilgisi gösterilmez).
+function resolveView(lookup: OrderLookup, hasAccess: boolean, hasOrder: boolean, underReview: boolean): ResultView {
+  if (underReview) {
+    const paymentStatus = lookup.state === "found" ? lookup.order.paymentStatus : undefined;
+    if (paymentStatus === "paid" || paymentStatus === "refunded") return "paid";
+    if (paymentStatus === "pending") return "pending";
+    return "review";
+  }
   if (lookup.state === "found") {
     const paymentStatus = lookup.order.paymentStatus;
     if (paymentStatus === "paid" || paymentStatus === "refunded") return "paid";
@@ -70,9 +91,10 @@ function resolveView(lookup: OrderLookup, hasAccess: boolean, hasOrder: boolean)
 }
 
 export default async function OrderResultPage({ searchParams }: Props) {
-  const { order: orderNumber, access } = await searchParams;
+  const { order: orderNumber, access, success } = await searchParams;
   const lookup = orderNumber ? await getOrder(orderNumber, access) : { state: "missing" as const };
-  const view = resolveView(lookup, Boolean(access), Boolean(orderNumber));
+  const view = resolveView(lookup, Boolean(access), Boolean(orderNumber), success === "review");
+  const support = view === "review" ? await getSupportContact() : {};
   const retryHref = `/siparis-sonucu?order=${encodeURIComponent(orderNumber ?? "")}&success=pending${access ? `&access=${encodeURIComponent(access)}` : ""}`;
 
   return (
@@ -137,6 +159,35 @@ export default async function OrderResultPage({ searchParams }: Props) {
                     Durumu Yenile
                   </Link>
                 )}
+              </>
+            ) : view === "review" ? (
+              <>
+                <i className="fas fa-hourglass-half" style={{ color: "var(--color-warning)" }} />
+                <h2>Ödemeniz İnceleniyor</h2>
+                {orderNumber && (
+                  <p>
+                    Sipariş No: <strong>{orderNumber}</strong>
+                  </p>
+                )}
+                <p>
+                  Ödemeniz alındı ancak siparişiniz zaman aşımına uğradığı için ekibimiz tarafından inceleniyor.{" "}
+                  <strong>Lütfen tekrar ödeme yapmayın;</strong> size e-posta ile bilgi vereceğiz veya tutar iade edilecek.
+                </p>
+                <p>
+                  Sorularınız için{" "}
+                  {support.site_email && (
+                    <>
+                      <a href={`mailto:${support.site_email}`}>{support.site_email}</a>
+                      {support.site_phone ? ", " : " veya "}
+                    </>
+                  )}
+                  {support.site_phone && (
+                    <>
+                      <a href={`tel:${support.site_phone.replace(/\D/g, "")}`}>{support.site_phone}</a> veya{" "}
+                    </>
+                  )}
+                  <Link href="/iletisim">İletişim</Link> sayfasından bize ulaşabilirsiniz{orderNumber ? " (sipariş numaranızı belirtin)" : ""}.
+                </p>
               </>
             ) : view === "locked" ? (
               <>
