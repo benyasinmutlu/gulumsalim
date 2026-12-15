@@ -145,7 +145,8 @@ export default function FinancePanel() {
           16'sında otomatik hazırlanır. */}
       <div className="alert alert-wa" style={{ marginBottom: 16 }}>
         <i className="fas fa-info-circle" /> Kazancınız, ürün teslim edildikten sonra 14 günlük cayma süresi iadesiz geçince
-        ödenebilir bakiyeye eklenir. Hakedişiniz her ayın 1&apos;inde ve 16&apos;sında kesintiler düşülerek otomatik hazırlanır ve
+        ödenebilir bakiyeye eklenir. PTT gönderileri teslimde otomatik işaretlenir; diğer kargolarda müşteri onaylar ya da
+        kargoya verilişten 10 gün sonra otomatik teslim sayılır. Hakedişiniz her ayın 1&apos;inde ve 16&apos;sında kesintiler düşülerek otomatik hazırlanır ve
         onaydan sonra IBAN hesabınıza aktarılır. Açık iade/şikâyet olan kalemlerin tutarı çözülene kadar dondurulur.
       </div>
       <div className="stats-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))" }}>

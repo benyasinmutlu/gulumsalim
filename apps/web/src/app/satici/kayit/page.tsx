@@ -83,6 +83,10 @@ export default async function VendorRegisterPage() {
                   bakiyeniz IBAN hesabınıza aktarılır.
                 </li>
                 <li>
+                  <strong>Teslim:</strong> Teslimi satıcı işaretlemez. PTT gönderileri teslimde otomatik işaretlenir;
+                  diğer kargolarda müşteri onaylar ya da kargoya verilişten 10 gün sonra otomatik teslim sayılır.
+                </li>
+                <li>
                   <strong>Bireysel / Kurumsal fark:</strong> Kurumsal Mağaza stok/varyant yönetimi yapabilir ve
                   ürünlerini kendisi aktif eder; Bireysel Satıcı tekil (2. el dahil) ürün satar, ürünleri admin
                   onayından sonra yayınlanır.
