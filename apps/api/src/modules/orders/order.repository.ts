@@ -4,6 +4,8 @@ import { db } from "../../db/client";
 import { accountingOutbox, campaigns, categories, coupons, customers, orderItems, orders, productImages, productVariants, products, shipments, vendors } from "../../db/schema/index";
 import { withdrawalEligibility } from "./withdrawal-policy";
 import { isCustomerCancellable } from "./customer-cancel.repository";
+import { autoDeliveryDueAt, deliveryModeOf, isCustomerDeliveryConfirmable, isPttTrackedShipment } from "./delivery-rules";
+import { env } from "../../config/env";
 import { findRewardCouponForOrder, issueRewardCouponTx } from "./reward-coupon";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
 import { syncProductToIndex } from "../catalog/search-index.service";
@@ -740,6 +742,9 @@ export async function findOrderItemsForDetail(orderId: number) {
       parentCategorySlug: detailParentCategories.slug,
       // bkz. PF-9: PTT ön kabulü oluşmuş kalem müşteri tarafından iptal edilemez.
       shipmentProviderStatus: shipments.providerStatus,
+      // Owner kararı (2026-12-15): PTT ile takip edilen kalemi PTT, diğerlerini
+      // müşteri ("Teslim aldım") ya da N günlük otomatik onay teslim eder.
+      shipmentProvider: shipments.provider,
     })
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
@@ -794,7 +799,7 @@ async function discountLabelFor(row: Pick<OrderRow, "couponId" | "campaignId" | 
 // anahtarı/özeti ve sözleşme snapshot'ı (satıcı TCKN/adresi içerir) dönmez.
 async function toCustomerOrderView(row: OrderRow) {
   const [detailItems, discountLabel] = await Promise.all([findOrderItemsForDetail(row.id), discountLabelFor(row)]);
-  const items = detailItems.map(({ shipmentProviderStatus, ...item }) => ({
+  const items = detailItems.map(({ shipmentProviderStatus, shipmentProvider, ...item }) => ({
     ...item,
     // bkz. PF-9: kargoya verilmeden önce müşteri iptali.
     customerCancellable: isCustomerCancellable({
@@ -802,6 +807,22 @@ async function toCustomerOrderView(row: OrderRow) {
       vendorStatus: item.vendorStatus,
       shipmentProviderStatus,
     }),
+    // Owner kararı (2026-12-15): "Teslim aldım" onayı ve otomatik teslim tarihi.
+    deliveryMode: deliveryModeOf(shipmentProvider, shipmentProviderStatus),
+    deliveryConfirmable: isCustomerDeliveryConfirmable({
+      paymentStatus: row.paymentStatus,
+      vendorStatus: item.vendorStatus,
+      shipmentProvider,
+      shipmentProviderStatus,
+    }),
+    autoDeliveryAt: row.paymentStatus === "paid"
+      ? autoDeliveryDueAt({
+        vendorStatus: item.vendorStatus,
+        shippedAt: item.shippedAt,
+        pttTracked: isPttTrackedShipment(shipmentProvider, shipmentProviderStatus),
+        days: env.DELIVERY_AUTO_CONFIRM_DAYS,
+      })?.toISOString() ?? null
+      : null,
   }));
   return {
     id: row.id,

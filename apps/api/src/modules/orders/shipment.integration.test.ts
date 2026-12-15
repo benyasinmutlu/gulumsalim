@@ -24,6 +24,7 @@ describe.runIf(Boolean(integrationDatabaseUrl))("shipment domain integration", (
   let markOrderPaid: (typeof import("./order.repository"))["markOrderPaid"];
   let markOrderPaymentFailed: (typeof import("./order.repository"))["markOrderPaymentFailed"];
   let transitionOrderItemStatus: (typeof import("../vendors/vendor-orders.service"))["transitionOrderItemStatus"];
+  let deliverOrderItem: (typeof import("../vendors/vendor-orders.service"))["deliverOrderItem"];
 
   let categoryId: number;
   let vendorAId: number; // kargo profili DOLU
@@ -73,7 +74,7 @@ describe.runIf(Boolean(integrationDatabaseUrl))("shipment domain integration", (
     ({ db, pool } = await import("../../db/client"));
     schema = await import("../../db/schema/index");
     ({ createOrder, markOrderPaid, markOrderPaymentFailed } = await import("./order.repository"));
-    ({ transitionOrderItemStatus } = await import("../vendors/vendor-orders.service"));
+    ({ transitionOrderItemStatus, deliverOrderItem } = await import("../vendors/vendor-orders.service"));
 
     const [category] = await db.insert(schema.categories).values({ name: "Shipment test", slug: `shipment-test-${suffix}` }).returning();
     categoryId = category!.id;
@@ -298,7 +299,8 @@ describe.runIf(Boolean(integrationDatabaseUrl))("shipment domain integration", (
     await markOrderPaid(order.id, "test-payment-id", items.map((i) => ({ orderItemId: i.id, paymentTransactionId: `${i.id}-txn` })));
     await transitionOrderItemStatus(vendorAId, items[0]!.id, "processing");
     await transitionOrderItemStatus(vendorAId, items[0]!.id, "shipped", { carrier: "Aras Kargo", number: "TRK-999" });
-    await transitionOrderItemStatus(vendorAId, items[0]!.id, "delivered");
+    // Owner kararı (2026-12-15): teslim satıcıdan değil müşteri onayından gelir.
+    await deliverOrderItem(items[0]!.id, { source: "customer" });
 
     const [updatedItem] = await db.select().from(schema.orderItems).where(eq(schema.orderItems.id, items[0]!.id));
     const [shipment] = await db.select().from(schema.shipments).where(eq(schema.shipments.id, updatedItem!.shipmentId!));

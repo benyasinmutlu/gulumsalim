@@ -13,6 +13,8 @@ import { orderItemCancelledAfterPaymentEvent } from "../accounting/accounting-ev
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 import { CONTACT_VISIBLE_ITEM_STATUSES, redactClosedOrderContact } from "./vendor-orders.privacy";
 import { shipByDeadline } from "./late-shipment-penalty";
+import { autoDeliveryDueAt, deliveryModeOf, isPttTrackedShipment } from "../orders/delivery-rules";
+import { env } from "../../config/env";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -103,6 +105,16 @@ export async function listVendorOrderItems(vendorId: number) {
     productImageUrl: imageByProductId.get(row.productId) ?? null,
     // 48 iş saati son kargolama tarihi (bkz. late-shipment-penalty.ts).
     shipByDeadline: shipByDeadline(row.paidAt),
+    // Owner kararı (2026-12-15): teslimi satıcı işaretlemez. PTT gönderisi PTT
+    // teslim kaydıyla, diğerleri müşteri onayıyla ya da bu tarihte otomatik
+    // teslim sayılır (bkz. orders/delivery-rules.ts).
+    deliveryMode: deliveryModeOf(row.shipmentProvider, row.shipmentProviderStatus),
+    autoDeliveryAt: autoDeliveryDueAt({
+      vendorStatus: row.vendorStatus,
+      shippedAt: row.shippedAt,
+      pttTracked: isPttTrackedShipment(row.shipmentProvider, row.shipmentProviderStatus),
+      days: env.DELIVERY_AUTO_CONFIRM_DAYS,
+    })?.toISOString() ?? null,
   }));
 }
 
@@ -113,38 +125,60 @@ export async function listVendorOrderItems(vendorId: number) {
 // gerçekte bu, eski (artık kaldırılan) admin panelin doğrudan durum
 // değiştirme özelliğiyle oluşmuş, orders.status ile order_items.vendorStatus
 // tutarsız kalmış siparişlere yol açmıştı (bkz. re-audit bulgusu).
-export async function findVendorOrderItem(vendorId: number, orderItemId: number) {
-  const [row] = await db
-    .select({
-      id: orderItems.id,
-      orderId: orderItems.orderId,
-      orderNumber: orders.orderNumber,
-      customerId: orders.customerId,
-      vendorId: orderItems.vendorId,
-      productId: orderItems.productId,
-      variantId: orderItems.variantId,
-      productNameSnapshot: orderItems.productNameSnapshot,
-      unitPrice: orderItems.unitPrice,
-      quantity: orderItems.quantity,
-      total: orderItems.total,
-      vendorStatus: orderItems.vendorStatus,
-      trackingCarrier: orderItems.trackingCarrier,
-      trackingNumber: orderItems.trackingNumber,
-      shippedAt: orderItems.shippedAt,
-      shipmentId: orderItems.shipmentId,
-      // bkz. kullanıcı isteği: "ürünlerin resimleri de olsun" - kargo
-      // durumu e-postalarında da ürün görseli gösterilir.
-      productSlug: products.slug,
-      productImage: productImages.url,
-    })
+// Teslim kuralı (bkz. orders/delivery-rules.ts) için kalemin bağlı olduğu
+// gönderinin PTT durumu da döner.
+const orderItemActionSelect = {
+  id: orderItems.id,
+  orderId: orderItems.orderId,
+  orderNumber: orders.orderNumber,
+  customerId: orders.customerId,
+  vendorId: orderItems.vendorId,
+  productId: orderItems.productId,
+  variantId: orderItems.variantId,
+  productNameSnapshot: orderItems.productNameSnapshot,
+  unitPrice: orderItems.unitPrice,
+  quantity: orderItems.quantity,
+  total: orderItems.total,
+  vendorStatus: orderItems.vendorStatus,
+  trackingCarrier: orderItems.trackingCarrier,
+  trackingNumber: orderItems.trackingNumber,
+  shippedAt: orderItems.shippedAt,
+  shipmentId: orderItems.shipmentId,
+  // bkz. kullanıcı isteği: "ürünlerin resimleri de olsun" - kargo
+  // durumu e-postalarında da ürün görseli gösterilir.
+  productSlug: products.slug,
+  productImage: productImages.url,
+  shipmentProvider: shipments.provider,
+  shipmentProviderStatus: shipments.providerStatus,
+};
+
+function selectOrderItemForAction() {
+  return db
+    .select(orderItemActionSelect)
     .from(orderItems)
     .innerJoin(orders, eq(orderItems.orderId, orders.id))
     .leftJoin(products, eq(orderItems.productId, products.id))
     .leftJoin(productImages, and(eq(productImages.productId, orderItems.productId), eq(productImages.isPrimary, true)))
+    .leftJoin(shipments, eq(shipments.id, orderItems.shipmentId));
+}
+
+export async function findVendorOrderItem(vendorId: number, orderItemId: number) {
+  const [row] = await selectOrderItemForAction()
     .where(and(eq(orderItems.id, orderItemId), eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid")))
     .limit(1);
   return row ?? null;
 }
+
+// Satıcı kapsamı olmadan (PTT takibi, müşteri onayı, otomatik onay, admin):
+// yetki çağıranda çözülür; yine yalnız ödemesi alınmış siparişin kalemi döner.
+export async function findPaidOrderItemForAction(orderItemId: number) {
+  const [row] = await selectOrderItemForAction()
+    .where(and(eq(orderItems.id, orderItemId), eq(orders.paymentStatus, "paid")))
+    .limit(1);
+  return row ?? null;
+}
+
+export type OrderItemForAction = NonNullable<Awaited<ReturnType<typeof findPaidOrderItemForAction>>>;
 
 export async function getShippedItemNotificationData(orderItemId: number) {
   const [row] = await db

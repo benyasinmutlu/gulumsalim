@@ -226,7 +226,7 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
     await db.update(schema.orderItems).set({ vendorStatus: "shipped", shippedAt: new Date() }).where(eq(schema.orderItems.id, item.id));
     await db.update(schema.products).set({ categoryId }).where(eq(schema.products.id, accessory!.id));
 
-    await vendorOrders.transitionOrderItemStatus(vendorId, item.id, "delivered");
+    await vendorOrders.deliverOrderItem(item.id, { source: "auto" });
     const [earning] = await db.select().from(schema.vendorEarnings).where(eq(schema.vendorEarnings.orderItemId, item.id));
     expect(earning).toMatchObject({ commissionRate: "30.00", grossAmount: "100.00", commissionAmount: "30.00", netAmount: "70.00" });
   });
