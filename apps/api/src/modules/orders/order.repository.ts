@@ -377,6 +377,7 @@ export async function findOrderByCheckoutIdempotencyKey(key: string) {
       orderNumber: orders.orderNumber,
       paymentStatus: orders.paymentStatus,
       checkoutRequestHash: orders.checkoutRequestHash,
+      paymentRef: orders.paymentRef,
       checkoutFormContent: orders.checkoutFormContent,
       createdAt: orders.createdAt,
     })
@@ -420,6 +421,7 @@ export async function findResumablePendingOrder(
       orderNumber: orders.orderNumber,
       total: orders.total,
       createdAt: orders.createdAt,
+      paymentRef: orders.paymentRef,
       checkoutFormContent: orders.checkoutFormContent,
     })
     .from(orders)

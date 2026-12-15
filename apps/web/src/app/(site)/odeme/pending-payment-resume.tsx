@@ -7,8 +7,7 @@ import IyzicoCheckoutForm from "./iyzico-checkout-form";
 
 interface ResumeResult {
   orderNumber: string;
-  checkoutFormContent: string;
-  paymentPageUrl?: string;
+  paymentPageUrl: string;
 }
 
 function formatMoney(value: string) {
@@ -22,12 +21,10 @@ function formatMoney(value: string) {
 // sipariş ya da yeni stok rezervasyonu açılmaz).
 export default function PendingPaymentResume({
   pending,
-  nonce,
   compact = false,
   auto = false,
 }: {
   pending: PendingPaymentInfo;
-  nonce?: string;
   compact?: boolean;
   auto?: boolean;
 }) {
@@ -44,7 +41,7 @@ export default function PendingPaymentResume({
       setResult(await mutateJson<ResumeResult>("/checkout/pending-payment/resume", "POST", { orderNumber: pending.orderNumber }));
     } catch (err) {
       setError(
-        err instanceof ClientApiError && err.status === 404
+        err instanceof ClientApiError && err.code === "payment_unavailable" ? err.message : err instanceof ClientApiError && err.status === 404
           ? "Bu ödemenin süresi dolmuş olabilir. Ödeme tamamlanmadıysa sipariş en geç bir saat içinde kendiliğinden iptal edilir ve ürünler yeniden satın alınabilir."
           : "Bekleyen ödemeye şu anda dönülemedi, lütfen biraz sonra tekrar deneyin.",
       );
@@ -59,16 +56,8 @@ export default function PendingPaymentResume({
     void resume();
   }, [auto, resume]);
 
-  if (result) {
-    return (
-      <div className="form-card">
-        <p style={{ marginBottom: "1rem" }}>
-          Sipariş No: <strong>{result.orderNumber}</strong> — ödemeyi tamamlamak için aşağıdaki formu kullanın.
-        </p>
-        <IyzicoCheckoutForm orderNumber={result.orderNumber} paymentPageUrl={result.paymentPageUrl} content={result.checkoutFormContent} nonce={nonce} />
-      </div>
-    );
-  }
+  if (result) return <IyzicoCheckoutForm {...result} />;
+
 
   if (dismissed) return null;
 
