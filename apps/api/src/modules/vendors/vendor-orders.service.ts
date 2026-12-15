@@ -10,7 +10,14 @@ import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository
 import { findCustomerById } from "../auth/auth.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
 import { notifyCustomerItemCancelled } from "../orders/cancellation-notifications";
-import { findVendorOrderItem, ShipmentProviderRegisteredError, updateVendorOrderItemStatus } from "./vendor-orders.repository";
+import {
+  findPaidOrderItemForAction,
+  findVendorOrderItem,
+  type OrderItemForAction,
+  ShipmentProviderRegisteredError,
+  updateVendorOrderItemStatus,
+} from "./vendor-orders.repository";
+import { type DeliverySource, isPttTrackedShipment, sellerDeliveryBlockedMessage } from "../orders/delivery-rules";
 
 // bkz. satıcı denetimi VB-5.
 export const PTT_REGISTERED_CANCEL_MESSAGE = "Bu kalem için PTT kaydı oluşturuldu; iptal için destek ile iletişime geçin";
@@ -72,6 +79,65 @@ export class OrderItemNotFoundError extends Error {}
 export class InvalidStatusTransitionError extends Error {}
 
 export class MissingTrackingInfoError extends Error {}
+// Owner kararı (2026-12-15): satıcı kalemi "teslim edildi" yapamaz (409).
+export class SellerDeliveryNotAllowedError extends InvalidStatusTransitionError {}
+
+// Teslim bildirimi (site içi + e-posta). Metin bugünküyle aynıdır; yalnız
+// otomatik onayda müşteriye neden teslim sayıldığı ve ürün ulaşmadıysa ne
+// yapacağı söylenir. E-posta hatası teslimi geri almaz (sendOrderStatusEmail).
+async function notifyCustomerItemDelivered(item: OrderItemForAction, source: DeliverySource, autoConfirmDays: number) {
+  const auto = source === "auto";
+  await createCustomerNotification(
+    item.customerId,
+    "order_delivered",
+    "Siparişiniz Teslim Edildi",
+    auto
+      ? `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" kargoya verilişinin üzerinden ${autoConfirmDays} gün geçtiği için teslim edildi sayıldı. Ürün size ulaşmadıysa bizimle iletişime geçin.`
+      : `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" teslim edildi olarak işaretlendi.`,
+    `/hesabim/siparisler/${item.orderNumber}`,
+  );
+  const trackHref = `${env.SITE_URL}/hesabim/siparisler/${item.orderNumber}`;
+  await sendOrderStatusEmail(
+    item.customerId,
+    `Siparişiniz Teslim Edildi - #${item.orderNumber}`,
+    `Siparişiniz teslim edildi - #${item.orderNumber}`,
+    emailHeading("Siparişiniz Teslim Edildi ✅") +
+      (auto
+        ? `<p>#${escapeHtml(item.orderNumber)} numaralı siparişinizdeki ürün, kargoya verilişinin üzerinden ${autoConfirmDays} gün geçtiği için teslim edildi sayıldı:</p>`
+        : `<p>#${escapeHtml(item.orderNumber)} numaralı siparişinizdeki ürün teslim edildi olarak işaretlendi:</p>`) +
+      emailProductRow({
+        image: item.productImage,
+        name: item.productNameSnapshot,
+        meta: `${item.quantity} adet`,
+        priceHtml: `<strong>${Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</strong>`,
+        href: item.productSlug ? `/urun/${item.productSlug}` : undefined,
+      }) +
+      (auto ? `<p>Ürün size ulaşmadıysa lütfen bizimle iletişime geçin.</p>` : "") +
+      `<p>Bir sorun varsa sipariş sayfanızdan iade talebi oluşturabilirsiniz.</p>` +
+      emailButton(trackHref, "Siparişimi Görüntüle"),
+  );
+}
+
+// Teslimin TEK giriş noktası (PTT takibi, müşteri onayı, otomatik onay,
+// admin düzeltmesi). Yetki/kural denetimi çağırandadır; burada yalnız
+// "shipped" -> "delivered" geçişi, hakediş + muhasebe olayı
+// (markDeliveredAndCreditEarning) ve müşteri bildirimi yapılır. Kalem artık
+// "shipped" değilse (eşzamanlı başka bir onay ya da tekrar çalışan takip)
+// InvalidStatusTransitionError atılır, hiçbir şey ikinci kez yazılmaz ve
+// bildirim gitmez.
+export async function deliverOrderItem(
+  orderItemId: number,
+  options: { source: DeliverySource; deliveredAt?: Date; item?: OrderItemForAction },
+) {
+  const item = options.item ?? await findPaidOrderItemForAction(orderItemId);
+  if (!item) throw new OrderItemNotFoundError();
+  if (item.vendorStatus !== "shipped") {
+    throw new InvalidStatusTransitionError(`"${item.vendorStatus}" durumundaki kalem teslim edildi olarak işaretlenemez`);
+  }
+  const updated = await markDeliveredAndCreditEarning(item.vendorId, item.id, item.orderId, item.total, options.deliveredAt);
+  await notifyCustomerItemDelivered(item, options.source, env.DELIVERY_AUTO_CONFIRM_DAYS).catch(() => {});
+  return updated;
+}
 
 export async function transitionOrderItemStatus(
   vendorId: number,
@@ -81,6 +147,17 @@ export async function transitionOrderItemStatus(
 ) {
   const item = await findVendorOrderItem(vendorId, orderItemId);
   if (!item) throw new OrderItemNotFoundError();
+
+  // Owner kararı (2026-12-15): satıcının tıklaması cayma süresini, hakediş
+  // blokajını ve komisyon tahakkukunu başlatmaz. PTT gönderisi PTT teslim
+  // kaydıyla, diğer kargolar müşteri onayı ya da N gün sonra otomatik teslim
+  // sayılır (bkz. orders/delivery-rules.ts, vendors/delivery-confirmation.ts).
+  if (nextStatus === "delivered") {
+    throw new SellerDeliveryNotAllowedError(sellerDeliveryBlockedMessage(
+      isPttTrackedShipment(item.shipmentProvider, item.shipmentProviderStatus),
+      env.DELIVERY_AUTO_CONFIRM_DAYS,
+    ));
+  }
 
   if (!isTransitionAllowed(item.vendorStatus as Status, nextStatus)) {
     throw new InvalidStatusTransitionError(`"${item.vendorStatus}" durumundan "${nextStatus}" durumuna geçilemez`);
@@ -94,42 +171,13 @@ export async function transitionOrderItemStatus(
     throw new MissingTrackingInfoError();
   }
 
-  if (nextStatus === "delivered") {
-    const updated = await markDeliveredAndCreditEarning(vendorId, item.id, item.orderId, item.total);
-    await createCustomerNotification(
-      item.customerId,
-      "order_delivered",
-      "Siparişiniz Teslim Edildi",
-      `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" teslim edildi olarak işaretlendi.`,
-      `/hesabim/siparisler/${item.orderNumber}`,
-    );
-    const trackHref = `${env.SITE_URL}/hesabim/siparisler/${item.orderNumber}`;
-    await sendOrderStatusEmail(
-      item.customerId,
-      `Siparişiniz Teslim Edildi - #${item.orderNumber}`,
-      `Siparişiniz teslim edildi - #${item.orderNumber}`,
-      emailHeading("Siparişiniz Teslim Edildi ✅") +
-        `<p>#${escapeHtml(item.orderNumber)} numaralı siparişinizdeki ürün teslim edildi olarak işaretlendi:</p>` +
-        emailProductRow({
-          image: item.productImage,
-          name: item.productNameSnapshot,
-          meta: `${item.quantity} adet`,
-          priceHtml: `<strong>${Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</strong>`,
-          href: item.productSlug ? `/urun/${item.productSlug}` : undefined,
-        }) +
-        `<p>Bir sorun varsa sipariş sayfanızdan iade talebi oluşturabilirsiniz.</p>` +
-        emailButton(trackHref, "Siparişimi Görüntüle"),
-    );
-    return updated;
-  }
-
   let updated: Awaited<ReturnType<typeof updateVendorOrderItemStatus>>;
   try {
     updated = await updateVendorOrderItemStatus(
       vendorId,
       orderItemId,
       item.vendorStatus as "pending" | "processing",
-      nextStatus as Exclude<Status, "pending">,
+      nextStatus as Exclude<Status, "pending" | "delivered">,
       tracking,
     );
   } catch (err) {
@@ -191,9 +239,12 @@ export async function transitionOrderItemStatus(
 // ya hep ya hiç yazılır. vendor_earnings.order_item_id UNIQUE olduğu için
 // aynı kalem yanlışlıkla iki kez "delivered"a alınsa bile çifte kazanç
 // kredisi imkansızdır.
-async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: number, orderId: number, total: string) {
+// deliveredAt: PTT teslim hareketinin tarihi (bkz. delivery-rules.ts
+// pttDeliveryDate); verilmezse ya da gelecekteyse "şimdi".
+async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: number, orderId: number, total: string, requestedDeliveredAt?: Date) {
   return db.transaction(async (tx) => {
-    const deliveredAt = new Date();
+    const now = new Date();
+    const deliveredAt = requestedDeliveredAt && requestedDeliveredAt.getTime() <= now.getTime() ? requestedDeliveredAt : now;
     // bkz. satıcı denetimi VB-9: sipariş satırı kilitlenir; eşzamanlı iki
     // "teslim edildi" geçişi birbirini eski durumda görüp siparişi "shipped"
     // bırakamaz.

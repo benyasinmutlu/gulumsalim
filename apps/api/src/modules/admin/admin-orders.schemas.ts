@@ -13,3 +13,8 @@ export const orderListQuerySchema = z.object({
 export const adminCancelOrderItemSchema = z.object({
   reason: z.string().trim().min(5, "İptal gerekçesi en az 5 karakter olmalıdır").max(500, "İptal gerekçesi en fazla 500 karakter olabilir"),
 });
+
+// Elle teslim düzeltmesi de gerekçesiz yapılamaz (denetim günlüğüne yazılır).
+export const adminDeliverOrderItemSchema = z.object({
+  reason: z.string().trim().min(5, "Gerekçe en az 5 karakter olmalıdır").max(500, "Gerekçe en fazla 500 karakter olabilir"),
+});

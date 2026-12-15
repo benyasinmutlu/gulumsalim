@@ -89,6 +89,10 @@ const envSchema = z.object({
   PTT_PASSWORD: z.preprocess((value) => value === "" ? undefined : value, z.string().min(1).optional()),
   PTT_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(15_000),
   PTT_TRACKING_POLL_INTERVAL_MS: z.coerce.number().int().min(60_000).max(86_400_000).default(900_000),
+  // PTT dışı kargolarda (satıcının elle girdiği firma + takip no) müşteri
+  // "Teslim aldım" demezse kalem, kargoya verilişten bu kadar gün sonra
+  // otomatik teslim sayılır (bkz. vendors/delivery-confirmation.ts).
+  DELIVERY_AUTO_CONFIRM_DAYS: z.coerce.number().int().min(3).max(60).default(10),
 
   // Dış muhasebe/e-belge entegrasyonu (bkz. docs/ACCOUNTING_INTEGRATION_RUNBOOK.md).
   // Finansal olaylar accounting_outbox'a bu değerlerden BAĞIMSIZ olarak her zaman

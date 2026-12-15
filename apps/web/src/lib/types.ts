@@ -69,6 +69,11 @@ export interface CustomerOrderDetail {
     deliveredAt?: string | null;
     // bkz. PF-9: kargoya verilmeden önce müşteri iptal edebilir mi.
     customerCancellable?: boolean;
+    // Owner kararı (2026-12-15): PTT gönderisi PTT teslim kaydıyla, diğerleri
+    // müşterinin "Teslim aldım" onayıyla ya da autoDeliveryAt'te teslim olur.
+    deliveryMode?: "ptt" | "customer_or_auto";
+    deliveryConfirmable?: boolean;
+    autoDeliveryAt?: string | null;
     // bkz. PF-10: 14 günlük cayma (iade) hakkı ve son günü.
     withdrawal?: {
       eligible: boolean;
@@ -525,6 +530,9 @@ export interface VendorOrderItem {
   // 48 iş saatlik son kargolama tarihi (geç kargo cezası) ve yazılmış ceza.
   shipByDeadline?: string | null;
   latePenaltyAmount?: string | null;
+  // Owner kararı (2026-12-15): teslimi satıcı işaretlemez (bkz. API delivery-rules.ts).
+  deliveryMode?: "ptt" | "customer_or_auto";
+  autoDeliveryAt?: string | null;
   // bkz. VB-11: tamamlanan kalemlerde teslimat adresi/telefon/not null gelir,
   // müşteri e-postası satıcıya artık döndürülmeyebilir.
   shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string } | null;

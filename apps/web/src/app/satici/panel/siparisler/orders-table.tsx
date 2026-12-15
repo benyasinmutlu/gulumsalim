@@ -36,11 +36,18 @@ const STATUS_CLASS: Record<VendorOrderItem["vendorStatus"], string> = {
   refunded: "muted",
 };
 
+// Owner kararı (2026-12-15): "teslim edildi" artık satıcının tıklaması değil
+// (cayma süresi, hakediş blokajı ve komisyon tahakkuku teslimle başlar). PTT
+// gönderisi PTT teslim kaydıyla, diğer kargolar müşteri onayıyla ya da
+// kargoya verilişten 10 gün sonra otomatik teslim sayılır; API satıcının
+// "delivered" isteğini 409 ile reddeder.
 const NEXT_ACTION: Partial<Record<VendorOrderItem["vendorStatus"], { label: string; next: string }>> = {
   pending: { label: "Hazırlanıyor Olarak İşaretle", next: "processing" },
   processing: { label: "Kargoya Ver", next: "shipped" },
-  shipped: { label: "Teslim Edildi Olarak İşaretle", next: "delivered" },
 };
+
+const DELIVERY_RULE_TEXT =
+  "PTT gönderileri teslimde otomatik işaretlenir; diğer kargolarda müşteri onaylar ya da kargoya verilişten 10 gün sonra otomatik teslim sayılır.";
 
 // bkz. mağaza UI denetimi VU-6/VU-8: API yalnızca henüz kargolanmamış
 // kalemlerin iptaline ve PTT kaydına izin verir.
@@ -48,20 +55,12 @@ const OPEN_ITEM_STATUSES: VendorOrderItem["vendorStatus"][] = ["pending", "proce
 
 // bkz. mağaza UI denetimi VU-7: geri alınamayan işlemler onay penceresinden geçer.
 type PendingConfirm =
-  | { kind: "deliver"; item: VendorOrderItem }
   | { kind: "cancel"; item: VendorOrderItem }
   | { kind: "reject"; item: VendorOrderItem; refund: VendorRefund }
   | { kind: "receivedWithoutTracking"; item: VendorOrderItem; refund: VendorRefund };
 
 function confirmCopy(pending: PendingConfirm): { title: string; body: string; confirmLabel: string; danger: boolean } {
   switch (pending.kind) {
-    case "deliver":
-      return {
-        title: "Teslim edildi olarak işaretlensin mi?",
-        body: "Bu işlem geri alınamaz: kalem teslim edilmiş sayılır ve kazancınız bakiyenize eklenir. Yalnızca ürün müşteriye gerçekten ulaştıysa onaylayın.",
-        confirmLabel: "Teslim Edildi Olarak İşaretle",
-        danger: false,
-      };
     case "cancel":
       return {
         title: "Sipariş kalemi iptal edilsin mi?",
@@ -275,10 +274,6 @@ export default function OrdersTable({ initialFilter = "Tümü" }: { initialFilte
       setTrackingNumber(item.trackingNumber ?? "");
       return;
     }
-    if (action.next === "delivered") {
-      setConfirmAction({ kind: "deliver", item });
-      return;
-    }
     await updateStatus(item, action.next, "Sipariş durumu güncellenemedi");
   }
 
@@ -365,8 +360,7 @@ export default function OrdersTable({ initialFilter = "Tümü" }: { initialFilte
     const pending = confirmAction;
     setConfirmBusy(true);
     try {
-      if (pending.kind === "deliver") await updateStatus(pending.item, "delivered", "Teslim durumu kaydedilemedi");
-      else if (pending.kind === "cancel") await updateStatus(pending.item, "cancelled", "Sipariş kalemi iptal edilemedi");
+      if (pending.kind === "cancel") await updateStatus(pending.item, "cancelled", "Sipariş kalemi iptal edilemedi");
       else if (pending.kind === "reject") await decideRefund(pending.item, pending.refund, "reject");
       else await markReceived(pending.item, pending.refund);
     } finally {
@@ -415,6 +409,10 @@ export default function OrdersTable({ initialFilter = "Tümü" }: { initialFilte
           </button>
         </div>
       )}
+      <div className="alert alert-wa" style={{ marginBottom: 16 }}>
+        <i className="fas fa-truck" />
+        <span>{DELIVERY_RULE_TEXT}</span>
+      </div>
       <div className="stats-grid">
         <div className="stat-card">
           <div className="sc-label"><i className="fas fa-shopping-bag" /> Toplam</div>
@@ -552,6 +550,18 @@ export default function OrdersTable({ initialFilter = "Tümü" }: { initialFilte
                         {item.shipByDeadline && (item.vendorStatus === "pending" || item.vendorStatus === "processing") && (
                           <div style={{ fontSize: 11, color: "var(--tx2)", marginTop: 2 }} title="Ödemeden itibaren 48 iş saati (hafta sonu ve resmi tatiller hariç). Geçerse ürün tutarının %25'i ceza olarak hakedişten düşülür.">
                             Son kargolama: {new Date(item.shipByDeadline).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", dateStyle: "short", timeStyle: "short" })}
+                          </div>
+                        )}
+                        {item.vendorStatus === "shipped" && (
+                          <div
+                            style={{ fontSize: 11, color: "var(--tx2)", marginTop: 2 }}
+                            title={DELIVERY_RULE_TEXT}
+                          >
+                            {item.deliveryMode === "ptt"
+                              ? "PTT teslim ettiğinde otomatik işaretlenir"
+                              : item.autoDeliveryAt
+                                ? `Müşteri onaylar ya da ${new Date(item.autoDeliveryAt).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", dateStyle: "short", timeStyle: "short" })} tarihinde otomatik teslim sayılır`
+                                : "Müşteri onaylar ya da kargoya verilişten 10 gün sonra otomatik teslim sayılır"}
                           </div>
                         )}
                         {item.latePenaltyAmount && (
