@@ -3,7 +3,8 @@
 // dahil - kullanıcı kararı 2026-11-30). Kural, ürünün kategorisi VEYA üst
 // kategorisi bu slug'lardan biriyse uygulanır (alt kategoriler de kapsanır).
 // Admin bir satıcıya özel oran (vendors.commissionRate) atadıysa o kazanır.
-// Oran kazanç oluşturulurken çözülür ve vendor_earnings.commission_rate'e
+// Oran sipariş anında çözülüp order_items.commission_rate'e dondurulur,
+// teslimde kazanç bu oranla oluşur ve vendor_earnings.commission_rate'e
 // yazılır; sonradan kategori/oran değişse de geçmiş yeniden hesaplanmaz.
 export const DEFAULT_COMMISSION_RATE = 10;
 
@@ -39,4 +40,25 @@ export function resolveCommissionRate(input: CommissionInput): { rate: number; s
     }
   }
   return { rate: DEFAULT_COMMISSION_RATE, source: "default" };
+}
+
+// Sipariş anında order_items.commission_rate'e yazılan donmuş oran (numeric(5,2)).
+export function commissionRateSnapshot(input: CommissionInput): string {
+  return resolveCommissionRate(input).rate.toFixed(2);
+}
+
+// Kalemde donmuş oran (yoksa ya da geçersizse - elle bozulmuş veri - null).
+export function frozenCommissionRate(snapshot: string | null | undefined): number | null {
+  if (snapshot === null || snapshot === undefined || snapshot === "") return null;
+  const frozen = Number(snapshot);
+  return Number.isFinite(frozen) && frozen >= 0 && frozen <= 100 ? frozen : null;
+}
+
+// Teslimde kullanılacak oran: kalemde donmuş oran varsa o, yoksa (0090 öncesi
+// kalem) bugünkü kurallara göre çözülen oran; lookup yalnız gerektiğinde çağrılır.
+export async function commissionRateForDelivery(
+  snapshot: string | null | undefined,
+  lookup: () => Promise<CommissionInput>,
+): Promise<number> {
+  return frozenCommissionRate(snapshot) ?? resolveCommissionRate(await lookup()).rate;
 }

@@ -21,11 +21,13 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
   let adjustments: typeof import("./vendor-adjustments");
   let cycle: typeof import("./vendor-payout-cycle");
   let latePenalty: typeof import("./late-shipment-penalty");
+  let vendorOrders: typeof import("./vendor-orders.service");
 
   const suffix = Date.now();
   let vendorId: number;
   let productId: number;
   let customerId: number;
+  let categoryId: number;
   let counter = 0;
 
   async function paidItem(total: string, paidAt: Date) {
@@ -53,8 +55,10 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
     adjustments = await import("./vendor-adjustments");
     cycle = await import("./vendor-payout-cycle");
     latePenalty = await import("./late-shipment-penalty");
+    vendorOrders = await import("./vendor-orders.service");
 
     const [category] = await db.insert(schema.categories).values({ name: "Money test", slug: `money-test-${suffix}` }).returning();
+    categoryId = category!.id;
     const [vendor] = await db
       .insert(schema.vendors)
       .values({
@@ -158,5 +162,41 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
       .from(schema.vendorAdjustments)
       .where(and(eq(schema.vendorAdjustments.vendorId, vendorId), eq(schema.vendorAdjustments.status, "open")));
     expect(open).toHaveLength(0);
+  });
+
+  it("credits the commission rate frozen at purchase even if the product changes category", async () => {
+    // Aksesuar (%30) alt kategorisindeki ürün satılır; satıcı teslimden önce
+    // ürünü %10'luk kategoriye taşır. Hakediş yine %30 ile hesaplanmalı.
+    await db.insert(schema.categories).values({ name: "Aksesuar", slug: "aksesuar" }).onConflictDoNothing();
+    const [aksesuar] = await db.select().from(schema.categories).where(eq(schema.categories.slug, "aksesuar"));
+    const [kupe] = await db
+      .insert(schema.categories)
+      .values({ name: "Küpe test", slug: `money-kupe-${suffix}`, parentId: aksesuar!.id })
+      .returning();
+    const [accessory] = await db
+      .insert(schema.products)
+      .values({ vendorId, categoryId: kupe!.id, name: "Money Küpe", slug: `money-kupe-urun-${suffix}`, basePrice: "100.00", stock: 5, status: "active" })
+      .returning();
+    counter += 1;
+    const orderNumber = `MONEY-${suffix}-${counter}`;
+    const { order, items } = await orderRepo.createOrder({
+      customerId,
+      orderNumber,
+      subtotal: "100.00",
+      shippingFee: "0.00",
+      total: "100.00",
+      shippingAddress: { fullName: "Money Test", phone: "05551112233", city: "İstanbul", district: "Kadıköy", addressLine: "Test Mah. No:1" },
+      items: [{ vendorId, productId: accessory!.id, paymentItemRef: `${orderNumber}-1`, productNameSnapshot: "Money Küpe", unitPrice: "100.00", quantity: 1, total: "100.00" }],
+    });
+    const item = items[0]!;
+    expect(item.commissionRate).toBe("30.00");
+
+    await db.update(schema.orders).set({ paymentStatus: "paid", paidAt: new Date() }).where(eq(schema.orders.id, order.id));
+    await db.update(schema.orderItems).set({ vendorStatus: "shipped", shippedAt: new Date() }).where(eq(schema.orderItems.id, item.id));
+    await db.update(schema.products).set({ categoryId }).where(eq(schema.products.id, accessory!.id));
+
+    await vendorOrders.transitionOrderItemStatus(vendorId, item.id, "delivered");
+    const [earning] = await db.select().from(schema.vendorEarnings).where(eq(schema.vendorEarnings.orderItemId, item.id));
+    expect(earning).toMatchObject({ commissionRate: "30.00", grossAmount: "100.00", commissionAmount: "30.00", netAmount: "70.00" });
   });
 });

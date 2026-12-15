@@ -631,6 +631,13 @@
       "when": 1797350815424,
       "tag": "0089_vendor_invoice_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797352967055,
+      "tag": "0090_order_item_commission_rate",
+      "breakpoints": true
     }
   ]
 }

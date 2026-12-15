@@ -248,6 +248,11 @@ export const orderItems = pgTable("order_items", {
   // Satıcı finansmanlı kampanyada hakediş brütü total - campaign_discount
   // olur; kupon (platform finansmanlı) burada YOKTUR. 0079 öncesi kalemlerde 0.
   campaignDiscount: numeric("campaign_discount", { precision: 10, scale: 2 }).notNull().default("0.00"),
+  // Sipariş anında donmuş platform komisyon oranı (yüzde, bkz. commission.ts
+  // resolveCommissionRate). Teslimde hakediş bu oranla hesaplanır; satıcı
+  // ürünü sonradan daha düşük oranlı bir kategoriye taşısa da değişmez.
+  // 0090 öncesi kalemlerde null kalır ve teslim anındaki oran kullanılır.
+  commissionRate: numeric("commission_rate", { precision: 5, scale: 2 }),
   vendorStatus: orderStatusEnum("vendor_status").notNull().default("pending"),
   // Kargo bilgisi satici tarafindan girilir (urunu satici kargoluyor) -
   // hem musteri hem admin gorebilir. "shipped" durumuna gecerken zorunlu

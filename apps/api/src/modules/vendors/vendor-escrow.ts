@@ -12,7 +12,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { db } from "../../db/client";
 import { categories, orderItems, orders, products, vendorEarnings, vendors } from "../../db/schema/index";
 import { formatKurus, toKurus } from "../accounting/accounting-money";
-import { resolveCommissionRate } from "./commission";
+import { frozenCommissionRate, resolveCommissionRate } from "./commission";
 import { openAdjustmentsTotal } from "./vendor-adjustments";
 import { calculateEarning, earningGrossBase } from "./vendor-orders.service";
 
@@ -132,13 +132,15 @@ export async function getVendorBalanceBreakdown(vendorId: number, now = new Date
     .filter((date) => date.getTime() > now.getTime())
     .sort((a, b) => a.getTime() - b.getTime())[0];
 
-  // Yoldaki kalemler: kategoriye göre komisyon ve satıcı finansmanlı kampanya
-  // payı ile tahmini net (gerçek tutar teslimde vendor_earnings'e yazılır).
+  // Yoldaki kalemler: sipariş anında donmuş komisyon (0090 öncesi kalemlerde
+  // kategoriye göre) ve satıcı finansmanlı kampanya payı ile tahmini net
+  // (gerçek tutar teslimde vendor_earnings'e yazılır).
   const parentCategories = alias(categories, "parent_categories");
   const inTransitRows = await db
     .select({
       total: orderItems.total,
       campaignDiscount: orderItems.campaignDiscount,
+      commissionRate: orderItems.commissionRate,
       categorySlug: categories.slug,
       parentCategorySlug: parentCategories.slug,
     })
@@ -153,11 +155,11 @@ export async function getVendorBalanceBreakdown(vendorId: number, now = new Date
       inArray(orderItems.vendorStatus, ["pending", "processing", "shipped"]),
     ));
   const inTransit = inTransitRows.reduce((sum, row) => {
-    const { rate } = resolveCommissionRate({
+    const rate = frozenCommissionRate(row.commissionRate) ?? resolveCommissionRate({
       vendorOverride: vendor?.commissionRate,
       categorySlug: row.categorySlug,
       parentCategorySlug: row.parentCategorySlug,
-    });
+    }).rate;
     return sum + (toKurus(calculateEarning(earningGrossBase(row.total, row.campaignDiscount), rate).netAmount) ?? 0n);
   }, 0n);
 
