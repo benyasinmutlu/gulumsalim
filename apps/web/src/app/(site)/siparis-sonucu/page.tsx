@@ -97,7 +97,10 @@ export default async function OrderResultPage({ searchParams }: Props) {
                 )}
                 {lookup.state==="found" && <section className="receipt-info">
                   {lookup.order.createdAt && <time>{new Date(lookup.order.createdAt).toLocaleDateString("tr-TR",{timeZone:"Europe/Istanbul"})}</time>}
-                  {lookup.order.shippingAddress && <p>{lookup.order.shippingAddress.addressLine} · {lookup.order.shippingAddress.district} / {lookup.order.shippingAddress.city}</p>}
+                  {/* Erişim anahtarlı (misafir e-posta bağlantısı, süresiz) görünümde açık
+                      adres gösterilmez - bağlantı iletilirse sokak/kapı bilgisi sızmasın;
+                      oturum açmış sahibi tam adresi görür. */}
+                  {lookup.order.shippingAddress && <p>{access ? "" : `${lookup.order.shippingAddress.addressLine} · `}{lookup.order.shippingAddress.district} / {lookup.order.shippingAddress.city}</p>}
                   <ul>{lookup.order.items?.map(i=><li key={i.id}><strong>{i.vendorStoreName}</strong> · {i.productNameSnapshot} {i.variantLabel} × {i.quantity}</li>)}</ul>
                   <Link href={access?"/siparis-takip":"/hesabim/siparisler/"+encodeURIComponent(lookup.order.orderNumber)}>Siparişimi gör</Link>
                   <Link href="/urunler">Alışverişe devam et</Link>
