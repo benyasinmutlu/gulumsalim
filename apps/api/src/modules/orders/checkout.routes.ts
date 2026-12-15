@@ -1,3 +1,4 @@
+import { readPresentation } from "./checkout-presentation";
 import { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
 import { checkoutIdempotencyKeySchema, checkoutSchema, contractPreviewSchema, type SelectedLine } from "./checkout.schemas";
@@ -158,7 +159,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
   // oturum/alıcı başına istek sınırı (checkoutRateLimit) ve aynı anda açık
   // bekleyen sipariş sınırı (checkout-capacity.ts).
   app.post("/checkout", { preHandler: [app.checkoutRateLimit, app.csrfProtection] }, async (request, reply) => {
-    const { shippingAddress, identityNumber, email, orderNote, contractAccepted, contractAcceptanceToken, selectedLines } = checkoutSchema.parse(request.body);
+    const { shippingAddress, identityNumber, email, orderNote, contractAccepted, contractAcceptanceToken, selectedLines, billingAddress } = checkoutSchema.parse(request.body);
     const rawIdempotencyKey = request.headers["idempotency-key"];
     const idempotencyKey = checkoutIdempotencyKeySchema.parse(Array.isArray(rawIdempotencyKey) ? rawIdempotencyKey[0] : rawIdempotencyKey);
     const checkoutSubjects = { ip: request.ip, sessionId: request.session.sessionId };
@@ -187,6 +188,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
         {
           ignoreInvalidCoupon: Boolean(selectedLines?.length),
           // bkz. satın alma denetimi PF-8: sözleşme kabul delili (IP = request.ip).
+          billingAddress,
           acceptanceUserAgent: typeof request.headers["user-agent"] === "string" ? request.headers["user-agent"] : undefined,
         },
       );
@@ -317,7 +319,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
     if (!pending?.checkoutFormContent) {
       return reply.status(404).send({ error: { message: "Devam ettirilebilecek bekleyen bir ödemeniz bulunamadı" } });
     }
-    return reply.send({ orderNumber: pending.orderNumber, checkoutFormContent: pending.checkoutFormContent });
+    return reply.send({ orderNumber: pending.orderNumber, ...readPresentation(pending.checkoutFormContent) });
   });
 
   app.get("/orders", { preHandler: app.requireCustomer }, async (request, reply) => {

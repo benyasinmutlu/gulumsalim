@@ -273,6 +273,7 @@ interface CreateOrderInput {
   campaignId?: number;
   discountAmount?: string;
   total: string;
+  billingAddress?: unknown;
   shippingAddress: unknown;
   orderNote?: string;
   items: CreateOrderItemInput[];
@@ -325,6 +326,7 @@ async function createOrderOnce(data: CreateOrderInput) {
         campaignId: data.campaignId,
         discountAmount: data.discountAmount ?? "0.00",
         total: data.total,
+        billingAddress: data.billingAddress,
         shippingAddress: data.shippingAddress,
         orderNote: data.orderNote,
         contractSnapshot: data.contractSnapshot,

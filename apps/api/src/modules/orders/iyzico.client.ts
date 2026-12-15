@@ -121,7 +121,7 @@ function trimDecimalZeros(value: string): string {
 // paymentStatus:paymentId:currency:basketId:conversationId:paidPrice:price:token
 export function verifyCheckoutFormSignature(result: CheckoutFormRetrieveResult, secretKey = env.IYZICO_SECRET_KEY): boolean {
   const { paymentStatus, paymentId, currency, basketId, conversationId, paidPrice, price, token, signature } = result;
-  if (!paymentStatus || !paymentId || !currency || !basketId || conversationId == null || !paidPrice || !price || !token || !signature) return false;
+  if (!paymentStatus || !paymentId || currency !== "TRY" || !basketId || conversationId == null || !paidPrice || !price || !token || !signature) return false;
   if (!/^[a-f0-9]{64}$/i.test(signature)) return false;
   const payload = [paymentStatus, paymentId, currency, basketId, conversationId, trimDecimalZeros(String(paidPrice)), trimDecimalZeros(String(price)), token].join(":");
   const expected = Buffer.from(createHmac("sha256", secretKey).update(payload).digest("hex"), "hex");

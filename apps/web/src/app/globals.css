@@ -10258,3 +10258,24 @@ body:has(.shop-shell) { overflow-x: clip; }
     padding-inline:5% 0;
 }
 .discovery-banner-track:not([data-card-count="1"]) .discovery-banner:has(img[src^="/category-images/editorial-"]) .discovery-banner-copy {font-size:clamp(1rem,1.65vw,1.6rem)}
+
+.checkout-grid > * { min-width: 0; overflow-wrap: anywhere; }
+.payment-links,.payment-address { display:grid; gap:14px; margin:18px 0; }
+.payment-links a { text-decoration: underline; text-underline-offset:3px; }
+.payment-address select { max-width:100%; text-overflow:ellipsis; }
+.payment-address label { min-width:0; }
+.payment-summary > summary { cursor:pointer; font-weight:650; padding-block:10px; }
+.payment-summary .summary-row { gap:12px; align-items:center; }
+.payment-summary .summary-row > span:last-child { flex-shrink:0; }
+.pay-product { display:flex; gap:10px; align-items:center; }
+.pay-product img { width:46px; height:60px; object-fit:contain; }
+.checkout-grid :is(input,textarea,select,button) { scroll-margin-block:120px; }
+.checkout-grid .btn { white-space:normal; height:auto; min-height:44px; }
+@media(min-width:1000px) {
+ .checkout-grid .payment-summary { position:sticky; top:90px; max-height:calc(100dvh - 110px); overflow:auto; }
+}
+@media(max-width:999px) {
+ .checkout-grid { grid-template-columns:minmax(0,1fr); gap:16px; }
+ .checkout-grid .payment-summary { grid-row:1; position:static; }
+ .payment-address input:not([type=checkbox]),.payment-address select { font-size:16px; }
+}

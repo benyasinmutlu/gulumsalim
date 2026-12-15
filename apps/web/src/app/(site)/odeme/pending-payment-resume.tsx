@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ClientApiError, mutateJson } from "@/lib/client-api";
 import type { PendingPaymentInfo } from "@/lib/types";
 import IyzicoCheckoutForm from "./iyzico-checkout-form";
@@ -8,6 +8,7 @@ import IyzicoCheckoutForm from "./iyzico-checkout-form";
 interface ResumeResult {
   orderNumber: string;
   checkoutFormContent: string;
+  paymentPageUrl?: string;
 }
 
 function formatMoney(value: string) {
@@ -23,17 +24,20 @@ export default function PendingPaymentResume({
   pending,
   nonce,
   compact = false,
+  auto = false,
 }: {
   pending: PendingPaymentInfo;
   nonce?: string;
   compact?: boolean;
+  auto?: boolean;
 }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ResumeResult | null>(null);
   const [dismissed, setDismissed] = useState(false);
 
-  async function resume() {
+  const started = useRef(false);
+  const resume = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -47,7 +51,13 @@ export default function PendingPaymentResume({
     } finally {
       setLoading(false);
     }
-  }
+  }, [pending.orderNumber]);
+
+  useEffect(() => {
+    if (!auto || started.current) return;
+    started.current = true;
+    void resume();
+  }, [auto, resume]);
 
   if (result) {
     return (
@@ -55,7 +65,7 @@ export default function PendingPaymentResume({
         <p style={{ marginBottom: "1rem" }}>
           Sipariş No: <strong>{result.orderNumber}</strong> — ödemeyi tamamlamak için aşağıdaki formu kullanın.
         </p>
-        <IyzicoCheckoutForm content={result.checkoutFormContent} nonce={nonce} />
+        <IyzicoCheckoutForm orderNumber={result.orderNumber} paymentPageUrl={result.paymentPageUrl} content={result.checkoutFormContent} nonce={nonce} />
       </div>
     );
   }

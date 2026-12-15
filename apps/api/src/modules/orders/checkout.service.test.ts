@@ -48,6 +48,7 @@ import {
   InvalidContractAcceptanceError,
   maskIdentityNumber,
   normalizeAcceptanceUserAgent,
+  previewContract,
   startCheckout,
   ZeroTotalCheckoutError,
 } from "./checkout.service";
@@ -601,6 +602,54 @@ describe("startCheckout contract gate", () => {
       contractAcceptedIp: "203.0.113.7",
       contractAcceptedUserAgent: "Mozilla/5.0  X-Test: 1",
       items: [expect.objectContaining({ variantId: 101, variantLabel: "M / Siyah" })],
+    }));
+  });
+
+  it("accepts the preview of a three-piece package without changing quantity or price", async () => {
+    prepareCheckoutMocks();
+    vi.mocked(hydrateCart).mockResolvedValue({
+      items: [{
+        productId: 11,
+        variantId: 101,
+        variantLabel: "M / Siyah", packageUnits: 3,
+        productName: "Test Ürün",
+        productSlug: "test-urun",
+        image: null,
+        unitPrice: "100.00",
+        quantity: 1,
+        lineTotal: "100.00",
+      }],
+    } as never);
+    vi.mocked(createGuestCustomer).mockResolvedValue({ id: 77 } as never);
+    vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
+    vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(null as never);
+    vi.mocked(createOrder).mockResolvedValue({ order: { id: 9, orderNumber: "GS9" }, items: [] } as never);
+    vi.mocked(initializeCheckoutForm).mockResolvedValue({ status: "success", token: "tok", checkoutFormContent: "<form></form>" } as never);
+    const { contractAcceptanceToken: token } = await previewContract(
+      undefined, [{ productId: 11, variantId: 101, quantity: 1 }], address,
+      "12345678901", "session-binding", "guest@example.com",
+    );
+    await expect(startCheckout(
+      undefined,
+      [{ productId: 11, variantId: 101, quantity: 1 }],
+      address,
+      "guest@example.com",
+      undefined,
+      true,
+      undefined,
+      "12345678901",
+      "203.0.113.7",
+      token,
+      "session-binding",
+      "checkout-key-123456789",
+      async () => undefined,
+      { acceptanceUserAgent: "Mozilla/5.0\r\nX-Test: 1" },
+    )).resolves.toEqual({ orderNumber: "GS9", checkoutFormContent: "<form></form>" });
+
+    expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
+      contractAcceptedIp: "203.0.113.7",
+      contractAcceptedUserAgent: "Mozilla/5.0  X-Test: 1",
+      items: [expect.objectContaining({ variantId: 101, variantLabel: "M / Siyah · 3 parçalı paket", quantity: 1, total: "100.00" })],
     }));
   });
 

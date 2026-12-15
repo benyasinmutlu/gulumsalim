@@ -1,3 +1,4 @@
+import { checkoutPresentation, readPresentation } from "./checkout-presentation";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import type { FastifyInstance } from "fastify";
@@ -12,7 +13,7 @@ import { recordOrphanedPayment } from "../accounting/accounting-outbox.repositor
 import { emailButton, emailDivider, emailHeading, emailProductRow, renderEmailLayout, sendMail } from "../../lib/mailer";
 import { escapeHtml } from "../../lib/escape-html";
 import type { CartLine } from "../cart/cart.types";
-import type { ShippingAddress } from "./checkout.schemas";
+import type { BillingAddress, ShippingAddress } from "./checkout.schemas";
 import { renderDistanceSalesContract, type ContractVendorBlock } from "./contract-template";
 import { classifyCheckoutFormResult, initializeCheckoutForm, retrieveCheckoutForm, verifyCheckoutFormSignature } from "./iyzico.client";
 import { findCampaignNameById } from "./campaign.repository";
@@ -75,6 +76,7 @@ export interface CheckoutPricingOptions {
 export interface CheckoutOptions extends CheckoutPricingOptions {
   // bkz. satın alma denetimi PF-8: sözleşmeyi kabul eden isteğin
   // User-Agent'ı; IP startCheckout'un buyerIp parametresidir (request.ip).
+  billingAddress?: BillingAddress;
   acceptanceUserAgent?: string;
 }
 
@@ -97,7 +99,8 @@ function assertPayableTotal(total: number) {
 // aynı anahtarla gelen tekrar sepeti yeniden hesaplamadan doğrulanabilir.
 // Yeni siparişte digest, doğrulanmış acceptanceState'ten hesaplanır (token
 // zaten bu duruma bağlı olduğu için ikisi aynı değerdir).
-function checkoutRequestHash(acceptanceDigest: string, orderNote: string | undefined) {
+function checkoutRequestHash(acceptanceDigest: string, orderNote: string | undefined, billing?: BillingAddress) {
+  if (billing) return checkoutPayloadDigest({ version: 3, acceptanceDigest, billing, orderNote: orderNote?.trim() || null });
   return checkoutPayloadDigest({ version: 2, acceptanceDigest, orderNote: orderNote?.trim() || null });
 }
 
@@ -179,7 +182,7 @@ function replayExistingCheckout(
   if (existing.paymentStatus !== "pending") throw new CheckoutAttemptClosedError();
   if (existing.checkoutFormContent) {
     if (now - existing.createdAt.getTime() > CHECKOUT_FORM_RESUME_WINDOW_MS) throw new CheckoutAttemptClosedError();
-    return { orderNumber: existing.orderNumber, checkoutFormContent: existing.checkoutFormContent };
+    return { orderNumber: existing.orderNumber, ...readPresentation(existing.checkoutFormContent) };
   }
   throw new CheckoutInProgressError();
 }
@@ -272,6 +275,10 @@ async function campaignNameFor(campaignId: number | null): Promise<string | null
 // hesapları birikir. Bunun yerine oturum açıksa var olan müşterinin
 // e-postasını salt-okunur okur, değilse body'deki email'i doğrudan
 // görüntüleme metnine koyar.
+function contractVariantLabel(item: { variantLabel?: string; packageUnits?: number }) {
+  return [item.variantLabel, (item.packageUnits ?? 1) > 1 ? `${item.packageUnits} parçalı paket` : undefined].filter(Boolean).join(" · ") || undefined;
+}
+
 export async function previewContract(
   sessionCustomerId: number | undefined,
   cart: CartLine[],
@@ -304,7 +311,7 @@ export async function previewContract(
       vendorId: product.vendorId,
       productNameSnapshot: item.productName,
       ...(item.packageUnits ? { packageUnits: item.packageUnits } : {}),
-      variantLabel: item.variantLabel,
+      variantLabel: contractVariantLabel(item),
       unitPrice: item.unitPrice,
       quantity: item.quantity,
       total: item.lineTotal,
@@ -388,7 +395,7 @@ export async function startCheckout(
     const replay = replayExistingCheckout(
       await findOrderByCheckoutIdempotencyKey(checkoutIdempotencyKey),
       customerContext.customerIdForTotals,
-      checkoutRequestHash(replayDigest, orderNote),
+      checkoutRequestHash(replayDigest, orderNote, options.billingAddress),
     );
     if (replay) return replay;
   }
@@ -424,7 +431,7 @@ export async function startCheckout(
       ...(item.packageUnits ? { packageUnits: item.packageUnits } : {}),
       // bkz. satın alma denetimi PF-12: beden/renk sipariş kalemine donmuş
       // kopya olarak yazılır (order_items.variant_label) ve sözleşmeye girer.
-      variantLabel: [item.variantLabel, (item.packageUnits ?? 1) > 1 ? `${item.packageUnits} parçalı paket` : undefined].filter(Boolean).join(" · ") || undefined,
+      variantLabel: contractVariantLabel(item),
       unitPrice: item.unitPrice,
       quantity: item.quantity,
       total: item.lineTotal,
@@ -463,7 +470,7 @@ export async function startCheckout(
   const customer = await findCustomerById(customerId);
   if (!customer) throw new Error("Müşteri bulunamadı");
 
-  const requestHash = checkoutRequestHash(checkoutPayloadDigest(acceptanceState), orderNote);
+  const requestHash = checkoutRequestHash(checkoutPayloadDigest(acceptanceState), orderNote, options.billingAddress);
   const existingCheckout = replayExistingCheckout(
     await findOrderByCheckoutIdempotencyKey(checkoutIdempotencyKey),
     customerId,
@@ -521,6 +528,7 @@ export async function startCheckout(
       contractAcceptedIp: buyerIp?.slice(0, 64),
       contractAcceptedUserAgent: normalizeAcceptanceUserAgent(options.acceptanceUserAgent),
       checkoutIdempotencyKey,
+      billingAddress: options.billingAddress ?? shippingAddress,
       checkoutRequestHash: requestHash,
     });
   } catch (err) {
@@ -560,6 +568,7 @@ export async function startCheckout(
   // işaretlenip müşteriye anlaşılır bir hata döndürülür - checkout.routes.ts
   // sadece PaymentInitError'ı 502 olarak yakalıyor, ham ağ hatası genel
   // "Sunucu hatası" 500'üne düşerdi.
+  const bill = options.billingAddress ?? shippingAddress;
   let iyzicoResult;
   try {
     iyzicoResult = await initializeCheckoutForm({
@@ -591,10 +600,10 @@ export async function startCheckout(
         address: `${shippingAddress.district}, ${shippingAddress.addressLine}`,
       },
       billingAddress: {
-        contactName: shippingAddress.fullName,
-        city: shippingAddress.city,
+        contactName: options.billingAddress?.company?.name ?? bill.fullName,
+        city: bill.city,
         country: "Turkey",
-        address: `${shippingAddress.district}, ${shippingAddress.addressLine}`,
+        address: `${bill.district}, ${bill.addressLine}`,
       },
       basketItems: items.map((item) => ({
         id: item.paymentItemRef,
@@ -614,12 +623,14 @@ export async function startCheckout(
     throw new PaymentInitError(iyzicoResult.errorMessage ?? "Ödeme başlatılamadı");
   }
 
-  await setOrderCheckoutPaymentData(order.id, iyzicoResult.token, iyzicoResult.checkoutFormContent);
-
-  return {
-    orderNumber: order.orderNumber,
-    checkoutFormContent: iyzicoResult.checkoutFormContent,
-  };
+  const view = checkoutPresentation(iyzicoResult.checkoutFormContent ?? "", iyzicoResult.paymentPageUrl);
+  if (!iyzicoResult.token || (!view.checkoutFormContent.trim() && !view.paymentPageUrl)) {
+    await markOrderPaymentFailed(order.id);
+    throw new PaymentInitError("Ödeme formu alınamadı. Lütfen daha sonra tekrar deneyin.");
+  }
+  await setOrderCheckoutPaymentData(order.id, iyzicoResult.token,
+    view.paymentPageUrl ? JSON.stringify(view) : view.checkoutFormContent);
+  return { orderNumber: order.orderNumber, ...view };
 }
 
 // bkz. satın alma denetimi PF-1: ödeme sonucu üç durumludur. "pending",
