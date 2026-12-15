@@ -624,6 +624,13 @@
       "when": 1797298225000,
       "tag": "0088_checkout_profiles",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1797350815424,
+      "tag": "0089_vendor_invoice_identity",
+      "breakpoints": true
     }
   ]
 }

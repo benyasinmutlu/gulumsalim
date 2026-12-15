@@ -105,6 +105,11 @@ export const updateVendorProfileSchema = z.object({
   // form kayıtlı değeri hep yeniden gönderir, eski biçimsiz kayıt kaydetmeyi kilitlemesin.
   taxId: z.string().trim().max(32).optional(),
   legalAddress: z.string().trim().min(10, "Açık adres giriniz").max(500).optional(),
+  // Fatura kimliği (e-Fatura/e-Arşiv, Mikro cari kartı). Boş string "henüz
+  // girilmedi" demektir; kilit kuralı vendor-auth.service.ts'te.
+  taxOffice: z.string().trim().max(80).optional(),
+  legalCity: z.string().trim().max(60).optional(),
+  legalDistrict: z.string().trim().max(60).optional(),
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10): legalAddress'ten
   // AYRI operasyonel kargo çıkış adresi - customerAddresses (customers.ts)
   // ile AYNI doğrulama standardı (min uzunluklar) kullanılır.

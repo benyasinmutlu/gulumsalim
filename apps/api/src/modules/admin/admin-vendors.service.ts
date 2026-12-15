@@ -72,7 +72,8 @@ export async function applyVendorAction(vendorId: number, action: keyof typeof A
 
 export class InvalidVendorTaxIdError extends Error {}
 
-type LegalIdentityInput = Partial<Record<"storeName" | "fullName" | "taxId" | "legalAddress", string>>;
+const ADMIN_LEGAL_IDENTITY_FIELDS = ["storeName", "fullName", "taxId", "taxOffice", "legalAddress", "legalCity", "legalDistrict"] as const;
+type LegalIdentityInput = Partial<Record<(typeof ADMIN_LEGAL_IDENTITY_FIELDS)[number], string>>;
 
 // bkz. mağaza denetimi VB-6: satıcının panelden değiştiremediği yasal kimlik
 // alanlarının admin düzeltmesi. Yalnız gerçekten değişen alanlar yazılır ve
@@ -82,7 +83,7 @@ export async function updateVendorLegalIdentity(vendorId: number, input: LegalId
   const before = await findVendorById(vendorId);
   if (!before) throw new VendorNotFoundError();
   const changes: LegalIdentityInput = {};
-  for (const field of ["storeName", "fullName", "taxId", "legalAddress"] as const) {
+  for (const field of ADMIN_LEGAL_IDENTITY_FIELDS) {
     const value = input[field];
     if (value !== undefined && value !== (before[field] ?? "")) changes[field] = value;
   }

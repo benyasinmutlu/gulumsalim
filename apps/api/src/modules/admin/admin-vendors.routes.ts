@@ -102,7 +102,10 @@ const adminVendorsRoutes: FastifyPluginAsync = async (app) => {
         storeName: updated.storeName,
         fullName: updated.fullName,
         taxId: updated.taxId,
+        taxOffice: updated.taxOffice,
         legalAddress: updated.legalAddress,
+        legalCity: updated.legalCity,
+        legalDistrict: updated.legalDistrict,
         changedFields,
       });
     } catch (err) {

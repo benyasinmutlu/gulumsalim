@@ -16,6 +16,13 @@ export const vendors = pgTable("vendors", {
   // tutulur, DB'de nullable (mevcut satırlar geriye dönük bozulmasın diye).
   taxId: text("tax_id"),
   legalAddress: text("legal_address"),
+  // e-Fatura/e-Arşiv ve muhasebe cari kartı (Mikro) için: VKN'li satıcıda
+  // vergi dairesi zorunludur; il/ilçe fatura adresinin parçasıdır
+  // (legalAddress serbest metin olduğu için ayrı tutulur). Nullable: eski
+  // satıcılar panelden tamamlar, eksikse muhasebe olayı incelemeye düşer.
+  taxOffice: text("tax_office"),
+  legalCity: text("legal_city"),
+  legalDistrict: text("legal_district"),
   // Satıcı Üyelik ve Hizmet Sözleşmesi + Komisyon Politikası + Yasaklı
   // Ürünler Politikası + KVKK onayının verildiği an (bkz. customers.ts
   // membershipConsentAt aynı desen).

@@ -132,7 +132,10 @@ export async function updateVendorProfile(
     bankAccountHolder: string;
     bankAccountChangedAt: Date;
     taxId: string;
+    taxOffice: string;
     legalAddress: string;
+    legalCity: string;
+    legalDistrict: string;
     shippingContactName: string;
     shippingContactPhone: string;
     shippingCity: string;

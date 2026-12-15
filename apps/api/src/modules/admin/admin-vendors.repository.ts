@@ -48,7 +48,10 @@ export async function listVendorsByStatus(status?: VendorStatus, vendorType?: Ve
       phone: vendors.phone,
       // bkz. mağaza denetimi VB-6: admin onaylarken ve düzeltirken görür.
       taxId: vendors.taxId,
+      taxOffice: vendors.taxOffice,
       legalAddress: vendors.legalAddress,
+      legalCity: vendors.legalCity,
+      legalDistrict: vendors.legalDistrict,
       status: vendors.status,
       vendorType: vendors.vendorType,
       isVerified: vendors.isVerified,

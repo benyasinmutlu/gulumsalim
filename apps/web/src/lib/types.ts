@@ -412,7 +412,10 @@ export interface VendorProfile {
   bankIban: string | null;
   bankAccountHolder: string | null;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
   shippingContactName: string | null;
   shippingContactPhone: string | null;
   shippingCity: string | null;
@@ -420,7 +423,7 @@ export interface VendorProfile {
   shippingAddressLine: string | null;
   // bkz. mağaza denetimi VB-6: onaydan sonra panelden değiştirilemeyen
   // yasal kimlik alanları (API PATCH'te 409 legal_identity_locked döner).
-  lockedLegalFields?: ("storeName" | "fullName" | "taxId" | "legalAddress")[];
+  lockedLegalFields?: ("storeName" | "fullName" | "taxId" | "taxOffice" | "legalAddress" | "legalCity" | "legalDistrict")[];
   // Banka değişikliği yeniden doğrulaması: şifre ya da (Google ile kayıtlı,
   // şifresiz bireysel satıcıda) e-posta kodu.
   bankChangeAuth?: "password" | "email_otp";
@@ -736,7 +739,10 @@ export interface AdminVendorRow {
   fullName: string;
   phone: string | null;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
   status: "pending" | "active" | "suspended" | "banned";
   vendorType: "business" | "individual";
   isVerified: boolean;
