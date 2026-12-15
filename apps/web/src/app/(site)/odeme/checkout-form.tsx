@@ -9,6 +9,7 @@ import IyzicoCheckoutForm from "./iyzico-checkout-form";
 interface CheckoutResult {
   orderNumber: string;
   checkoutFormContent: string;
+  paymentPageUrl?: string;
 }
 
 interface ContractPreviewResult {
@@ -248,7 +249,7 @@ export default function CheckoutForm({
         <p style={{ marginBottom: "1rem" }}>
           Sipariş No: <strong>{result.orderNumber}</strong> — ödemeyi tamamlamak için aşağıdaki formu kullanın.
         </p>
-        <IyzicoCheckoutForm content={result.checkoutFormContent} nonce={nonce} />
+        <IyzicoCheckoutForm orderNumber={result.orderNumber} paymentPageUrl={result.paymentPageUrl} content={result.checkoutFormContent} nonce={nonce} />
       </div>
     );
   }

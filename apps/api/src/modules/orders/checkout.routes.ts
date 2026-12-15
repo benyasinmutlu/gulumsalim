@@ -1,3 +1,4 @@
+import { readPresentation } from "./checkout-presentation";
 import { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
 import { checkoutIdempotencyKeySchema, checkoutSchema, contractPreviewSchema, type SelectedLine } from "./checkout.schemas";
@@ -317,7 +318,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
     if (!pending?.checkoutFormContent) {
       return reply.status(404).send({ error: { message: "Devam ettirilebilecek bekleyen bir ödemeniz bulunamadı" } });
     }
-    return reply.send({ orderNumber: pending.orderNumber, checkoutFormContent: pending.checkoutFormContent });
+    return reply.send({ orderNumber: pending.orderNumber, ...readPresentation(pending.checkoutFormContent) });
   });
 
   app.get("/orders", { preHandler: app.requireCustomer }, async (request, reply) => {

@@ -10,7 +10,7 @@ import PendingPaymentResume from "./pending-payment-resume";
 export const metadata: Metadata = { title: "Ödeme | Gülüm Şalım" };
 
 interface Props {
-  searchParams: Promise<{ selected?: string }>;
+  searchParams: Promise<{ selected?: string; resume?: string }>;
 }
 
 // "productId:variantId" anahtarlarını POST /checkout body'sindeki
@@ -66,7 +66,7 @@ async function getDefaultAddress(): Promise<CustomerAddress | null> {
 // (bkz. checkout-form.tsx, checkout.service.ts resolveCustomerId).
 export default async function CheckoutPage({ searchParams }: Props) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
-  const { selected } = await searchParams;
+  const { selected, resume } = await searchParams;
   const customer = await getCustomer();
   const defaultAddress = customer ? await getDefaultAddress() : null;
 
@@ -74,7 +74,7 @@ export default async function CheckoutPage({ searchParams }: Props) {
     apiFetchJson<CartResponse>(selected ? `/cart?selected=${encodeURIComponent(selected)}` : "/cart"),
     getPendingPayment(),
   ]);
-  if (cart.items.length === 0) {
+  if (cart.items.length === 0 || (pendingPayment && resume === pendingPayment.orderNumber)) {
     // Kendi rezervasyonumuz yüzünden ödenecek satır kalmamış olabilir; boş
     // sepete atmak yerine bekleyen ödemeye devam seçeneği sunulur (PF-3).
     if (!pendingPayment) redirect("/sepet");
@@ -84,7 +84,7 @@ export default async function CheckoutPage({ searchParams }: Props) {
           <div className="container-hero">
             <div className="checkout-inner">
               <h1 className="page-title">Ödeme</h1>
-              <PendingPaymentResume pending={pendingPayment} nonce={nonce} />
+              <PendingPaymentResume pending={pendingPayment} nonce={nonce} auto={resume === pendingPayment.orderNumber} />
               <p style={{ marginTop: "1rem" }}>
                 <Link href="/sepet">Sepete dön</Link>
               </p>

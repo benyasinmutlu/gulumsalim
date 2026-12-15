@@ -1,3 +1,4 @@
+import { checkoutPresentation, readPresentation } from "./checkout-presentation";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import type { FastifyInstance } from "fastify";
@@ -179,7 +180,7 @@ function replayExistingCheckout(
   if (existing.paymentStatus !== "pending") throw new CheckoutAttemptClosedError();
   if (existing.checkoutFormContent) {
     if (now - existing.createdAt.getTime() > CHECKOUT_FORM_RESUME_WINDOW_MS) throw new CheckoutAttemptClosedError();
-    return { orderNumber: existing.orderNumber, checkoutFormContent: existing.checkoutFormContent };
+    return { orderNumber: existing.orderNumber, ...readPresentation(existing.checkoutFormContent) };
   }
   throw new CheckoutInProgressError();
 }
@@ -614,12 +615,14 @@ export async function startCheckout(
     throw new PaymentInitError(iyzicoResult.errorMessage ?? "Ödeme başlatılamadı");
   }
 
-  await setOrderCheckoutPaymentData(order.id, iyzicoResult.token, iyzicoResult.checkoutFormContent);
-
-  return {
-    orderNumber: order.orderNumber,
-    checkoutFormContent: iyzicoResult.checkoutFormContent,
-  };
+  const view = checkoutPresentation(iyzicoResult.checkoutFormContent ?? "", iyzicoResult.paymentPageUrl);
+  if (!iyzicoResult.token || (!view.checkoutFormContent.trim() && !view.paymentPageUrl)) {
+    await markOrderPaymentFailed(order.id);
+    throw new PaymentInitError("Ödeme formu alınamadı. Lütfen daha sonra tekrar deneyin.");
+  }
+  await setOrderCheckoutPaymentData(order.id, iyzicoResult.token,
+    view.paymentPageUrl ? JSON.stringify(view) : view.checkoutFormContent);
+  return { orderNumber: order.orderNumber, ...view };
 }
 
 // bkz. satın alma denetimi PF-1: ödeme sonucu üç durumludur. "pending",
