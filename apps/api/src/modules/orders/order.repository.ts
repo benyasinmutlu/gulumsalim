@@ -4,6 +4,8 @@ import { db } from "../../db/client";
 import { accountingOutbox, campaigns, categories, coupons, customers, orderItems, orders, productImages, productVariants, products, shipments, vendors } from "../../db/schema/index";
 import { withdrawalEligibility } from "./withdrawal-policy";
 import { isCustomerCancellable } from "./customer-cancel.repository";
+import { autoDeliveryDueAt, deliveryModeOf, isCustomerDeliveryConfirmable, isPttTrackedShipment } from "./delivery-rules";
+import { env } from "../../config/env";
 import { findRewardCouponForOrder, issueRewardCouponTx } from "./reward-coupon";
 import { enqueueStockSyncTx, enqueueVariantStockSyncTx } from "../integrations/inventory-sync.service";
 import { syncProductToIndex } from "../catalog/search-index.service";
@@ -13,6 +15,7 @@ import { CouponUsageLimitError } from "./coupon.service";
 import { createShipmentsForOrder } from "./shipment.repository";
 import { orderPaidEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
+import { commissionRateSnapshot } from "../vendors/commission";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -311,6 +314,35 @@ export async function fetchVendorsForCheckout(vendorIds: number[]) {
     .where(inArray(vendors.id, vendorIds));
 }
 
+// Kalemlerin komisyon oranı sipariş transaction'ı içinde, satın alma anındaki
+// satıcıya özel oran ve ürünün (ya da üst) kategorisine göre çözülüp
+// order_items.commission_rate'e dondurulur (bkz. commission.ts,
+// vendor-orders.service.ts markDeliveredAndCreditEarning). Teslimdeki
+// eski "bugünkü kategori" araması yalnız 0090 öncesi kalemler içindir.
+async function resolveOrderItemCommissionRatesTx(tx: Tx, items: CreateOrderItemInput[]): Promise<string[]> {
+  if (items.length === 0) return [];
+  const parentCategories = alias(categories, "parent_categories");
+  const vendorIds = [...new Set(items.map((item) => item.vendorId))];
+  const productIds = [...new Set(items.map((item) => item.productId))];
+  const vendorRows = await tx
+    .select({ id: vendors.id, commissionRate: vendors.commissionRate })
+    .from(vendors)
+    .where(inArray(vendors.id, vendorIds));
+  const productRows = await tx
+    .select({ id: products.id, categorySlug: categories.slug, parentCategorySlug: parentCategories.slug })
+    .from(products)
+    .leftJoin(categories, eq(categories.id, products.categoryId))
+    .leftJoin(parentCategories, eq(parentCategories.id, categories.parentId))
+    .where(inArray(products.id, productIds));
+  const vendorOverride = new Map(vendorRows.map((row) => [row.id, row.commissionRate]));
+  const productCategory = new Map(productRows.map((row) => [row.id, row]));
+  return items.map((item) => commissionRateSnapshot({
+    vendorOverride: vendorOverride.get(item.vendorId),
+    categorySlug: productCategory.get(item.productId)?.categorySlug,
+    parentCategorySlug: productCategory.get(item.productId)?.parentCategorySlug,
+  }));
+}
+
 // Sipariş + kalemleri tek transaction'da yazılır: ya hepsi ya hiçbiri -
 // yarım kalmış bir sipariş (kalemsiz veya kısmi kalemli) asla oluşamaz.
 async function createOrderOnce(data: CreateOrderInput) {
@@ -340,9 +372,10 @@ async function createOrderOnce(data: CreateOrderInput) {
       .returning();
     if (!order) throw new Error("Sipariş oluşturulamadı");
 
+    const commissionRates = await resolveOrderItemCommissionRatesTx(tx, data.items);
     const insertedItems = await tx
       .insert(orderItems)
-      .values(data.items.map((item) => ({ ...item, orderId: order.id })))
+      .values(data.items.map((item, index) => ({ ...item, orderId: order.id, commissionRate: commissionRates[index] })))
       .returning();
 
     const individualProductIds = await decrementOrderItemStock(tx, data.items);
@@ -709,6 +742,9 @@ export async function findOrderItemsForDetail(orderId: number) {
       parentCategorySlug: detailParentCategories.slug,
       // bkz. PF-9: PTT ön kabulü oluşmuş kalem müşteri tarafından iptal edilemez.
       shipmentProviderStatus: shipments.providerStatus,
+      // Owner kararı (2026-12-15): PTT ile takip edilen kalemi PTT, diğerlerini
+      // müşteri ("Teslim aldım") ya da N günlük otomatik onay teslim eder.
+      shipmentProvider: shipments.provider,
     })
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
@@ -763,7 +799,7 @@ async function discountLabelFor(row: Pick<OrderRow, "couponId" | "campaignId" | 
 // anahtarı/özeti ve sözleşme snapshot'ı (satıcı TCKN/adresi içerir) dönmez.
 async function toCustomerOrderView(row: OrderRow) {
   const [detailItems, discountLabel] = await Promise.all([findOrderItemsForDetail(row.id), discountLabelFor(row)]);
-  const items = detailItems.map(({ shipmentProviderStatus, ...item }) => ({
+  const items = detailItems.map(({ shipmentProviderStatus, shipmentProvider, ...item }) => ({
     ...item,
     // bkz. PF-9: kargoya verilmeden önce müşteri iptali.
     customerCancellable: isCustomerCancellable({
@@ -771,6 +807,22 @@ async function toCustomerOrderView(row: OrderRow) {
       vendorStatus: item.vendorStatus,
       shipmentProviderStatus,
     }),
+    // Owner kararı (2026-12-15): "Teslim aldım" onayı ve otomatik teslim tarihi.
+    deliveryMode: deliveryModeOf(shipmentProvider, shipmentProviderStatus),
+    deliveryConfirmable: isCustomerDeliveryConfirmable({
+      paymentStatus: row.paymentStatus,
+      vendorStatus: item.vendorStatus,
+      shipmentProvider,
+      shipmentProviderStatus,
+    }),
+    autoDeliveryAt: row.paymentStatus === "paid"
+      ? autoDeliveryDueAt({
+        vendorStatus: item.vendorStatus,
+        shippedAt: item.shippedAt,
+        pttTracked: isPttTrackedShipment(shipmentProvider, shipmentProviderStatus),
+        days: env.DELIVERY_AUTO_CONFIRM_DAYS,
+      })?.toISOString() ?? null
+      : null,
   }));
   return {
     id: row.id,

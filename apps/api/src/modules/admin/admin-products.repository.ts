@@ -49,6 +49,9 @@ export async function listAllProducts({ status, search, vendorId, categoryId, st
       status: products.status,
       viewCount: products.viewCount,
       createdAt: products.createdAt,
+      // bkz. vendor-products.review.ts: onay bekleyen ama daha önce yayınlanmış
+      // ürün = bireysel satıcının değişiklik sonrası yeniden incelemesi.
+      firstPublishedAt: products.firstPublishedAt,
       vendorId: products.vendorId,
       vendorStoreName: vendors.storeName,
       vendorSlug: vendors.storeSlug,

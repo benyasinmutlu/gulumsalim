@@ -4,6 +4,7 @@ import { db } from "../../db/client";
 import { customers, orderItems, orders, productVariants, products, shipments, vendors } from "../../db/schema/index";
 import { env } from "../../config/env";
 import { PttClient, PttError, type PttPackage, type PttTrackingResult } from "./ptt.client";
+import { deliverPttShipmentItems } from "../vendors/delivery-confirmation";
 
 export class PttNotConfiguredError extends Error {}
 export class PttShipmentNotFoundError extends Error {}
@@ -353,6 +354,16 @@ export async function refreshPttShipment(vendorId: number, shipmentId: number) {
   const updated = await saveTracking(shipmentId, result);
   if (result.barcode) {
     await db.update(orderItems).set({ trackingCarrier: "PTT Kargo", trackingNumber: result.barcode }).where(eq(orderItems.shipmentId, shipmentId));
+  }
+  // Owner kararı (2026-12-15): PTT barkodlu gönderide teslimi satıcı değil
+  // PTT işaretler. PTT teslim ettiğinde gönderinin "shipped" kalemleri PTT
+  // teslim tarihiyle, satıcının eski "teslim edildi" yoluyla AYNI hakediş/
+  // muhasebe/bildirim akışından geçer (bkz. vendors/delivery-confirmation.ts).
+  // Tekrar çalışması güvenlidir; yarıda kalırsa hakediş turundaki tarama
+  // (syncPttDeliveredShipments) saklanan hareketlerle tamamlar, bu yüzden
+  // buradaki hata takip sonucunu geri almaz.
+  if (updated.providerStatus === "delivered") {
+    await deliverPttShipmentItems(shipmentId, result.events).catch(() => undefined);
   }
   return publicShipment(updated);
 }

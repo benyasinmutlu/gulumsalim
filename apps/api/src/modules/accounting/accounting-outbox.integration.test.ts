@@ -298,7 +298,11 @@ describe.runIf(Boolean(integrationDatabaseUrl))("accounting outbox integration",
     const item = items[0]!;
     await vendorOrdersService.transitionOrderItemStatus(vendorId, item.id, "processing");
     await vendorOrdersService.transitionOrderItemStatus(vendorId, item.id, "shipped", { carrier: "PTT Kargo", number: `TRK-${suffix}` });
-    await vendorOrdersService.transitionOrderItemStatus(vendorId, item.id, "delivered");
+    // Owner kararı (2026-12-15): satıcı teslim işaretleyemez; teslim müşteri
+    // onayı/otomatik onay/PTT/admin yolundan (deliverOrderItem) geçer.
+    await expect(vendorOrdersService.transitionOrderItemStatus(vendorId, item.id, "delivered"))
+      .rejects.toBeInstanceOf(vendorOrdersService.SellerDeliveryNotAllowedError);
+    await vendorOrdersService.deliverOrderItem(item.id, { source: "customer" });
 
     const [delivered] = await db.select().from(schema.orderItems).where(eq(schema.orderItems.id, item.id));
     expect(delivered!.deliveredAt).not.toBeNull();

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { FastifyPluginAsync } from "fastify";
 import { getPublicSiteStats } from "./homepage-sections.repository";
 import { commissionTable, DEFAULT_COMMISSION_RATE } from "../vendors/commission";
-import { resolveHomepageSections, resolveSectionBySlug, resolveSectionListing } from "./homepage-sections.service";
+import { resolveHomepageSections, resolveSectionBySlug, resolveSectionListing, SECTION_LISTING_MAX_PAGE } from "./homepage-sections.service";
 
 const homepageSectionsRoutes: FastifyPluginAsync = async (app) => {
   app.get("/homepage-discovery", async () => {
@@ -37,7 +37,7 @@ const homepageSectionsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/homepage-sections/:id/products", async (request, reply) => {
     const { id } = z.object({ id: z.coerce.number().int().positive().safe() }).parse(request.params);
-    const { page } = z.object({ page: z.coerce.number().int().min(1).max(10_000).default(1) }).parse(request.query);
+    const { page } = z.object({ page: z.coerce.number().int().min(1).max(SECTION_LISTING_MAX_PAGE).default(1) }).parse(request.query);
     const section = await resolveSectionListing(app.redis, id, page);
     if (!section) return reply.status(404).send({ error: { message: "Seçki bulunamadı" } });
     return reply.send(section);

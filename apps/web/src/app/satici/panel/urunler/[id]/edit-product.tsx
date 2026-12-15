@@ -3,7 +3,7 @@
 import CategoryFeatureFields from "../../category-feature-fields";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
-import type { Category, ProductCondition, VendorProduct, VendorProductImage, VendorProductVariant } from "@/lib/types";
+import type { Category, ProductCondition, ProductReReviewFields, VendorProduct, VendorProductImage, VendorProductVariant } from "@/lib/types";
 import { PRODUCT_CONDITIONS } from "@/lib/product-condition";
 import { useIsIndividualVendor } from "../../vendor-type-context";
 import AiVideoPanel from "./ai-video-panel";
@@ -107,6 +107,23 @@ export default function EditProduct({
   const [variantError, setVariantError] = useState<string | null>(null);
   // Görsel/video kartındaki işlemlerin hata mesajı (bkz. PL-9).
   const [mediaMessage, setMediaMessage] = useState<string | null>(null);
+  // bkz. API vendor-products.review.ts: değişiklik nedeniyle ürün yeniden
+  // onaya (ya da pasif üründe taslağa) düştüyse sayfanın üstünde gösterilir.
+  const [reReviewNotice, setReReviewNotice] = useState<string | null>(null);
+
+  // Yanıt yeniden incelemeyi bildiriyorsa durumu ve uyarıyı günceller.
+  function applyReReview(result: ProductReReviewFields | null | undefined): string | null {
+    if (!result?.reReviewRequired) return null;
+    const nextStatus = result.productStatus ?? result.reReviewStatus;
+    if (nextStatus) {
+      setStatus(nextStatus);
+      setSavedStatus(nextStatus);
+      setProduct((p) => (p ? { ...p, status: nextStatus } : p));
+    }
+    const notice = result.reReviewMessage ?? "Ürününüz yapılan değişiklik nedeniyle yeniden onaya gönderildi.";
+    setReReviewNotice(notice);
+    return notice;
+  }
 
   async function load(isCurrent = () => true) {
     const [productList, imageList, variantList, categoryList] = await Promise.all([
@@ -172,7 +189,7 @@ export default function EditProduct({
     setSaving(true);
     setMessage(null);
     try {
-      const saved = await mutateJson<VendorProduct>(`/vendor/products/${productId}`, "PATCH", {
+      const saved = await mutateJson<VendorProduct & ProductReReviewFields>(`/vendor/products/${productId}`, "PATCH", {
         name,
         categoryId: categoryId || undefined,
         basePrice: Number(basePrice),
@@ -199,7 +216,9 @@ export default function EditProduct({
       });
       setStatus(saved.status);
       setSavedStatus(saved.status);
-      setMessage(sendForApproval ? "Onaya gönderildi." : "Kaydedildi.");
+      const reReview = applyReReview(saved);
+      setMessage(reReview ?? (sendForApproval ? "Onaya gönderildi." : "Kaydedildi."));
+      if (sendForApproval) setReReviewNotice(null);
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Kaydedilemedi");
     } finally {
@@ -216,8 +235,10 @@ export default function EditProduct({
     setDefectPhotoUploading(true);
     setMessage(null);
     try {
-      await uploadFile(`/vendor/products/${productId}/images?isDefectPhoto=true`, file);
+      const result = await uploadFile<ProductReReviewFields>(`/vendor/products/${productId}/images?isDefectPhoto=true`, file);
       await load();
+      const reReview = applyReReview(result);
+      if (reReview) setMessage(reReview);
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Kusur fotoğrafı yüklenemedi");
     } finally {
@@ -243,9 +264,9 @@ export default function EditProduct({
     setRetryPhoto(null);
     let uploaded = false;
     try {
-      await uploadFile(`/vendor/products/${productId}/images`, file);
+      const result = await uploadFile<ProductReReviewFields>(`/vendor/products/${productId}/images`, file);
       uploaded = true;
-      setPhotoNotice("Fotoğraf eklendi.");
+      setPhotoNotice(applyReReview(result) ?? "Fotoğraf eklendi.");
       await refreshGallery();
     } catch (err) {
       setPhotoError(err instanceof ClientApiError ? err.message : "Fotoğraflar güncellenemedi.");
@@ -264,10 +285,11 @@ export default function EditProduct({
     setPhotoNotice(null);
     try {
       const path = `/vendor/products/${productId}/images/${imageId}`;
+      // Kapak seçimi yalnız sıralamadır, yeniden onay gerektirmez; silme gerektirebilir.
+      const result = action === "cover" ? null : await mutateJson<ProductReReviewFields>(path, "DELETE");
       if (action === "cover") await mutateJson(`${path}/primary`, "POST");
-      else await mutateJson(path, "DELETE");
       await refreshGallery();
-      setPhotoNotice(action === "cover" ? "Kapak fotoğrafı değişti." : "Fotoğraf kaldırıldı.");
+      setPhotoNotice(applyReReview(result) ?? (action === "cover" ? "Kapak fotoğrafı değişti." : "Fotoğraf kaldırıldı."));
     } catch (err) {
       setPhotoError(err instanceof ClientApiError ? err.message : "Fotoğraflar güncellenemedi.");
     } finally {
@@ -300,8 +322,10 @@ export default function EditProduct({
     setVideoUploading(true);
     setMessage(null);
     try {
-      const updated = await uploadFile<VendorProduct>(`/vendor/products/${productId}/video`, file);
+      const updated = await uploadFile<VendorProduct & ProductReReviewFields>(`/vendor/products/${productId}/video`, file);
       setProduct(updated);
+      // Yeniden onay uyarısı sayfanın üstünde gösterilir (bkz. reReviewNotice).
+      applyReReview(updated);
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Video yüklenemedi");
     } finally {
@@ -426,6 +450,12 @@ export default function EditProduct({
           </div>
         </details>
       )}
+      {reReviewNotice && (
+        <div className="alert alert-wa" role="status">
+          <i className="fas fa-hourglass-half" />
+          <span>{reReviewNotice}</span>
+        </div>
+      )}
       {setupIncomplete && (
         <div className="alert alert-wa" role="alert">
           <i className="fas fa-triangle-exclamation" />
@@ -543,6 +573,13 @@ export default function EditProduct({
               {status === "pending" && (
                 <p style={{ fontSize: "0.8rem", color: "var(--tx3)", marginTop: 6 }}>
                   Ürününüz admin onayını bekliyor, onaylanınca sitede görünecek.
+                </p>
+              )}
+              {(status === "active" || status === "inactive") && (
+                <p style={{ fontSize: "0.8rem", color: "var(--tx3)", marginTop: 6 }}>
+                  Onaylanmış üründe ad, marka, kategori, açıklama, özellik, durum/kusur bilgisi ya da fotoğraf değişikliği
+                  veya fiyatın %30&apos;dan fazla değişmesi ürünü yeniden admin onayına gönderir; onaylanana kadar sitede görünmez.
+                  Fotoğraf sırası, kargo bilgileri ve %30&apos;a kadar fiyat değişiklikleri yayını etkilemez.
                 </p>
               )}
               {status === "rejected" && product.rejectionReason && <p role="status">Ret gerekçesi · {product.rejectionReason}</p>}

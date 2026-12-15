@@ -39,5 +39,8 @@ export const updateVendorLegalIdentitySchema = z
       .refine((value) => value.length !== 11 || isValidTckn(value), "Geçerli bir TC Kimlik No giriniz")
       .optional(),
     legalAddress: z.string().trim().min(10, "Açık adres giriniz").max(500).optional(),
+    taxOffice: z.string().trim().min(2).max(80).optional(),
+    legalCity: z.string().trim().min(2).max(60).optional(),
+    legalDistrict: z.string().trim().min(2).max(60).optional(),
   })
   .refine((data) => Object.values(data).some((value) => value !== undefined), "En az bir alan gönderilmelidir");

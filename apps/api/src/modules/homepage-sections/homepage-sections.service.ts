@@ -329,25 +329,37 @@ export async function resolveSectionBySlug(
   return resolveOneSection(section, redis, customerId, 60);
 }
 
+// Herkese açık /seckiler/:id listesi anonim çağrılabildiği için derin bir
+// sayfa (eskiden page <= 10.000) kürasyonlu/sıralı bölümlerde offset +
+// sayfa + hariç tutulan kadar satırı tek istekte okutup tüm kataloğu
+// taratabiliyordu. Sayfa sayısı ve tek istekte okunabilecek satır sayısı
+// burada sabit bir tavanla sınırlanır (1. sayfanın davranışı değişmez).
+export const SECTION_LISTING_MAX_PAGE = 50;
+const SECTION_LISTING_PAGE_SIZE = 24;
+const SECTION_LISTING_MAX_ROWS = SECTION_LISTING_MAX_PAGE * SECTION_LISTING_PAGE_SIZE + 1;
+
 export async function resolveSectionListing(redis: Redis, id: number, page: number) {
+  if (!Number.isSafeInteger(page) || page < 1 || page > SECTION_LISTING_MAX_PAGE) return null;
   const section = await findActiveSectionById(id);
   if (!section) return null;
   const ranked = section.algoType === "best_sellers" || section.algoType === "weekly_best";
   const curated = ["manual", "featured", "flash_sale"].includes(section.algoType);
-  const pageSize = 24;
+  const pageSize = SECTION_LISTING_PAGE_SIZE;
   const config = (section.config ?? {}) as SectionConfig;
   const hasCuration = !!(config.pinnedProductIds?.length || config.excludedProductIds?.length);
   if (!ranked && !curated && !(section.algoType === "new_arrivals" && hasCuration)) return null;
   const offset = (page - 1) * pageSize;
+  const requested = curated ? SECTION_LISTING_MAX_ROWS : hasCuration ? offset + pageSize + 1 + (config.excludedProductIds?.length ?? 0) : pageSize + 1;
   const resolved = await resolveOneSection(
     section, redis, undefined,
-    curated ? Number.MAX_SAFE_INTEGER : hasCuration ? offset + pageSize + 1 + (config.excludedProductIds?.length ?? 0) : pageSize + 1,
+    Math.min(requested, SECTION_LISTING_MAX_ROWS),
     ranked && !hasCuration ? offset : 0,
   );
   if (!resolved) return null;
   const start = ranked && !hasCuration ? 0 : offset;
   const products = resolved.products.slice(start, start + pageSize);
-  return { ...resolved, products, hasNext: resolved.products.length > start + pageSize };
+  const hasNext = page < SECTION_LISTING_MAX_PAGE && resolved.products.length > start + pageSize;
+  return { ...resolved, products, hasNext };
 }
 
 const PREVIEW_LIMIT = 4;

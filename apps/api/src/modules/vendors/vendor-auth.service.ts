@@ -70,10 +70,12 @@ export class VendorLegalIdentityLockedError extends Error {
 // giren yasal kimlik alanları. Bireysel satıcıda yasal ad fullName'dir
 // (storeName yalnız görünen kullanıcı adı); kurumsal satıcıda sözleşmedeki
 // yasal ad storeName'dir (bkz. checkout.service.ts legalName).
-export type LegalIdentityField = "storeName" | "fullName" | "taxId" | "legalAddress";
+// taxOffice/legalCity/legalDistrict: e-Fatura ve muhasebe (Mikro) cari kartı
+// için; aynı kilit kuralına tabidir (boşsa satıcı doldurur, doluysa admin).
+export type LegalIdentityField = "storeName" | "fullName" | "taxId" | "taxOffice" | "legalAddress" | "legalCity" | "legalDistrict";
 const LEGAL_IDENTITY_FIELDS: Record<"individual" | "business", readonly LegalIdentityField[]> = {
-  individual: ["fullName", "taxId", "legalAddress"],
-  business: ["storeName", "taxId", "legalAddress"],
+  individual: ["fullName", "taxId", "taxOffice", "legalAddress", "legalCity", "legalDistrict"],
+  business: ["storeName", "taxId", "taxOffice", "legalAddress", "legalCity", "legalDistrict"],
 };
 
 type LegalIdentityVendor = {
@@ -82,7 +84,10 @@ type LegalIdentityVendor = {
   storeName: string;
   fullName: string;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
 };
 
 function normalizeLegalIdentityValue(field: LegalIdentityField, value: string | null | undefined): string {

@@ -159,6 +159,33 @@ export default function OrdersTable() {
     }
   }
 
+  // Owner kararı (2026-12-15): teslimi satıcı işaretleyemez; PTT takibi,
+  // müşteri onayı ya da 10 günlük otomatik onay işaretler. Bunlar işlemediğinde
+  // (ör. PTT teslim kaydı hiç gelmedi ama teslim belgelendi) gerekçeli elle
+  // düzeltme: hakediş ve 14 günlük süreler bu andan başlar, işlem loguna yazılır.
+  async function markItemDelivered(item: AdminOrderDetail["items"][number]) {
+    if (!selected) return;
+    const reason = window.prompt(`"${item.productNameSnapshot}" kalemini teslim edildi sayma gerekçesi (işlem loguna yazılır):`);
+    if (reason === null) return;
+    if (reason.trim().length < 5) {
+      setCancelNotice({ kind: "error", text: "Gerekçe en az 5 karakter olmalıdır." });
+      return;
+    }
+    if (!window.confirm(`"${item.productNameSnapshot}" teslim edildi sayılacak: müşterinin iade süresi ve satıcının hakediş süresi şimdi başlar. Devam edilsin mi?`)) return;
+    setCancellingItemId(item.id);
+    setCancelNotice(null);
+    try {
+      await mutateJson(`/admin/order-items/${item.id}/mark-delivered`, "POST", { reason: reason.trim() });
+      setCancelNotice({ kind: "success", text: "Kalem teslim edildi olarak işaretlendi." });
+      setSelected(await fetchJson<AdminOrderDetail>(`/admin/orders/${selected.id}`));
+      load();
+    } catch (err) {
+      setCancelNotice({ kind: "error", text: err instanceof ClientApiError ? err.message : "Teslim kaydedilemedi" });
+    } finally {
+      setCancellingItemId(null);
+    }
+  }
+
   async function reverseAdjustment(adjustment: AdminItemAdjustment) {
     if (!selected) return;
     const reason = window.prompt(`${VENDOR_ADJUSTMENT_KIND_LABEL[adjustment.kind]} (${formatMoney(adjustment.amount)}) iptal gerekçesi:`);
@@ -521,6 +548,18 @@ export default function OrdersTable() {
                                 onClick={() => cancelItem(item)}
                               >
                                 {cancellingItemId === item.id ? "İptal ediliyor..." : "Kalemi İptal Et"}
+                              </button>
+                            )}
+                            {selected.paymentStatus === "paid" && item.vendorStatus === "shipped" && (
+                              <button
+                                type="button"
+                                className="admin-btn admin-btn-secondary admin-btn-sm"
+                                style={{ marginLeft: 6 }}
+                                disabled={cancellingItemId !== null}
+                                title="PTT teslim kaydı ya da müşteri onayı gelmediğinde gerekçeli elle düzeltme"
+                                onClick={() => markItemDelivered(item)}
+                              >
+                                Teslim Edildi Say
                               </button>
                             )}
                             {selected.paymentStatus === "paid"

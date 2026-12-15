@@ -35,6 +35,8 @@ const FIELD_LABELS: Record<string, string> = {
   taxOffice: "Vergi dairesi",
   companyName: "Şirket unvanı",
   legalAddress: "Yasal adres",
+  legalCity: "Fatura ili",
+  legalDistrict: "Fatura ilçesi",
   bankIban: "IBAN",
   bankAccountHolder: "Hesap sahibi",
   bankName: "Banka",

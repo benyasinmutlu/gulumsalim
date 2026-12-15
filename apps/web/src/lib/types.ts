@@ -69,6 +69,11 @@ export interface CustomerOrderDetail {
     deliveredAt?: string | null;
     // bkz. PF-9: kargoya verilmeden önce müşteri iptal edebilir mi.
     customerCancellable?: boolean;
+    // Owner kararı (2026-12-15): PTT gönderisi PTT teslim kaydıyla, diğerleri
+    // müşterinin "Teslim aldım" onayıyla ya da autoDeliveryAt'te teslim olur.
+    deliveryMode?: "ptt" | "customer_or_auto";
+    deliveryConfirmable?: boolean;
+    autoDeliveryAt?: string | null;
     // bkz. PF-10: 14 günlük cayma (iade) hakkı ve son günü.
     withdrawal?: {
       eligible: boolean;
@@ -412,7 +417,10 @@ export interface VendorProfile {
   bankIban: string | null;
   bankAccountHolder: string | null;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
   shippingContactName: string | null;
   shippingContactPhone: string | null;
   shippingCity: string | null;
@@ -420,7 +428,7 @@ export interface VendorProfile {
   shippingAddressLine: string | null;
   // bkz. mağaza denetimi VB-6: onaydan sonra panelden değiştirilemeyen
   // yasal kimlik alanları (API PATCH'te 409 legal_identity_locked döner).
-  lockedLegalFields?: ("storeName" | "fullName" | "taxId" | "legalAddress")[];
+  lockedLegalFields?: ("storeName" | "fullName" | "taxId" | "taxOffice" | "legalAddress" | "legalCity" | "legalDistrict")[];
   // Banka değişikliği yeniden doğrulaması: şifre ya da (Google ile kayıtlı,
   // şifresiz bireysel satıcıda) e-posta kodu.
   bankChangeAuth?: "password" | "email_otp";
@@ -467,6 +475,18 @@ export interface VendorProduct {
   lengthCm?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+// bkz. API vendor-products.review.ts: bireysel satıcıda onaylanmış ürünün
+// denetlenen içeriği (ad, marka, kategori, açıklama, özellikler, görseller,
+// %30'u aşan fiyat değişikliği) değişince ürün yeniden onaya düşer; ürün
+// düzenleme / görsel / video yanıtları bunu bu alanlarla bildirir.
+export interface ProductReReviewFields {
+  reReviewRequired?: boolean;
+  reReviewStatus?: "pending" | "draft";
+  reReviewMessage?: string;
+  // Görsel uçlarında: ürünün yeni durumu (yalnız yeniden incelemeye düştüyse).
+  productStatus?: VendorProduct["status"];
 }
 
 export interface VendorProductImage {
@@ -522,6 +542,9 @@ export interface VendorOrderItem {
   // 48 iş saatlik son kargolama tarihi (geç kargo cezası) ve yazılmış ceza.
   shipByDeadline?: string | null;
   latePenaltyAmount?: string | null;
+  // Owner kararı (2026-12-15): teslimi satıcı işaretlemez (bkz. API delivery-rules.ts).
+  deliveryMode?: "ptt" | "customer_or_auto";
+  autoDeliveryAt?: string | null;
   // bkz. VB-11: tamamlanan kalemlerde teslimat adresi/telefon/not null gelir,
   // müşteri e-postası satıcıya artık döndürülmeyebilir.
   shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string } | null;
@@ -736,7 +759,10 @@ export interface AdminVendorRow {
   fullName: string;
   phone: string | null;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
   status: "pending" | "active" | "suspended" | "banned";
   vendorType: "business" | "individual";
   isVerified: boolean;
@@ -1256,6 +1282,8 @@ export interface AdminProductRow {
   status: "draft" | "pending" | "active" | "inactive" | "rejected";
   viewCount: number;
   createdAt: string;
+  // Daha önce yayınlanmış ürün onay bekliyorsa: değişiklik sonrası yeniden inceleme.
+  firstPublishedAt?: string | null;
   vendorId: number;
   vendorStoreName: string;
   vendorSlug: string;

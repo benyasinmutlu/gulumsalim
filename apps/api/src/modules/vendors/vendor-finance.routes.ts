@@ -12,6 +12,7 @@ import {
   BankAccountMismatchError,
   InsufficientBalanceError,
   MissingBankAccountError,
+  PayoutPeriodAlreadyRequestedError,
   requestPayout,
 } from "./vendor-finance.service";
 
@@ -52,6 +53,14 @@ const vendorFinanceRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof BankAccountMismatchError) {
         return reply.status(409).send({ error: { code: "bank_account_mismatch", message: "Ödeme yalnız Ayarlar bölümünde doğrulanan banka hesabına yapılabilir" } });
+      }
+      if (err instanceof PayoutPeriodAlreadyRequestedError) {
+        return reply.status(409).send({
+          error: {
+            code: "payout_period_exists",
+            message: "Bu dönem için zaten bir ödeme talebiniz var. Yeni talebi bir sonraki ödeme döneminde oluşturabilirsiniz.",
+          },
+        });
       }
       if (err instanceof BankAccountCoolingOffError) {
         return reply.status(409).send({

@@ -10,6 +10,13 @@ type CampaignType = AdminCampaign["type"];
 const TYPE_LABEL = { percent: "Yüzde İndirim", free_shipping: "Ücretsiz Kargo" } as const;
 const SCOPE_LABEL = { all: "Tüm Site", category: "Kategori", vendor: "Mağaza", product: "Ürün" } as const;
 
+// API ile aynı kural (bkz. admin-campaigns.schemas.ts defaultCampaignFundedBy):
+// yalnız mağaza kampanyası satıcı finansmanlıdır, diğer kapsamları platform
+// karşılar. Admin seçimi elle değiştirene kadar form bu varsayılanı izler.
+function defaultFundedBy(scope: Scope): "vendor" | "platform" {
+  return scope === "vendor" ? "vendor" : "platform";
+}
+
 function toIso(value: string): string | undefined {
   return value ? new Date(value).toISOString() : undefined;
 }
@@ -39,7 +46,8 @@ export default function CampaignsManager() {
   const [scopeId, setScopeId] = useState("");
   const [value, setValue] = useState("");
   const [minimum, setMinimum] = useState("");
-  const [fundedBy, setFundedBy] = useState<"vendor" | "platform">("vendor");
+  const [fundedBy, setFundedBy] = useState<"vendor" | "platform">(defaultFundedBy("all"));
+  const [fundedByChosen, setFundedByChosen] = useState(false);
   const [startsAt, setStartsAt] = useState("");
   const [endsAt, setEndsAt] = useState("");
   const [productSearch, setProductSearch] = useState("");
@@ -74,8 +82,9 @@ export default function CampaignsManager() {
     }
   }
 
-  function resetTarget(nextScope: Scope) {
+  function resetTarget(nextScope: Scope, keepFunding = fundedByChosen) {
     setScope(nextScope);
+    if (!keepFunding) setFundedBy(defaultFundedBy(nextScope));
     setScopeId("");
     setProducts([]);
     setProductSearch("");
@@ -105,7 +114,8 @@ export default function CampaignsManager() {
       setMinimum("");
       setStartsAt("");
       setEndsAt("");
-      resetTarget("all");
+      setFundedByChosen(false);
+      resetTarget("all", false);
       setEditingId(null);
       await loadCampaigns();
     } catch (caught) {
@@ -124,6 +134,8 @@ export default function CampaignsManager() {
     setValue(campaign.type === "percent" ? String(Number(campaign.value)) : "");
     setMinimum(campaign.minOrderAmount == null ? "" : String(Number(campaign.minOrderAmount)));
     setFundedBy(campaign.fundedBy === "platform" ? "platform" : "vendor");
+    // Kayıtlı kampanyanın finansmanı bilinçli bir seçimdir; kapsam değişse de korunur.
+    setFundedByChosen(true);
     setStartsAt(toLocalInput(campaign.startsAt));
     setEndsAt(toLocalInput(campaign.endsAt));
     setProducts([]);
@@ -139,7 +151,8 @@ export default function CampaignsManager() {
     setMinimum("");
     setStartsAt("");
     setEndsAt("");
-    resetTarget("all");
+    setFundedByChosen(false);
+    resetTarget("all", false);
   }
 
   async function toggle(campaign: AdminCampaign) {
@@ -230,7 +243,7 @@ export default function CampaignsManager() {
           {type === "percent" && (
             <div className="admin-form-group">
               <label htmlFor="campaign-funded-by">İndirimi Karşılayan</label>
-              <select id="campaign-funded-by" className="admin-form-control" value={fundedBy} onChange={(event) => setFundedBy(event.target.value as "vendor" | "platform")}>
+              <select id="campaign-funded-by" className="admin-form-control" value={fundedBy} onChange={(event) => { setFundedBy(event.target.value as "vendor" | "platform"); setFundedByChosen(true); }}>
                 <option value="vendor">Satıcı (mağaza anlaşması - hakediş indirimli tutardan)</option>
                 <option value="platform">Platform (satıcı hakedişi etkilenmez)</option>
               </select>

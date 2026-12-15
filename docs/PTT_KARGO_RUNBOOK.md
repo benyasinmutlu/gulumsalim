@@ -27,9 +27,15 @@ ayrılmıştır.
 4. `kabulEkle2` başarılıysa barkod shipment ve sipariş kalemlerine yazılır.
 5. Ağ zaman aşımı gibi sonucu belirsiz bir hata olursa kayıt otomatik tekrar
    gönderilmez; `registration_pending` durumuna alınır ve referansla sorgulanır.
-6. Takip worker'ı barkod/referansla PTT hareketlerini günceller. PTT cevabı
-   finansal hakedişi tek başına serbest bırakmaz; mevcut teslimat/ödeme kontrolü
-   korunur.
+6. Takip worker'ı barkod/referansla PTT hareketlerini günceller. PTT "teslim
+   edildi" (TESALAN dolu) dediğinde gönderinin kargodaki kalemleri PTT teslim
+   hareketinin tarihiyle teslim edildi işaretlenir; cayma süresi, 14 günlük
+   hakediş blokajı ve komisyon tahakkuku bu tarihten başlar. PTT barkodlu
+   kalemi satıcı "teslim edildi" yapamaz. Tarih okunamazsa işlem anı
+   kullanılır; saat yoksa o günün sonu (İstanbul) esas alınır. Kalem
+   işaretlemesi yarıda kalırsa hakediş turu saklanan hareketlerle tamamlar.
+   Yönetici gerekçe yazarak kalemi elle teslim edildi sayabilir (denetim
+   günlüğüne yazılır).
 
 İstek, PTT sözleşmesindeki alan sınırlarını dış çağrıdan önce doğrular. Gönderici
 ülke kodu Türkiye için sabit `052`, ödeme şekli sözleşmeli mahsup için `MH` ve

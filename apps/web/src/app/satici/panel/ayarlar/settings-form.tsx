@@ -33,6 +33,10 @@ export default function SettingsForm() {
   const [otpInfo, setOtpInfo] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [taxId, setTaxId] = useState("");
   const [legalAddress, setLegalAddress] = useState("");
+  // Fatura kimliği (e-Fatura/e-Arşiv ve muhasebe cari kartı için).
+  const [taxOffice, setTaxOffice] = useState("");
+  const [legalCity, setLegalCity] = useState("");
+  const [legalDistrict, setLegalDistrict] = useState("");
   const [savingBank, setSavingBank] = useState(false);
   const [bankMessage, setBankMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
@@ -66,6 +70,9 @@ export default function SettingsForm() {
       setBankAccountHolder(v.bankAccountHolder ?? "");
       setTaxId(v.taxId ?? "");
       setLegalAddress(v.legalAddress ?? "");
+      setTaxOffice(v.taxOffice ?? "");
+      setLegalCity(v.legalCity ?? "");
+      setLegalDistrict(v.legalDistrict ?? "");
       setShippingContactName(v.shippingContactName ?? "");
       setShippingContactPhone(v.shippingContactPhone ?? "");
       setShippingCity(v.shippingCity ?? "");
@@ -92,6 +99,9 @@ export default function SettingsForm() {
         bankAccountHolder,
         taxId,
         legalAddress,
+        taxOffice,
+        legalCity,
+        legalDistrict,
         ...(bankDetailsChanged
           ? usesEmailOtp
             ? { emailOtp: bankEmailOtp.trim(), bankOwnershipConfirmed }
@@ -241,9 +251,24 @@ export default function SettingsForm() {
               {lockedLegal.has("taxId") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
             </div>
             <div className="fg">
+              <label>Vergi Dairesi</label>
+              <input className="fi" value={taxOffice} onChange={(e) => setTaxOffice(e.target.value)} placeholder="Vergi numarası ile kayıtlıysanız zorunlu (komisyon faturanız için)" readOnly={lockedLegal.has("taxOffice")} aria-readonly={lockedLegal.has("taxOffice")} />
+              {lockedLegal.has("taxOffice") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
+            </div>
+            <div className="fg">
               <label>Adres</label>
               <textarea className="fi" rows={2} value={legalAddress} onChange={(e) => setLegalAddress(e.target.value)} placeholder="Fatura ve sözleşmelerde kullanılan yasal adresiniz" readOnly={lockedLegal.has("legalAddress")} aria-readonly={lockedLegal.has("legalAddress")} />
               {lockedLegal.has("legalAddress") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
+            </div>
+            <div className="fg">
+              <label>Fatura İli</label>
+              <input className="fi" value={legalCity} onChange={(e) => setLegalCity(e.target.value)} placeholder="Örn. İstanbul" readOnly={lockedLegal.has("legalCity")} aria-readonly={lockedLegal.has("legalCity")} />
+              {lockedLegal.has("legalCity") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
+            </div>
+            <div className="fg">
+              <label>Fatura İlçesi</label>
+              <input className="fi" value={legalDistrict} onChange={(e) => setLegalDistrict(e.target.value)} placeholder="Örn. Kadıköy" readOnly={lockedLegal.has("legalDistrict")} aria-readonly={lockedLegal.has("legalDistrict")} />
+              {lockedLegal.has("legalDistrict") && <small>{LEGAL_IDENTITY_LOCKED_NOTE}</small>}
             </div>
             <div className="fg">
               <label>Banka Adı</label>

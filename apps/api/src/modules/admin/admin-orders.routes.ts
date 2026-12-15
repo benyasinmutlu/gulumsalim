@@ -6,7 +6,8 @@ import {
   findOrderDetail,
   listAllOrders,
 } from "./admin-orders.repository";
-import { adminCancelOrderItemSchema, orderIdParamsSchema, orderListQuerySchema } from "./admin-orders.schemas";
+import { adminCancelOrderItemSchema, adminDeliverOrderItemSchema, orderIdParamsSchema, orderListQuerySchema } from "./admin-orders.schemas";
+import { confirmDeliveryByAdmin, DeliveryItemNotFoundError, DeliveryNotAllowedError } from "../vendors/delivery-confirmation";
 import { recordAdminAction } from "./admin-audit.repository";
 import { createNotification } from "../notifications/notifications.repository";
 import { notifyCustomerItemCancelled } from "../orders/cancellation-notifications";
@@ -81,6 +82,44 @@ const adminOrdersRoutes: FastifyPluginAsync = async (app) => {
         item: { id: item.id, vendorStatus: item.vendorStatus, cancelledAt: item.cancelledAt },
         warning: pttProviderStatus ? PTT_MANUAL_CANCEL_WARNING : null,
       });
+    },
+  );
+
+  // Owner kararı (2026-12-15): teslimi satıcı işaretleyemez; PTT takibi,
+  // müşteri onayı ya da otomatik onay işaretler. Bunlar çalışmadığında (ör.
+  // PTT teslim kaydı hiç gelmedi ama teslim belgelendi) yöneticinin gerekçeli
+  // elle düzeltmesi: aynı hakediş/muhasebe/bildirim yolu, denetim günlüğüne
+  // yazılır. delivered_at = işlem anı.
+  app.post(
+    "/admin/order-items/:id/mark-delivered",
+    { preHandler: [app.requireAdmin, app.csrfProtection] },
+    async (request, reply) => {
+      const { id } = orderIdParamsSchema.parse(request.params);
+      const { reason } = adminDeliverOrderItemSchema.parse(request.body);
+      let result: Awaited<ReturnType<typeof confirmDeliveryByAdmin>>;
+      try {
+        result = await confirmDeliveryByAdmin(id);
+      } catch (err) {
+        if (err instanceof DeliveryItemNotFoundError) {
+          return reply.status(404).send({ error: { message: "Sipariş kalemi bulunamadı" } });
+        }
+        if (err instanceof DeliveryNotAllowedError) {
+          return reply.status(409).send({ error: { message: err.message } });
+        }
+        throw err;
+      }
+      try {
+        await recordAdminAction(
+          request.session.adminId!,
+          "order_item_mark_delivered",
+          "order_item",
+          id,
+          `#${result.orderNumber} siparişindeki "${result.productNameSnapshot}" kalemi elle teslim edildi sayıldı. Gerekçe: ${reason}`,
+        );
+      } catch (err) {
+        request.log.error({ err, orderItemId: id }, "Admin teslim düzeltmesi denetim günlüğüne yazılamadı");
+      }
+      return reply.send({ item: { id: result.item.id, vendorStatus: result.item.vendorStatus, deliveredAt: result.item.deliveredAt } });
     },
   );
 

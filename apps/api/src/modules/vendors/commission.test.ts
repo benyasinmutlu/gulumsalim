@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { commissionTable, DEFAULT_COMMISSION_RATE, resolveCommissionRate } from "./commission";
+import { describe, expect, it, vi } from "vitest";
+import { commissionRateForDelivery, commissionRateSnapshot, commissionTable, DEFAULT_COMMISSION_RATE, resolveCommissionRate } from "./commission";
 
 describe("resolveCommissionRate", () => {
   it("uses 30% for aksesuar and its children", () => {
@@ -30,5 +30,35 @@ describe("resolveCommissionRate", () => {
       { slug: "kozmetik", label: "Kozmetik", rate: 20 },
       { slug: null, label: "Diğer tüm kategoriler", rate: 10 },
     ]);
+  });
+});
+
+describe("commission rate snapshot", () => {
+  it("freezes the purchase-time rate as numeric(5,2) text", () => {
+    expect(commissionRateSnapshot({ vendorOverride: null, categorySlug: "kupe", parentCategorySlug: "aksesuar" })).toBe("30.00");
+    expect(commissionRateSnapshot({ vendorOverride: "12.5", categorySlug: "aksesuar", parentCategorySlug: null })).toBe("12.50");
+    expect(commissionRateSnapshot({ vendorOverride: undefined, categorySlug: undefined, parentCategorySlug: undefined })).toBe("10.00");
+  });
+
+  it("uses the frozen rate at delivery even if the product moved to a cheaper category", async () => {
+    // Satış aksesuar (%30) iken dondu; satıcı ürünü teslimden önce %10'luk
+    // bir kategoriye taşıdı. Bugünkü arama hiç çağrılmamalı.
+    const lookup = vi.fn(async () => ({ vendorOverride: null, categorySlug: "giyim", parentCategorySlug: null }));
+    await expect(commissionRateForDelivery("30.00", lookup)).resolves.toBe(30);
+    await expect(commissionRateForDelivery("0.00", lookup)).resolves.toBe(0);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("falls back to today's lookup for legacy items without a snapshot", async () => {
+    const lookup = vi.fn(async () => ({ vendorOverride: null, categorySlug: "kozmetik", parentCategorySlug: null }));
+    await expect(commissionRateForDelivery(null, lookup)).resolves.toBe(20);
+    await expect(commissionRateForDelivery(undefined, lookup)).resolves.toBe(20);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores an out-of-range snapshot and resolves the rate again", async () => {
+    const lookup = vi.fn(async () => ({ vendorOverride: null, categorySlug: "aksesuar", parentCategorySlug: null }));
+    await expect(commissionRateForDelivery("150.00", lookup)).resolves.toBe(30);
+    expect(lookup).toHaveBeenCalledOnce();
   });
 });

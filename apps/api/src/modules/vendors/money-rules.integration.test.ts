@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 vi.mock("../../lib/mailer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/mailer")>()),
@@ -21,11 +21,14 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
   let adjustments: typeof import("./vendor-adjustments");
   let cycle: typeof import("./vendor-payout-cycle");
   let latePenalty: typeof import("./late-shipment-penalty");
+  let vendorOrders: typeof import("./vendor-orders.service");
+  let finance: typeof import("./vendor-finance.service");
 
   const suffix = Date.now();
   let vendorId: number;
   let productId: number;
   let customerId: number;
+  let categoryId: number;
   let counter = 0;
 
   async function paidItem(total: string, paidAt: Date) {
@@ -53,8 +56,11 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
     adjustments = await import("./vendor-adjustments");
     cycle = await import("./vendor-payout-cycle");
     latePenalty = await import("./late-shipment-penalty");
+    vendorOrders = await import("./vendor-orders.service");
+    finance = await import("./vendor-finance.service");
 
     const [category] = await db.insert(schema.categories).values({ name: "Money test", slug: `money-test-${suffix}` }).returning();
+    categoryId = category!.id;
     const [vendor] = await db
       .insert(schema.vendors)
       .values({
@@ -133,6 +139,35 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
     }))).rejects.toThrow();
   });
 
+  it("finds late items behind many on-time shipments by paging through all candidates", async () => {
+    const paidAt = new Date("2026-12-04T15:00:00Z"); // Cuma 18:00 İstanbul -> son tarih Salı 18:00
+    const onTime = [];
+    for (let i = 0; i < 3; i++) {
+      const { item } = await paidItem("80.00", paidAt);
+      await db.update(schema.orderItems).set({ vendorStatus: "shipped", shippedAt: new Date(paidAt.getTime() + 60 * 60 * 1000) })
+        .where(eq(schema.orderItems.id, item.id));
+      onTime.push(item.id);
+    }
+    // Hafta sonu sayılmadığı için 48 takvim saatini geçse de zamanında.
+    const { item: weekend } = await paidItem("80.00", paidAt);
+    await db.update(schema.orderItems).set({ vendorStatus: "shipped", shippedAt: new Date("2026-12-08T14:00:00Z") })
+      .where(eq(schema.orderItems.id, weekend.id));
+    onTime.push(weekend.id);
+    const { item: late } = await paidItem("80.00", paidAt);
+
+    const now = new Date("2026-12-10T12:00:00Z");
+    await latePenalty.applyLateShipmentPenalties(now, 1);
+    await latePenalty.applyLateShipmentPenalties(now, 1);
+    const rows = await db
+      .select({ orderItemId: schema.vendorAdjustments.orderItemId, amount: schema.vendorAdjustments.amount })
+      .from(schema.vendorAdjustments)
+      .where(and(
+        inArray(schema.vendorAdjustments.orderItemId, [...onTime, late.id]),
+        eq(schema.vendorAdjustments.kind, "late_shipment_penalty"),
+      ));
+    expect(rows).toEqual([{ orderItemId: late.id, amount: "20.00" }]);
+  });
+
   it("settles adjustments and creates exactly one payout per period", async () => {
     const now = new Date("2026-12-16T09:00:00Z");
     const first = await cycle.createPeriodPayoutForVendor(vendorId, cycle.payoutPeriodKey(now), now);
@@ -158,5 +193,62 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
       .from(schema.vendorAdjustments)
       .where(and(eq(schema.vendorAdjustments.vendorId, vendorId), eq(schema.vendorAdjustments.status, "open")));
     expect(open).toHaveLength(0);
+  });
+
+  it("credits the commission rate frozen at purchase even if the product changes category", async () => {
+    // Aksesuar (%30) alt kategorisindeki ürün satılır; satıcı teslimden önce
+    // ürünü %10'luk kategoriye taşır. Hakediş yine %30 ile hesaplanmalı.
+    await db.insert(schema.categories).values({ name: "Aksesuar", slug: "aksesuar" }).onConflictDoNothing();
+    const [aksesuar] = await db.select().from(schema.categories).where(eq(schema.categories.slug, "aksesuar"));
+    const [kupe] = await db
+      .insert(schema.categories)
+      .values({ name: "Küpe test", slug: `money-kupe-${suffix}`, parentId: aksesuar!.id })
+      .returning();
+    const [accessory] = await db
+      .insert(schema.products)
+      .values({ vendorId, categoryId: kupe!.id, name: "Money Küpe", slug: `money-kupe-urun-${suffix}`, basePrice: "100.00", stock: 5, status: "active" })
+      .returning();
+    counter += 1;
+    const orderNumber = `MONEY-${suffix}-${counter}`;
+    const { order, items } = await orderRepo.createOrder({
+      customerId,
+      orderNumber,
+      subtotal: "100.00",
+      shippingFee: "0.00",
+      total: "100.00",
+      shippingAddress: { fullName: "Money Test", phone: "05551112233", city: "İstanbul", district: "Kadıköy", addressLine: "Test Mah. No:1" },
+      items: [{ vendorId, productId: accessory!.id, paymentItemRef: `${orderNumber}-1`, productNameSnapshot: "Money Küpe", unitPrice: "100.00", quantity: 1, total: "100.00" }],
+    });
+    const item = items[0]!;
+    expect(item.commissionRate).toBe("30.00");
+
+    await db.update(schema.orders).set({ paymentStatus: "paid", paidAt: new Date() }).where(eq(schema.orders.id, order.id));
+    await db.update(schema.orderItems).set({ vendorStatus: "shipped", shippedAt: new Date() }).where(eq(schema.orderItems.id, item.id));
+    await db.update(schema.products).set({ categoryId }).where(eq(schema.products.id, accessory!.id));
+
+    await vendorOrders.deliverOrderItem(item.id, { source: "auto" });
+    const [earning] = await db.select().from(schema.vendorEarnings).where(eq(schema.vendorEarnings.orderItemId, item.id));
+    expect(earning).toMatchObject({ commissionRate: "30.00", grossAmount: "100.00", commissionAmount: "30.00", netAmount: "70.00" });
+  });
+
+  it("allows one manual payout per period and rolls back the second wallet debit", async () => {
+    const now = new Date("2027-01-05T09:00:00Z");
+    const period = cycle.payoutPeriodKey(now);
+    await db.update(schema.vendors).set({ walletBalance: "500.00" }).where(eq(schema.vendors.id, vendorId));
+    const first = await finance.requestPayout(vendorId, 100, "TR330006100519786457841326", "Money Test Satıcı", undefined, now);
+    expect(first.periodKey).toBe(period);
+
+    await expect(finance.requestPayout(vendorId, 50, "TR330006100519786457841326", "Money Test Satıcı", undefined, now))
+      .rejects.toBeInstanceOf(finance.PayoutPeriodAlreadyRequestedError);
+    const [vendor] = await db.select({ walletBalance: schema.vendors.walletBalance })
+      .from(schema.vendors).where(eq(schema.vendors.id, vendorId));
+    expect(vendor?.walletBalance).toBe("400.00");
+    const payouts = await db.select({ id: schema.vendorPayouts.id }).from(schema.vendorPayouts)
+      .where(and(eq(schema.vendorPayouts.vendorId, vendorId), eq(schema.vendorPayouts.periodKey, period)));
+    expect(payouts).toEqual([{ id: first.id }]);
+    // Aynı dönemde otomatik tur da ikinci talep oluşturamaz.
+    await expect(cycle.createPeriodPayoutForVendor(vendorId, period, now)).rejects.toMatchObject({
+      cause: { code: "23505", constraint: "uniq_vendor_payout_period" },
+    });
   });
 });

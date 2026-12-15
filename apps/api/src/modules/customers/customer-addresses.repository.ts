@@ -1,6 +1,17 @@
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import { db } from "../../db/client";
-import { customers, customerAddresses } from "../../db/schema/index";
+import { billingProfiles, customers, customerAddresses } from "../../db/schema/index";
+
+// Müşteri başına kayıtlı adres / fatura profili sayısında bir tavan yoktu;
+// tek bir hesap sınırsız satır yazıp tabloyu ve ödeme sayfasındaki
+// listeleri şişirebiliyordu. Tavan yalnız YENİ satıra uygulanır - mevcut
+// bir satırın güncellenmesi (fatura profilinde aynı başlık) serbesttir.
+export const MAX_ADDRESSES_PER_CUSTOMER = 20;
+export const MAX_BILLING_PROFILES_PER_CUSTOMER = 10;
+
+export class CustomerRecordLimitError extends Error {}
+
+type BillingProfileInput = Pick<typeof billingProfiles.$inferInsert, "title" | "details" | "isDefault">;
 
 interface AddressInput {
   fullName: string;
@@ -26,6 +37,11 @@ export async function listAddressesByCustomer(customerId: number) {
 export async function createAddress(customerId: number, input: AddressInput) {
   return db.transaction(async (tx) => {
     await tx.select({id:customers.id}).from(customers).where(eq(customers.id, customerId)).for("update");
+    // Müşteri satırı kilitli olduğu için eşzamanlı iki istek sayımı birlikte atlayamaz.
+    const [existing] = await tx.select({ total: count() }).from(customerAddresses).where(eq(customerAddresses.customerId, customerId));
+    if ((existing?.total ?? 0) >= MAX_ADDRESSES_PER_CUSTOMER) {
+      throw new CustomerRecordLimitError(`En fazla ${MAX_ADDRESSES_PER_CUSTOMER} adres kaydedebilirsiniz. Yeni adres eklemek için önce kullanmadığınız bir adresi silin.`);
+    }
     if (input.isDefault) {
       await tx.update(customerAddresses).set({ isDefault: false }).where(eq(customerAddresses.customerId, customerId));
     }
@@ -33,6 +49,22 @@ export async function createAddress(customerId: number, input: AddressInput) {
       .insert(customerAddresses)
       .values({ customerId, ...input })
       .returning();
+    return row;
+  });
+}
+
+// Aynı başlıkla kaydedilen profil mevcut satırı günceller (unique
+// customer_id+title); yeni başlık ise tavana takılabilir.
+export async function upsertBillingProfile(customerId: number, input: BillingProfileInput) {
+  return db.transaction(async (tx) => {
+    await tx.select({id:customers.id}).from(customers).where(eq(customers.id, customerId)).for("update");
+    const existing = await tx.select({ title: billingProfiles.title }).from(billingProfiles).where(eq(billingProfiles.customerId, customerId));
+    if (!existing.some((row) => row.title === input.title) && existing.length >= MAX_BILLING_PROFILES_PER_CUSTOMER) {
+      throw new CustomerRecordLimitError(`En fazla ${MAX_BILLING_PROFILES_PER_CUSTOMER} fatura bilgisi kaydedebilirsiniz. Yeni bir tane eklemek için önce kullanmadığınızı silin.`);
+    }
+    if (input.isDefault) await tx.update(billingProfiles).set({ isDefault: false }).where(eq(billingProfiles.customerId, customerId));
+    const [row] = await tx.insert(billingProfiles).values({ ...input, customerId })
+      .onConflictDoUpdate({ target: [billingProfiles.customerId, billingProfiles.title], set: input }).returning();
     return row;
   });
 }

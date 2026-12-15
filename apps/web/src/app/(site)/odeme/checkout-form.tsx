@@ -158,7 +158,7 @@ export default function CheckoutForm({
       const row=await mutateJson<BillingProfile>("/billing-profiles","POST",{title:bookTitle,details:billingAddress,isDefault:defaultBill});
       setBooks(rows=>[row,...rows.filter(x=>x.id!==row.id).map(x=>row.isDefault?{...x,isDefault:false}:x)]);
       setBookNote("Fatura profili kaydedildi.");
-    }catch{setBookNote("Profil adı, adres ve fatura bilgilerini kontrol edin.");}
+    }catch(err){setBookNote(err instanceof ClientApiError&&err.status===409?err.message:"Profil adı, adres ve fatura bilgilerini kontrol edin.");}
     finally{setSaving(false);}
   }
   async function deleteBook(id:number){
@@ -182,7 +182,7 @@ export default function CheckoutForm({
         { fullName, phone, city, district, addressLine, zipCode, title, isDefault: primary });
       setSaved(rows => [a, ...rows.filter(row => row.id !== a.id).map(row => a.isDefault ? {...row, isDefault:false} : row)]);
       setSelected(a.id); setPrimary(a.isDefault); setNotice("Adres kaydedildi.");
-    } catch { setNotice("Adres kaydedilemedi. Ad, telefon, il, ilçe, açık adres ve posta kodunu kontrol edin."); }
+    } catch (err) { setNotice(err instanceof ClientApiError && err.status === 409 ? err.message : "Adres kaydedilemedi. Ad, telefon, il, ilçe, açık adres ve posta kodunu kontrol edin."); }
     finally { setSaving(false); }
   }
   const [orderNote, setOrderNote] = useState("");

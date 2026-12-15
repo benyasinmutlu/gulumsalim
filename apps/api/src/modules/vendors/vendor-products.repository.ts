@@ -15,6 +15,21 @@ import { outer } from "../../lib/sql-helpers";
 import { deleteProductSafely } from "../catalog/product-deletion.repository";
 import { adminTakedownSql } from "../catalog/product-moderation.repository";
 import { pgErrorInfo, variantIdentityKey } from "./vendor-products.rules";
+import { reReviewStatus, type ProductStatus, type VendorType } from "./vendor-products.review";
+
+type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type LockedProduct = typeof products.$inferSelect;
+
+// bkz. vendor-products.review.ts: bireysel satıcının görsel/video değişikliği
+// onaylanmış ürünü yeniden incelemeye düşürür. Ürün satırı kilitliyken
+// (FOR UPDATE) çağrılır; durum değişikliği medya değişikliğiyle aynı
+// transaction'da yazılır. Yeni durumu (ya da null) döndürür.
+async function applyMediaReReview(tx: DbTx, productId: number, currentStatus: ProductStatus, vendorType: VendorType | undefined) {
+  const status = reReviewStatus({ vendorType, currentStatus, reasons: ["images"] });
+  if (!status) return null;
+  await tx.update(products).set({ status, updatedAt: new Date() }).where(eq(products.id, productId));
+  return status;
+}
 
 // bkz. kullanıcı isteği: "satıcı panelinde ... ürünlerine kaç kişi baktı
 // ... favorideyse de göster" - viewCount zaten products tablosunda vardı
@@ -191,6 +206,34 @@ export async function updateVendorProduct(vendorId: number, productId: number, d
   return row ?? null;
 }
 
+// bkz. vendor-products.review.ts: bireysel satıcı düzenlemesi. Ürün satırı
+// kilitlenir, yeniden inceleme kararı KİLİTLİ (güncel) satıra göre verilir ve
+// değişiklikle aynı UPDATE'te yazılır - karar ile yazma arasında admin onayı
+// ya da başka bir düzenleme araya giremez. `decide` null dönerse durum,
+// istekteki (data.status) ya da mevcut değer olarak kalır.
+export async function updateVendorProductWithReview(
+  vendorId: number,
+  productId: number,
+  data: ProductWriteInput,
+  decide: (locked: LockedProduct) => "pending" | "draft" | null,
+) {
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(products)
+      .where(and(eq(products.id, productId), eq(products.vendorId, vendorId)))
+      .for("update");
+    if (!locked) return null;
+    const reReviewStatus = decide(locked);
+    const [row] = await tx
+      .update(products)
+      .set({ ...data, ...(reReviewStatus ? { status: reReviewStatus } : {}), updatedAt: new Date() })
+      .where(eq(products.id, productId))
+      .returning();
+    return row ? { product: row, reReviewStatus } : null;
+  });
+}
+
 // bkz. olay: 2026-08-02 "ürün sil diyorum silmiyor" - önceki halde bu sadece
 // düz bir DELETE'ti; product_images/product_variants/product_reviews/
 // product_questions/product_favorites/collection_products/
@@ -262,9 +305,17 @@ export const MAX_PRODUCT_IMAGES = 8;
 // kilitsiz yapılıyordu; eşzamanlı yüklemeler ikisi de "7 görsel var" görüp
 // sınırı aşabiliyordu. Aynı ürüne gelen yüklemeler bu transaction'da sıraya
 // girer. Sınır doluysa null döner (çağıran kaydettiği dosyayı siler).
-export async function insertProductImageWithinCap(productId: number, url: string, isDefectPhoto = false, cap = MAX_PRODUCT_IMAGES) {
+// bkz. vendor-products.review.ts: vendorType verilirse bireysel satıcının
+// onaylanmış ürünü, görselle aynı transaction'da yeniden incelemeye düşer.
+export async function insertProductImageWithinCap(
+  productId: number,
+  url: string,
+  isDefectPhoto = false,
+  options: { cap?: number; vendorType?: VendorType } = {},
+) {
+  const cap = options.cap ?? MAX_PRODUCT_IMAGES;
   return db.transaction(async (tx) => {
-    const [locked] = await tx.select({ id: products.id }).from(products).where(eq(products.id, productId)).for("update");
+    const [locked] = await tx.select({ id: products.id, status: products.status }).from(products).where(eq(products.id, productId)).for("update");
     if (!locked) return null;
     const [counted] = await tx
       .select({ count: sql<number>`count(*)`.mapWith(Number) })
@@ -277,7 +328,8 @@ export async function insertProductImageWithinCap(productId: number, url: string
       .values({ productId, url, isPrimary: existing === 0, sortOrder: existing, isDefectPhoto })
       .returning();
     if (!row) throw new Error("Görsel kaydedilemedi");
-    return row;
+    const reReviewStatus = await applyMediaReReview(tx, productId, locked.status, options.vendorType);
+    return { ...row, reReviewStatus };
   });
 }
 
@@ -303,8 +355,45 @@ export async function findProductImageOwnedByVendor(vendorId: number, imageId: n
   return row ?? null;
 }
 
-export async function deleteProductImageById(imageId: number) {
-  await db.delete(productImages).where(eq(productImages.id, imageId));
+// bkz. vendor-products.review.ts: görsel silme de denetlenen bir değişiklik -
+// bireysel satıcıda ürün satırı kilitlenip silmeyle aynı transaction'da
+// yeniden incelemeye düşer. Yeni durumu (ya da null) döndürür.
+export async function deleteProductImageById(imageId: number, options: { productId?: number; vendorType?: VendorType } = {}) {
+  if (options.productId === undefined || options.vendorType !== "individual") {
+    await db.delete(productImages).where(eq(productImages.id, imageId));
+    return null;
+  }
+  const productId = options.productId;
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select({ status: products.status }).from(products).where(eq(products.id, productId)).for("update");
+    const deleted = await tx
+      .delete(productImages)
+      .where(and(eq(productImages.id, imageId), eq(productImages.productId, productId)))
+      .returning({ id: productImages.id });
+    if (!locked || deleted.length === 0) return null;
+    return applyMediaReReview(tx, productId, locked.status, options.vendorType);
+  });
+}
+
+// bkz. vendor-products.review.ts: satıcının yüklediği yeni video da denetlenen
+// içerik. Video adresi ve (bireysel satıcıda) yeniden inceleme durumu tek
+// transaction'da yazılır.
+export async function setVendorProductVideo(vendorId: number, productId: number, videoUrl: string, vendorType: VendorType | undefined) {
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ status: products.status })
+      .from(products)
+      .where(and(eq(products.id, productId), eq(products.vendorId, vendorId)))
+      .for("update");
+    if (!locked) return null;
+    const status = reReviewStatus({ vendorType, currentStatus: locked.status, reasons: ["video"] });
+    const [row] = await tx
+      .update(products)
+      .set({ videoUrl, videoAiGenerated: false, ...(status ? { status } : {}), updatedAt: new Date() })
+      .where(eq(products.id, productId))
+      .returning();
+    return row ? { product: row, reReviewStatus: status } : null;
+  });
 }
 
 // bkz. kullanıcı isteği: "burda ürünleri düzenleyebilmeli ... görsel" -

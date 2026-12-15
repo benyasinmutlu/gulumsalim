@@ -18,6 +18,9 @@ export const orderListQuerySchema = z.object({
 // bkz. kullanıcı isteği: "satıcı takip kodunu sisteme girecek hem müşteri
 // hem de admin görebilecek" - "shipped" durumuna geçerken kargo firması +
 // takip numarası zorunlu, diğer durum geçişlerinde alakasız/gönderilmez.
+// "delivered" şemada kalır ki eski panel/istemci 400 yerine açıklamalı 409
+// alsın: teslimi artık satıcı değil PTT/müşteri/otomatik onay işaretler
+// (bkz. vendor-orders.service.ts SellerDeliveryNotAllowedError).
 export const updateOrderItemStatusSchema = z
   .object({
     status: z.enum(["processing", "shipped", "delivered", "cancelled"]),

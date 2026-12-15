@@ -51,7 +51,10 @@ const LEGAL_IDENTITY_LABELS: Record<LegalIdentityField, string> = {
   storeName: "mağaza (ticari) adı",
   fullName: "ad soyad",
   taxId: "vergi / TC kimlik numarası",
+  taxOffice: "vergi dairesi",
   legalAddress: "yasal adres",
+  legalCity: "fatura ili",
+  legalDistrict: "fatura ilçesi",
 };
 
 function publicVendor(v: {
@@ -80,7 +83,10 @@ function publicVendor(v: {
   bankIban: string | null;
   bankAccountHolder: string | null;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
   shippingContactName: string | null;
   shippingContactPhone: string | null;
   shippingCity: string | null;
@@ -90,13 +96,13 @@ function publicVendor(v: {
   const {
     id, storeName, storeSlug, email, status, vendorType, fullName, phone, logo, about, coverImage, city,
     whatsapp, instagram, facebook, twitter, youtube, tiktok, website, seoTitle, seoDescription,
-    bankName, bankIban, bankAccountHolder, taxId, legalAddress,
+    bankName, bankIban, bankAccountHolder, taxId, taxOffice, legalAddress, legalCity, legalDistrict,
     shippingContactName, shippingContactPhone, shippingCity, shippingDistrict, shippingAddressLine,
   } = v;
   return {
     id, storeName, storeSlug, email, status, vendorType, fullName, phone, logo, about, coverImage, city,
     whatsapp, instagram, facebook, twitter, youtube, tiktok, website, seoTitle, seoDescription,
-    bankName, bankIban, bankAccountHolder, taxId, legalAddress,
+    bankName, bankIban, bankAccountHolder, taxId, taxOffice, legalAddress, legalCity, legalDistrict,
     shippingContactName, shippingContactPhone, shippingCity, shippingDistrict, shippingAddressLine,
     // bkz. mağaza denetimi VB-6: panel bu alanları salt okunur gösterir.
     lockedLegalFields: lockedLegalIdentityFields(v),
