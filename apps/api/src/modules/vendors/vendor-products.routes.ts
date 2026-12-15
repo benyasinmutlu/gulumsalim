@@ -213,6 +213,17 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     }
     const { id } = productIdParamsSchema.parse(request.params);
     const { requestId } = z.object({ requestId: z.uuid() }).parse(request.body);
+    // Admin'in reddettiği ya da yayından kaldırdığı (bkz. güvenlik denetimi
+    // M2) bir ürünün kopyası, moderasyon kararını taşımayan yeni bir taslak
+    // olarak yeniden yayına gönderilebiliyordu - kopyalama kaynağı bu
+    // durumdaysa reddedilir.
+    const source = await findVendorProduct(vendorId, id);
+    if (!source) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    if (source.status === "rejected" || (await isProductUnderAdminTakedown(id))) {
+      return reply.status(409).send({
+        error: { code: "admin_takedown", message: "Yönetici tarafından reddedilen ya da yayından kaldırılan bir ürün kopyalanamaz. Ürünü düzenleyip 'Onaya Gönder' ile yeniden incelemeye gönderebilirsiniz." },
+      });
+    }
     const copy = await duplicateVendorProduct(vendorId, id, requestId);
     if (!copy) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     return reply.status(201).send(copy);
