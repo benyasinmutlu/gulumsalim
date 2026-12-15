@@ -47,9 +47,15 @@ const reviewsRoutes: FastifyPluginAsync = async (app) => {
       let payload: unknown = request.body;
       let photoWebp: string | undefined;
       if (request.isMultipart()) {
+        // Fotoğraf çözme (sharp) pahalı: puan/yorum doğrulaması ve
+        // "değerlendirilebilir teslimat var mı / zaten değerlendirildi mi"
+        // kontrolü önce yapılır, görsel yalnız kabul edilecek bir istek için
+        // çözülür (aksi halde reddedilecek isteklerle CPU tüketilebiliyordu).
         if (!await findReviewableOrderItem(request.session.customerId!,product.id)) {
           return reply.code(403).send({error:{message:"Değerlendirilebilir teslimat bulunamadı."}});
         }
+        const photoError = {error:{message:"Fotoğraf yüklenemedi. En fazla 5 MB JPEG, PNG veya WebP seçin."}};
+        let upload: { bytes: Buffer; mimetype: string };
         try {
           const file = await request.file({limits:{files:1,fields:2,fileSize:maxReviewBytes}});
           if (!file || file.fieldname !== "file") throw new Error();
@@ -58,9 +64,15 @@ const reviewsRoutes: FastifyPluginAsync = async (app) => {
           const {rating,comment} = file.fields;
           payload = {rating:Number(rating && "value" in rating ? rating.value : 0),
             comment:comment && "value" in comment ? comment.value : undefined};
-          photoWebp = await normalizeReviewPhoto(bytes,file.mimetype);
+          upload = {bytes,mimetype:file.mimetype};
         } catch {
-          return reply.code(400).send({error:{message:"Fotoğraf yüklenemedi. En fazla 5 MB JPEG, PNG veya WebP seçin."}});
+          return reply.code(400).send(photoError);
+        }
+        createReviewSchema.parse(payload);
+        try {
+          photoWebp = await normalizeReviewPhoto(upload.bytes,upload.mimetype);
+        } catch {
+          return reply.code(400).send(photoError);
         }
       }
       const input = createReviewSchema.parse(payload);

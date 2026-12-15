@@ -16,6 +16,19 @@ export const turkishMobilePhoneSchema = z
   .pipe(z.string().regex(/^(?:\+?90|0)?5\d{9}$/, "Geçerli bir cep telefonu numarası girin (ör. 0532 123 45 67)"))
   .transform((digits) => `0${digits.slice(-10)}`);
 
+// Fatura telefonu: kurumsal faturalarda sabit hat yaygın olduğu için cep
+// (5XX) ya da sabit hat (alan kodu 2/3/4 ile başlayan, 850 vb. 8XX) kabul
+// edilir. Kargo/iyzico SMS'i teslimat telefonunu kullandığından teslimat
+// adresi yalnız cep telefonu kabul etmeye devam eder.
+const turkishPhoneMessage = "Geçerli bir telefon numarası girin (ör. 0212 123 45 67 veya 0532 123 45 67)";
+export const turkishPhoneSchema = z
+  .string()
+  .trim()
+  .max(25, turkishPhoneMessage)
+  .transform((value) => value.replace(/[\s\-().]/g, ""))
+  .pipe(z.string().regex(/^(?:\+?90|0)?[2-58]\d{9}$/, turkishPhoneMessage))
+  .transform((digits) => `0${digits.slice(-10)}`);
+
 // bkz. satın alma denetimi PF-14: misafir e-postası boşluktan arındırılıp
 // küçük harfe çevrilir; "Ayse@x.com" ile "ayse@x.com" aynı müşteri sayılır
 // (üye hesabı kontrolü, misafir kaydı ve kupon limiti bu değerle çalışır).
@@ -45,6 +58,7 @@ export const selectedLineSchema = z.object({
 });
 
 export const billingSchema = shippingAddressSchema.extend({
+  phone: turkishPhoneSchema,
   email: checkoutEmailSchema.optional(),
   company: z.object({
     kind: z.enum(["sole","company"]).optional(),

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { checkoutEmailSchema, shippingAddressSchema, turkishMobilePhoneSchema } from "./checkout.schemas";
+import { billingSchema, checkoutEmailSchema, shippingAddressSchema, turkishMobilePhoneSchema, turkishPhoneSchema } from "./checkout.schemas";
 import { canonicalEmail } from "./coupon.repository";
 import { hasPgErrorCode } from "./order-concurrency";
 import { buildRequestRateLimiter, ipSubject, sessionSubject } from "./request-rate-limit";
@@ -77,6 +77,29 @@ describe("Turkish mobile phone validation", () => {
 
   it.each(["aaaaaaaaaa", "02121234567", "0532123456", "+44 7911 123456", "0".repeat(40)])("rejects %s", (input) => {
     expect(turkishMobilePhoneSchema.safeParse(input).success).toBe(false);
+  });
+});
+
+// Fatura telefonu sabit hat da olabilir; teslimat telefonu cep kalır.
+describe("billing phone validation", () => {
+  it.each([
+    ["0212 123 45 67", "02121234567"],
+    ["+90 (312) 123-45-67", "03121234567"],
+    ["4441234567", "04441234567"],
+    ["0850 123 45 67", "08501234567"],
+    ["0532 123 45 67", "05321234567"],
+  ])("accepts and normalises %s", (input, expected) => {
+    expect(turkishPhoneSchema.parse(input)).toBe(expected);
+  });
+
+  it.each(["0612 123 45 67", "0912 123 45 67", "0212123456", "abc", "+44 20 7946 0958"])("rejects %s", (input) => {
+    expect(turkishPhoneSchema.safeParse(input).success).toBe(false);
+  });
+
+  it("accepts a landline on the billing address but not on the shipping address", () => {
+    const landline = { ...address, phone: "0212 123 45 67" };
+    expect(billingSchema.parse(landline).phone).toBe("02121234567");
+    expect(shippingAddressSchema.safeParse(landline).success).toBe(false);
   });
 });
 

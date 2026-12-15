@@ -12,6 +12,8 @@ export default async function ShelfListing({ params, searchParams }: {
   const { page: value } = await searchParams;
   if (!/^[1-9]\d*$/.test(id) || value && !/^[1-9]\d{0,3}$/.test(value)) notFound();
   const page = Number(value ?? 1);
+  // API seçki listesini en fazla 50 sayfa verir (bkz. homepage-sections.service.ts).
+  if (page > 50) notFound();
   const data = await apiFetchJson<ResolvedHomepageSection & { hasNext: boolean }>(`/homepage-sections/${id}/products?page=${page}`)
     .catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 404) notFound();

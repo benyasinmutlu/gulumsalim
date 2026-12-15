@@ -1,5 +1,5 @@
 import { billingProfiles } from "../../db/schema/index";
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   cookieConsents,
@@ -241,7 +241,7 @@ export async function markCustomerEmailVerified(id: number) {
 // açık içerikler sahipsiz kalıp bozuk görünürdü - o yüzden ayrıca kontrol edilir.
 export type DeleteCustomerDataResult =
   | { status: "not_found" }
-  | { status: "deleted" | "anonymized"; avatarUrl: string | null };
+  | { status: "deleted" | "anonymized"; avatarUrl: string | null; reviewPhotoProductIds: number[] };
 
 // Hesap izi kontrolü ve silme/anonimleştirme aynı transaction ve satır kilidi
 // altında yapılır. Böylece kontrol ile DELETE arasında yeni sipariş/yorum
@@ -281,11 +281,21 @@ export async function deleteCustomerAccountData(id: number): Promise<DeleteCusto
     await tx.update(fitFeedback).set({ customerId: null }).where(eq(fitFeedback.customerId, id));
     await tx.update(cookieConsents).set({ customerId: null }).where(eq(cookieConsents.customerId, id));
     await tx.update(siteFeedback).set({ customerId: null }).where(eq(siteFeedback.customerId, id));
+    // KVKK: yorum metni platform bütünlüğü için anonim kalır ama müşterinin
+    // yüklediği fotoğraf (yüzü/evi görünebilen kişisel veri) hesapla birlikte
+    // silinir. Etkilenen ürünlerin arama dokümanı (hasReviewPhoto) commit'ten
+    // sonra çağıran tarafta yeniden indekslenir.
+    const clearedPhotos = await tx
+      .update(productReviews)
+      .set({ photoWebp: null })
+      .where(and(eq(productReviews.customerId, id), isNotNull(productReviews.photoWebp)))
+      .returning({ productId: productReviews.productId });
+    const reviewPhotoProductIds = [...new Set(clearedPhotos.map((row) => row.productId))];
 
     if (!hasDurableFootprint) {
       const deleted = await tx.delete(customers).where(eq(customers.id, id)).returning({ id: customers.id });
       if (deleted.length !== 1) throw new Error("Müşteri silinemedi");
-      return { status: "deleted", avatarUrl: customer.avatarUrl };
+      return { status: "deleted", avatarUrl: customer.avatarUrl, reviewPhotoProductIds };
     }
 
     await tx
@@ -311,6 +321,6 @@ export async function deleteCustomerAccountData(id: number): Promise<DeleteCusto
         deletedAt: new Date(),
       })
       .where(eq(customers.id, id));
-    return { status: "anonymized", avatarUrl: customer.avatarUrl };
+    return { status: "anonymized", avatarUrl: customer.avatarUrl, reviewPhotoProductIds };
   });
 }
