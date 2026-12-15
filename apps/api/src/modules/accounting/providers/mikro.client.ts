@@ -218,7 +218,10 @@ export function rowValue(row: Record<string, unknown>, column: string): unknown 
   return undefined;
 }
 
-const AUTH_MESSAGE = /api ?key|apikey|yetki|şifre|sifre|parola|kullanıcı|kullanici|oturum|login|unauthori|authenticat|lisans/i;
+const NOT_REGISTERED = /kay[ıi]tl[ıi]\s+de[ğg]il|bulunamad|kay[ıi]tl[ıi]\s+olmayan|not\s+registered|mükellef\s+de[ğg]il/i;
+const REGISTERED = /kay[ıi]tl[ıi]d[ıi]r|kay[ıi]tl[ıi]\s*$|is\s+registered/i;
+
+const AUTH_MESSAGE =/api ?key|apikey|yetki|şifre|sifre|parola|kullanıcı|kullanici|oturum|login|unauthori|authenticat|lisans/i;
 
 export class MikroClient {
   private readonly baseUrl: string;
@@ -359,6 +362,28 @@ export class MikroClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  // VKN/TCKN e-Fatura sistemine kayıtlı mı (EMukellefSorgulamaV2)? Doküman
+  // yalnız kayıtlı örneğini veriyor: {"success":true,"message":"Mükellef
+  // e-fatura sisteminde kayıtlıdır."}. Kayıtlı olmayan yanıt "değil /
+  // bulunamadı" içerir (başarısız işaretli de gelebilir). Mesaj iki kalıba da
+  // uymazsa TAHMİN EDİLMEZ: hata (fatura serisi yanlış seçilmesin).
+  async isEInvoiceTaxpayer(vknTckn: string): Promise<boolean> {
+    if (!/^(\d{10}|\d{11})$/.test(vknTckn)) throw new MikroError("Geçersiz VKN/TCKN", "MIKRO_INVALID_VKN");
+    let message: string;
+    try {
+      const response = await this.post("/API/APIMethods/EMukellefSorgulamaV2", { Mikro: { EMukellef: { VKN_TCKN: vknTckn } } }, { mode: "read" });
+      const json = response.json;
+      const found = typeof json === "string" ? json : isPlainObject(json) ? messageOf(lowerKeyed(json)) : null;
+      message = found ?? response.text;
+    } catch (error) {
+      if (error instanceof MikroError && error.code === "MIKRO_REJECTED" && NOT_REGISTERED.test(error.message)) return false;
+      throw error;
+    }
+    if (NOT_REGISTERED.test(message)) return false;
+    if (REGISTERED.test(message)) return true;
+    throw new MikroError(`Mükellef sorgusu yanıtı anlaşılamadı: ${this.safeMessage(message.slice(0, 160))}`, "MIKRO_MUKELLEF_BELIRSIZ", false, true);
   }
 
   // Salt okunur SELECT. Yanıt biçimi tanınmazsa hata (asla "boş" sayılmaz).

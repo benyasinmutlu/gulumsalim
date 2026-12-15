@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AccountingOutboxEvent } from "../accounting.provider";
-import { mikroRef, planMikroEvent, splitVat, vendorCariKod, type MikroMapperConfig } from "./mikro.mapper";
+import { mikroCariSuffix, mikroRef, planMikroEvent, splitVat, type MikroMapperConfig } from "./mikro.mapper";
 
 const config: MikroMapperConfig = {
-  cariKodOneki: "GS.S.",
   kdvOrani: 20,
   tutarlarKdvDahil: true,
   hizmet: { komisyon: "HZM-KOM", yapayZeka: "HZM-AI", ceza: "HZM-CEZA" },
@@ -105,6 +104,11 @@ describe("planMikroEvent", () => {
   it("builds short, SQL-safe references and cari codes", () => {
     expect(mikroRef("K", 123456789)).toBe("GS-K-123456789");
     expect(() => mikroRef("K", 0)).toThrow();
-    expect(vendorCariKod("120.GS.", 17)).toBe("120.GS.17");
+    expect(mikroCariSuffix("Ferhat Taşkın", 17)).toBe("F017");
+    expect(mikroCariSuffix("Şule Çiçek", 4)).toBe("S004");
+    expect(mikroCariSuffix("İpek Butik", 1234)).toBe("I1234");
+    expect(mikroCariSuffix("  ömer tekstil", 9)).toBe("O009");
+    expect(mikroCariSuffix("123 Moda", 5)).toBe("M005");
+    expect(mikroCariSuffix("---", 5)).toBe("X005");
   });
 });

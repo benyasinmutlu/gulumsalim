@@ -3,16 +3,21 @@
 // =============================================================================
 // Akış (her hizmet faturası için):
 //  1. Eşleme (mikro.mapper.ts): olay -> belge planı / skip / review.
-//  2. Satıcının vergi kimliği eksikse review (Mikro'ya eksik cari açılmaz).
+//  2. Satıcının fatura kimliği eksikse review (Mikro'ya eksik cari açılmaz).
 //  3. Referansla ara (SqlVeriOkuV2, cha_aciklama = GS-K-123): varsa yazmadan
 //     "done" döner. Mikro'da idempotency olmadığı için her gönderim önce
 //     buradan geçer; zaman aşımı sonrası tekrar denemede çift belge oluşmaz.
-//  4. Cari yoksa CariKaydetV2 ile aç (önek + satıcı id).
-//  5. Şablondan belgeyi üret, yaz, tekrar referansla ara ve Mikro'nun
-//     seri/sıra/guid bilgisini accounting_external_refs'e bağla. Mikro
-//     "başarılı" deyip belge bulunamazsa ASLA tekrar gönderilmez: needs_review.
-// Dry-run: okuma yapılır (bağlantı ve cari/belge varlığı doğrulanır), hiçbir
-// yazma yapılmaz; şablon yine üretilir ki eşleme hataları görünsün.
+//  4. Hizmet kartı Mikro'da yoksa yazma YOK: tekrar denenir (kart açılınca geçer).
+//  5. Seri: satıcı e-Fatura mükellefiyse e-Fatura serisi, değilse e-Arşiv
+//     serisi (EMukellefSorgulamaV2; belirsiz yanıtta tahmin yok, tekrar dene).
+//  6. Cari yoksa CariKaydetV2 ile müşteri (120) ve tedarikçi (320) carisi açılır.
+//     İlk açılan kod accounting_external_refs'te saklanır ve hep o kullanılır.
+//  7. Şablondan belgeyi üret, yaz, tekrar referansla ara ve Mikro'nun
+//     seri/sıra/guid bilgisini bağla. Mikro "başarılı" deyip belge bulunamazsa
+//     ASLA tekrar gönderilmez: needs_review.
+// Belge Mikro'ya KAYDEDİLİR, GİB'e gönderilmez: muhasebeci Mikro'da onaylayıp
+// e-Fatura/e-Arşiv olarak kendisi gönderir.
+// Dry-run: yalnız okuma yapılır (bağlantı, cari, kart, mükellefiyet), yazma yok.
 import {
   AccountingError,
   type AccountingExternalRefInput,
@@ -22,7 +27,7 @@ import {
   type AccountingSyncResult,
 } from "../accounting.provider";
 import { MikroClient, MikroError, istanbulDay, rowValue, sqlLiteral } from "./mikro.client";
-import { planMikroEvent, vendorCariKod, type MikroMapperConfig, type MikroServiceInvoicePlan } from "./mikro.mapper";
+import { mikroCariSuffix, planMikroEvent, type MikroMapperConfig, type MikroServiceInvoicePlan } from "./mikro.mapper";
 import { renderMikroTemplate, type MikroDocumentTemplate } from "./mikro.template";
 
 export interface MikroVendorRecord {
@@ -37,6 +42,8 @@ export interface MikroVendorRecord {
   legalDistrict: string | null;
   email: string;
   phone: string | null;
+  // Daha önce Mikro'da açılmış müşteri cari kodu (accounting_external_refs).
+  mikroCariKod: string | null;
 }
 
 export type MikroVendorLoader = (vendorId: number) => Promise<MikroVendorRecord | null>;
@@ -45,9 +52,13 @@ export interface MikroProviderOptions {
   client: MikroClient;
   mapper: MikroMapperConfig;
   template: MikroDocumentTemplate;
-  faturaSeri: string;
+  cariMusteriOneki: string;
+  cariTedarikciOneki: string;
+  seriEfatura: string;
+  seriEarsiv: string;
   kdvPntr: number;
   loadVendor: MikroVendorLoader;
+  now?: () => Date;
 }
 
 interface FoundDocument {
@@ -55,6 +66,13 @@ interface FoundDocument {
   number: string | null;
   cariKod: string | null;
 }
+
+interface VendorCari {
+  musteri: string;
+  tedarikci: string;
+}
+
+const TAXPAYER_CACHE_MS = 6 * 60 * 60 * 1000;
 
 function text(value: unknown): string | null {
   if (value === null || value === undefined) return null;
@@ -66,7 +84,7 @@ function clip(value: string | null | undefined, max: number): string {
   return (value ?? "").trim().slice(0, max);
 }
 
-export function vendorLegalTitle(vendor: MikroVendorRecord): string {
+export function vendorLegalTitle(vendor: Pick<MikroVendorRecord, "vendorType" | "storeName" | "fullName">): string {
   return (vendor.vendorType === "individual" ? vendor.fullName : vendor.storeName).trim();
 }
 
@@ -82,6 +100,14 @@ export function missingVendorTaxFields(vendor: MikroVendorRecord): string[] {
   if (!vendor.legalCity?.trim()) missing.push("il");
   if (!vendor.legalDistrict?.trim()) missing.push("ilçe");
   return missing;
+}
+
+// Saklı kod varsa onun son parçası (F017) korunur: unvan sonradan değişse de
+// aynı cari kullanılır. Yoksa unvan harfi + satıcı no.
+export function resolveVendorCari(vendor: MikroVendorRecord, musteriOneki: string, tedarikciOneki: string): VendorCari {
+  const stored = vendor.mikroCariKod?.trim();
+  const suffix = stored ? stored.slice(stored.lastIndexOf(".") + 1) : mikroCariSuffix(vendorLegalTitle(vendor), vendor.id);
+  return { musteri: stored || `${musteriOneki}${suffix}`, tedarikci: `${tedarikciOneki}${suffix}` };
 }
 
 export function buildCariRecord(cariKod: string, vendor: MikroVendorRecord): Record<string, unknown> {
@@ -120,17 +146,19 @@ export function toAccountingError(error: unknown): unknown {
   return error;
 }
 
-function amountNumber(value: string): number {
-  return Number(value);
-}
-
 export class MikroAccountingProvider implements AccountingProvider {
   readonly name = "mikro";
-  // Süreç ömrünce bilinen cari kodlar (gereksiz sorguyu önler; yeniden
-  // başlatmada boşalır, kaynak gerçek her zaman Mikro'dur).
+  // Süreç ömrünce bilinen cari/hizmet kodları ve mükellefiyet (gereksiz
+  // sorguyu önler; kaynak gerçek her zaman Mikro'dur).
   private readonly knownCari = new Set<string>();
+  private readonly knownServices = new Set<string>();
+  private readonly taxpayerCache = new Map<string, { value: boolean; at: number }>();
 
   constructor(private readonly options: MikroProviderOptions) {}
+
+  private now(): Date {
+    return this.options.now?.() ?? new Date();
+  }
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
     const { client } = this.options;
@@ -167,20 +195,26 @@ export class MikroAccountingProvider implements AccountingProvider {
     }
 
     const year = istanbulDay(plan.documentDate).year;
-    const cariKod = vendorCariKod(this.options.mapper.cariKodOneki, plan.vendorId);
-    const body = this.renderInvoice(plan, cariKod);
+    const cari = resolveVendorCari(vendor, this.options.cariMusteriOneki, this.options.cariTedarikciOneki);
 
     const existing = await this.findDocumentByRef(plan.ref, year);
     if (existing === "duplicate") return { status: "needs_review", reason: `MIKRO_AYNI_REFERANSLI_BIRDEN_FAZLA_BELGE:${plan.ref}` };
-    if (existing) return { status: "done", refs: this.refs(plan, existing, cariKod, false) };
+    if (existing) return { status: "done", refs: this.refs(plan, existing, cari) };
+
+    await this.assertServiceCard(plan.hizmetKod, year);
+    const eFatura = await this.isEInvoiceTaxpayer(vendor.taxId!.replace(/\s/g, ""));
+    const seri = eFatura ? this.options.seriEfatura : this.options.seriEarsiv;
+    const body = this.renderInvoice(plan, cari.musteri, seri);
 
     if (context.dryRun) {
-      // Yazma yok. Cari varlığı da yalnız okunur.
-      const cariExists = await this.cariExists(cariKod, year);
-      return { status: "skipped", reason: `DRY_RUN: ${plan.ref} ${plan.amounts.gross} TL hazır, cari ${cariExists ? "var" : "açılacak"} (${Object.keys(body).join(",")})` };
+      const cariExists = await this.cariExists(cari.musteri, year);
+      return {
+        status: "skipped",
+        reason: `DRY_RUN: ${plan.ref} ${plan.amounts.gross} TL, seri ${seri} (${eFatura ? "e-Fatura" : "e-Arşiv"}), cari ${cari.musteri} ${cariExists ? "var" : "açılacak"}, ${Object.keys(body).join(",")}`,
+      };
     }
 
-    const cariCreated = await this.ensureCari(cariKod, vendor, year);
+    await this.ensureCari(cari, vendor, year);
     await this.options.client.post(this.options.template.endpoint, body, {
       mode: "write",
       calismaYili: year,
@@ -193,42 +227,48 @@ export class MikroAccountingProvider implements AccountingProvider {
       // üretir -> insan incelemesi.
       return { status: "needs_review", reason: `MIKRO_BELGE_DOGRULANAMADI:${plan.ref}` };
     }
-    return { status: "done", refs: this.refs(plan, created, cariKod, cariCreated) };
+    return { status: "done", refs: this.refs(plan, created, cari) };
   }
 
-  private renderInvoice(plan: MikroServiceInvoicePlan, cariKod: string): Record<string, unknown> {
+  private renderInvoice(plan: MikroServiceInvoicePlan, cariKod: string, seri: string): Record<string, unknown> {
     const day = istanbulDay(plan.documentDate);
     return renderMikroTemplate(this.options.template, {
       ref: plan.ref,
       aciklama: plan.aciklama,
       tarih: day.tr,
       tarihIso: day.iso,
-      seri: this.options.faturaSeri,
+      seri,
       cariKod,
       hizmetKod: plan.hizmetKod,
-      araToplam: amountNumber(plan.amounts.net),
-      kdvTutari: amountNumber(plan.amounts.vat),
-      toplam: amountNumber(plan.amounts.gross),
+      araToplam: Number(plan.amounts.net),
+      kdvTutari: Number(plan.amounts.vat),
+      toplam: Number(plan.amounts.gross),
       kdvOrani: this.options.mapper.kdvOrani,
       kdvPntr: this.options.kdvPntr,
     });
   }
 
-  private refs(plan: MikroServiceInvoicePlan, doc: FoundDocument, cariKod: string, cariCreated: boolean): AccountingExternalRefInput[] {
-    const refs: AccountingExternalRefInput[] = [
+  // Satıcının cari kodu her başarılı olayda yeniden bağlanır (upsert):
+  // ilk açılan kod böylece kalıcı olur.
+  private refs(plan: MikroServiceInvoicePlan, doc: FoundDocument, cari: VendorCari): AccountingExternalRefInput[] {
+    return [
       {
         entityType: plan.entityType,
         entityId: plan.entityId,
         documentKind: plan.documentKind,
         externalId: doc.guid ?? doc.number ?? plan.ref,
         externalNumber: doc.number,
-        metadata: { ref: plan.ref, cariKod: doc.cariKod ?? cariKod, gross: plan.amounts.gross, net: plan.amounts.net, vat: plan.amounts.vat },
+        metadata: { ref: plan.ref, cariKod: doc.cariKod ?? cari.musteri, gross: plan.amounts.gross, net: plan.amounts.net, vat: plan.amounts.vat },
+      },
+      {
+        entityType: "vendor",
+        entityId: plan.vendorId,
+        documentKind: "mikro_cari",
+        externalId: cari.musteri,
+        externalNumber: cari.musteri,
+        metadata: { tedarikciKod: cari.tedarikci },
       },
     ];
-    if (cariCreated) {
-      refs.push({ entityType: "vendor", entityId: plan.vendorId, documentKind: "mikro_cari", externalId: cariKod, externalNumber: cariKod });
-    }
-    return refs;
   }
 
   async findDocumentByRef(ref: string, year: number): Promise<FoundDocument | "duplicate" | null> {
@@ -248,6 +288,26 @@ export class MikroAccountingProvider implements AccountingProvider {
     };
   }
 
+  // Hizmet kartı yoksa Mikro faturayı reddeder ya da (daha kötüsü) kartsız
+  // kaydeder: yazmadan önce bak. Tekrar denenebilir hata: kart açılınca geçer.
+  private async assertServiceCard(code: string, year: number): Promise<void> {
+    if (this.knownServices.has(code)) return;
+    const rows = await this.options.client.sqlRows(`SELECT TOP 1 hiz_kod FROM HIZMET_HESAPLARI WHERE hiz_kod = ${sqlLiteral(code)}`, year);
+    if (rows.length === 0) {
+      throw new MikroError(`Mikro'da ${code} hizmet kartı yok; kart açılınca fatura otomatik yazılacak`, "MIKRO_HIZMET_KARTI_YOK", false, true);
+    }
+    this.knownServices.add(code);
+  }
+
+  private async isEInvoiceTaxpayer(vknTckn: string): Promise<boolean> {
+    const cached = this.taxpayerCache.get(vknTckn);
+    const now = this.now().getTime();
+    if (cached && now - cached.at < TAXPAYER_CACHE_MS) return cached.value;
+    const value = await this.options.client.isEInvoiceTaxpayer(vknTckn);
+    this.taxpayerCache.set(vknTckn, { value, at: now });
+    return value;
+  }
+
   private async cariExists(cariKod: string, year: number): Promise<boolean> {
     if (this.knownCari.has(cariKod)) return true;
     const rows = await this.options.client.sqlRows(`SELECT TOP 1 cari_kod FROM CARI_HESAPLAR WHERE cari_kod = ${sqlLiteral(cariKod)}`, year);
@@ -255,20 +315,25 @@ export class MikroAccountingProvider implements AccountingProvider {
     return rows.length > 0;
   }
 
-  // Cari yoksa açar; açtıysa true. Zaman aşımında (sonuç belirsiz) hata
-  // yükselir ve bir sonraki deneme önce varlığı yeniden sorgular.
-  private async ensureCari(cariKod: string, vendor: MikroVendorRecord, year: number): Promise<boolean> {
-    if (await this.cariExists(cariKod, year)) return false;
+  // Eksik müşteri/tedarikçi carisini tek istekte açar. Zaman aşımında (sonuç
+  // belirsiz) hata yükselir ve bir sonraki deneme önce varlığı yeniden sorgular.
+  private async ensureCari(cari: VendorCari, vendor: MikroVendorRecord, year: number): Promise<void> {
+    const missing: string[] = [];
+    for (const code of [cari.musteri, cari.tedarikci]) {
+      if (!(await this.cariExists(code, year))) missing.push(code);
+    }
+    if (missing.length === 0) return;
     await this.options.client.post(
       "/API/APIMethods/CariKaydetV2",
-      { Mikro: { cariler: [buildCariRecord(cariKod, vendor)] } },
+      { Mikro: { cariler: missing.map((code) => buildCariRecord(code, vendor)) } },
       { mode: "write", calismaYili: year, calismaYiliTipi: "string" },
     );
-    if (!(await this.cariExists(cariKod, year))) {
-      // Otomatik tekrar YOK: aynı kodla ikinci kez cari açmaya çalışmak
-      // yerine admin incelemesi (failed).
-      throw new MikroError(`Cari ${cariKod} kaydedildi denildi ama bulunamadı`, "MIKRO_CARI_DOGRULANAMADI");
+    for (const code of missing) {
+      if (!(await this.cariExists(code, year))) {
+        // Otomatik tekrar YOK: aynı kodla ikinci kez cari açmaya çalışmak
+        // yerine admin incelemesi (failed).
+        throw new MikroError(`Cari ${code} kaydedildi denildi ama bulunamadı`, "MIKRO_CARI_DOGRULANAMADI");
+      }
     }
-    return true;
   }
 }

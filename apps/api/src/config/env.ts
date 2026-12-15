@@ -115,21 +115,26 @@ const envSchema = z.object({
   MIKRO_FIRMA_NO: z.coerce.number().int().min(0).max(9999).default(0),
   MIKRO_SUBE_NO: z.coerce.number().int().min(0).max(9999).default(0),
   MIKRO_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(20_000),
-  // Satıcı cari kodu = önek + satıcı id (ör. "GS.S.17"). Muhasebeci hesap
-  // planına göre belirler (ör. "120.GS."); sonradan değiştirilirse eski
-  // satıcılar için yeni cari açılır.
-  MIKRO_CARI_KOD_ONEKI: z.string().trim().regex(/^[A-Za-z0-9._-]{1,15}$/).default("GS.S."),
-  MIKRO_FATURA_SERI: z.string().trim().regex(/^[A-Za-z0-9]{1,10}$/).default("GS"),
+  // Satıcı carileri (muhasebeci, 2026-12-15): harfli kod = önek + unvanın baş
+  // harfi + satıcı no (en az 3 hane), ör. Ferhat Taşkın #17 -> 120.01.F017
+  // (müşteri: komisyon faturası) ve 320.01.F017 (tedarikçi: hakediş ödemesi).
+  // İlk açılan kod saklanır; unvan değişse de aynı cari kullanılır.
+  MIKRO_CARI_MUSTERI_ONEKI: z.string().trim().regex(/^[A-Za-z0-9._-]{1,15}$/).default("120.01."),
+  MIKRO_CARI_TEDARIKCI_ONEKI: z.string().trim().regex(/^[A-Za-z0-9._-]{1,15}$/).default("320.01."),
+  // Fatura serisi satıcının e-Fatura mükellefiyetine göre seçilir (Mikro
+  // EMukellefSorgulamaV2): mükellefse e-Fatura serisi, değilse e-Arşiv serisi.
+  MIKRO_SERI_EFATURA: z.string().trim().regex(/^[A-Za-z0-9]{1,10}$/).default("SYA"),
+  MIKRO_SERI_EARSIV: z.string().trim().regex(/^[A-Za-z0-9]{1,10}$/).default("SYE"),
   MIKRO_KDV_ORANI: z.coerce.number().int().min(0).max(100).default(20),
   // Mikro vergi pointer'ı (VergiListesiV2 ile doğrulanır; %20 genelde 4).
   MIKRO_KDV_PNTR: z.coerce.number().int().min(0).max(20).default(4),
   // Platform tutarları (komisyon, AI ücreti, ceza) KDV dahil mi?
   MIKRO_TUTARLAR_KDV_DAHIL: envFlag(true),
-  // Mikro'daki hizmet kartı kodları. Komisyon zorunlu; diğerleri boşsa ilgili
-  // olaylar insan incelemesine (needs_review) düşer.
-  MIKRO_HIZMET_KOMISYON: optionalEnv(z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/)),
-  MIKRO_HIZMET_YAPAY_ZEKA: optionalEnv(z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/)),
-  MIKRO_HIZMET_CEZA: optionalEnv(z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/)),
+  // Mikro'daki hizmet kartı kodları (kartlar Mikro'da bu kodlarla açılır; kart
+  // yoksa fatura yazılmaz, olay sonra tekrar denenir).
+  MIKRO_HIZMET_KOMISYON: z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/).default("GS.KOMISYON"),
+  MIKRO_HIZMET_YAPAY_ZEKA: z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/).default("GS.YAPAYZEKA"),
+  MIKRO_HIZMET_CEZA: z.string().trim().regex(/^[A-Za-z0-9._-]{1,25}$/).default("GS.CEZA"),
   // Muhasebeci kararları (bkz. runbook açık sorular). DİKKAT: siparişe bağlı
   // bir olay needs_review'a düşerse aynı siparişin sonraki olayları (ör.
   // komisyon faturası) da bekler; bu yüzden varsayılanlar "gönderme"dir ve

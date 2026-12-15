@@ -9,7 +9,8 @@ import { DEFAULT_SERVICE_INVOICE_TEMPLATE, parseMikroTemplateJson, renderMikroTe
 // anahtarı/şifre/MD5 hash maskelenir.
 //   pnpm --filter @gulumsalim/api mikro:probe
 //   pnpm --filter @gulumsalim/api mikro:probe -- --fatura GS-12   (örnek faturanın Mikro kodlarını oku)
-//   pnpm --filter @gulumsalim/api mikro:probe -- --cari GS.S.7    (cari var mı)
+//   pnpm --filter @gulumsalim/api mikro:probe -- --cari 120.01.F017 (cari var mı)
+//   pnpm --filter @gulumsalim/api mikro:probe -- --vkn 1234567890  (e-Fatura mükellefi mi -> seri)
 //   pnpm --filter @gulumsalim/api mikro:probe -- --ornek-fatura   (göndereceğimiz gövdeyi göster, GÖNDERMEZ)
 const args = process.argv.slice(2);
 const arg = (name: string) => {
@@ -67,6 +68,16 @@ await step("3. Vergi listesi (KDV pointer -> oran)", async () => {
 
 await step("4. Hizmet kartları (ilk 20)", async () => client.sqlRows("SELECT TOP 20 hiz_kod, hiz_isim FROM HIZMET_HESAPLARI ORDER BY hiz_kod"));
 
+const serviceCodes = [process.env.MIKRO_HIZMET_KOMISYON ?? "GS.KOMISYON", process.env.MIKRO_HIZMET_YAPAY_ZEKA ?? "GS.YAPAYZEKA", process.env.MIKRO_HIZMET_CEZA ?? "GS.CEZA"];
+await step("4b. Bizim hizmet kartlarımız açılmış mı", async () => {
+  const result: Record<string, string> = {};
+  for (const code of serviceCodes) {
+    const rows = await client.sqlRows(`SELECT TOP 1 hiz_kod FROM HIZMET_HESAPLARI WHERE hiz_kod = ${sqlLiteral(code)}`);
+    result[code] = rows.length > 0 ? "VAR" : "YOK (Mikro'da açılmalı)";
+  }
+  return result;
+});
+
 const fatura = arg("--fatura");
 if (fatura) {
   const match = /^([A-Za-z0-9]{1,10})-(\d{1,9})$/.exec(fatura);
@@ -81,6 +92,20 @@ if (fatura) {
       return Object.fromEntries(Object.entries(rows[0]!).filter(([, value]) => value !== null && value !== "" && value !== 0 && value !== "0"));
     });
   }
+}
+
+const vkn = arg("--vkn");
+if (vkn) {
+  await step(`5b. Mükellef sorgusu ${vkn.slice(0, 3)}***`, async () => {
+    const response = await client.post("/API/APIMethods/EMukellefSorgulamaV2", { Mikro: { EMukellef: { VKN_TCKN: vkn } } }, { mode: "read" });
+    let yorum: string;
+    try {
+      yorum = (await client.isEInvoiceTaxpayer(vkn)) ? `e-Fatura mükellefi -> seri ${process.env.MIKRO_SERI_EFATURA ?? "SYA"}` : `e-Fatura mükellefi değil -> seri ${process.env.MIKRO_SERI_EARSIV ?? "SYE"}`;
+    } catch (error) {
+      yorum = error instanceof MikroError ? `${error.code}: ${error.message}` : String(error);
+    }
+    return { ham: response.text.slice(0, 500), yorum };
+  });
 }
 
 const cari = arg("--cari");
@@ -102,9 +127,9 @@ if (args.includes("--ornek-fatura")) {
         aciklama: "Komisyon (%10) - sipariş kalemi #1",
         tarih: day.tr,
         tarihIso: day.iso,
-        seri: process.env.MIKRO_FATURA_SERI ?? "GS",
-        cariKod: `${process.env.MIKRO_CARI_KOD_ONEKI ?? "GS.S."}1`,
-        hizmetKod: process.env.MIKRO_HIZMET_KOMISYON ?? "(MIKRO_HIZMET_KOMISYON)",
+        seri: process.env.MIKRO_SERI_EARSIV ?? "SYE",
+        cariKod: `${process.env.MIKRO_CARI_MUSTERI_ONEKI ?? "120.01."}F001`,
+        hizmetKod: process.env.MIKRO_HIZMET_KOMISYON ?? "GS.KOMISYON",
         araToplam: Number(amounts.net),
         kdvTutari: Number(amounts.vat),
         toplam: Number(amounts.gross),

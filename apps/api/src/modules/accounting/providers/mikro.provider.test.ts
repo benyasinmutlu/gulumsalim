@@ -2,14 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { AccountingError, type AccountingOutboxEvent } from "../accounting.provider";
 import { MikroClient } from "./mikro.client";
 import type { MikroMapperConfig } from "./mikro.mapper";
-import { MikroAccountingProvider, buildCariRecord, missingVendorTaxFields, type MikroVendorRecord } from "./mikro.provider";
+import { MikroAccountingProvider, buildCariRecord, missingVendorTaxFields, resolveVendorCari, type MikroVendorRecord } from "./mikro.provider";
 import { DEFAULT_SERVICE_INVOICE_TEMPLATE } from "./mikro.template";
 
 const mapper: MikroMapperConfig = {
-  cariKodOneki: "GS.S.",
   kdvOrani: 20,
   tutarlarKdvDahil: true,
-  hizmet: { komisyon: "HZM-KOM" },
+  hizmet: { komisyon: "GS.KOMISYON" },
   cezaModu: "gonderme",
   urunSatisModu: "satici_keser",
   odemeModu: "gonderme",
@@ -27,6 +26,7 @@ const vendor: MikroVendorRecord = {
   legalDistrict: "Kadıköy",
   email: "magaza@example.com",
   phone: "0532 111 22 33",
+  mikroCariKod: null,
 };
 
 const deliveredEvent: AccountingOutboxEvent = {
@@ -42,10 +42,22 @@ const deliveredEvent: AccountingOutboxEvent = {
   createdAt: new Date(),
 };
 
-type Handler = (path: string, body: Record<string, unknown>) => unknown;
+interface FakeState {
+  docs: Record<string, unknown>[];
+  cari: string[];
+  services: string[];
+  eFatura: Record<string, unknown>;
+  writes: string[];
+  taxpayerCalls: number;
+  onWrite?: (path: string, body: Record<string, unknown>) => unknown;
+}
+
+function state(overrides: Partial<FakeState> = {}): FakeState {
+  return { docs: [], cari: [], services: ["GS.KOMISYON"], eFatura: { success: true, message: "Mükellef e-fatura sisteminde kayıtlı değildir." }, writes: [], taxpayerCalls: 0, ...overrides };
+}
 
 // Sahte MikroAPI: SqlVeriOkuV2 sorgusuna göre satır döndürür, yazmaları kaydeder.
-function fakeMikro(state: { docs: Record<string, unknown>[]; cari: string[]; writes: string[]; onWrite?: Handler }) {
+function fakeMikro(s: FakeState) {
   return vi.fn(async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname;
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -53,92 +65,151 @@ function fakeMikro(state: { docs: Record<string, unknown>[]; cari: string[]; wri
       const sql = String(body.SQLSorgu);
       if (sql.includes("CARI_HESAP_HAREKETLERI")) {
         const ref = /cha_aciklama = '([^']+)'/.exec(sql)![1];
-        return Response.json(state.docs.filter((doc) => doc.ref === ref).map(({ ref: _ref, ...row }) => row));
+        return Response.json(s.docs.filter((doc) => doc.ref === ref).map(({ ref: _ref, ...row }) => row));
+      }
+      if (sql.includes("HIZMET_HESAPLARI")) {
+        const code = /hiz_kod = '([^']+)'/.exec(sql)![1];
+        return Response.json(s.services.filter((c) => c === code).map((c) => ({ hiz_kod: c })));
       }
       const code = /cari_kod = '([^']+)'/.exec(sql)?.[1];
-      return Response.json(state.cari.filter((c) => !code || c === code).map((c) => ({ cari_kod: c })));
+      return Response.json(s.cari.filter((c) => !code || c === code).map((c) => ({ cari_kod: c })));
     }
-    state.writes.push(path);
-    const result = state.onWrite?.(path, body);
+    if (path.endsWith("EMukellefSorgulamaV2")) {
+      s.taxpayerCalls++;
+      return Response.json(s.eFatura);
+    }
+    s.writes.push(path);
+    const result = s.onWrite?.(path, body);
+    if (result === undefined && path.endsWith("CariKaydetV2")) {
+      for (const c of (body.Mikro as { cariler: { cari_kod: string }[] }).cariler) s.cari.push(c.cari_kod);
+    }
+    if (result === undefined && path.endsWith("FaturaKaydetV3")) {
+      const evrak = (body.Mikro as { evraklar: Record<string, unknown>[] }).evraklar[0]!;
+      s.docs.push({ ref: evrak.cha_aciklama, guid: "AAAA-1", seri: evrak.cha_evrakno_seri, sira: 42, cari: evrak.cha_kod });
+    }
     return Response.json(result ?? { result: [{ StatusCode: 200, IsError: false }] });
   });
 }
 
-function provider(fetchImpl: ReturnType<typeof vi.fn>, loadVendor = async () => vendor) {
+function provider(fetchImpl: ReturnType<typeof vi.fn>, loadVendor = async (): Promise<MikroVendorRecord | null> => vendor) {
   const client = new MikroClient({ baseUrl: "http://mikro:8094", apiKey: "k", firmaKodu: "SKYWO", kullaniciKodu: "API", sifre: "s", fetchImpl: fetchImpl as unknown as typeof fetch, timeoutMs: 100 });
-  return new MikroAccountingProvider({ client, mapper, template: DEFAULT_SERVICE_INVOICE_TEMPLATE, faturaSeri: "GS", kdvPntr: 4, loadVendor });
+  return new MikroAccountingProvider({
+    client,
+    mapper,
+    template: DEFAULT_SERVICE_INVOICE_TEMPLATE,
+    cariMusteriOneki: "120.01.",
+    cariTedarikciOneki: "320.01.",
+    seriEfatura: "SYA",
+    seriEarsiv: "SYE",
+    kdvPntr: 4,
+    loadVendor,
+  });
 }
 
+const live = { dryRun: false, mustReconcile: false };
+
 describe("MikroAccountingProvider", () => {
-  it("opens the vendor cari, writes the commission invoice, then links Mikro's document number", async () => {
-    const state = { docs: [] as Record<string, unknown>[], cari: [] as string[], writes: [] as string[] } as Parameters<typeof fakeMikro>[0];
-    state.onWrite = (path, body) => {
-      if (path.endsWith("CariKaydetV2")) state.cari.push(((body.Mikro as { cariler: { cari_kod: string }[] }).cariler[0]!).cari_kod);
-      if (path.endsWith("FaturaKaydetV3")) {
-        const evrak = (body.Mikro as { evraklar: Record<string, unknown>[] }).evraklar[0]!;
-        state.docs.push({ ref: evrak.cha_aciklama, guid: "AAAA-1", seri: "GS", sira: 42, cari: evrak.cha_kod });
-      }
-      return undefined;
-    };
-    const result = await provider(fakeMikro(state)).syncEvent(deliveredEvent, { dryRun: false, mustReconcile: false });
-    expect(state.writes).toEqual(["/API/APIMethods/CariKaydetV2", "/api/APIMethods/FaturaKaydetV3"]);
+  it("opens the customer and supplier caris, writes an e-Arşiv commission invoice and links Mikro's number", async () => {
+    const s = state();
+    const result = await provider(fakeMikro(s)).syncEvent(deliveredEvent, live);
+    expect(s.writes).toEqual(["/API/APIMethods/CariKaydetV2", "/api/APIMethods/FaturaKaydetV3"]);
+    expect(s.cari).toEqual(["120.01.O007", "320.01.O007"]);
+    expect(s.docs[0]).toMatchObject({ seri: "SYE", cari: "120.01.O007" });
     expect(result).toEqual({
       status: "done",
       refs: [
-        { entityType: "order_item", entityId: 55, documentKind: "mikro_commission_invoice", externalId: "AAAA-1", externalNumber: "GS-42", metadata: { ref: "GS-K-55", cariKod: "GS.S.7", gross: "100.00", net: "83.33", vat: "16.67" } },
-        { entityType: "vendor", entityId: 7, documentKind: "mikro_cari", externalId: "GS.S.7", externalNumber: "GS.S.7" },
+        { entityType: "order_item", entityId: 55, documentKind: "mikro_commission_invoice", externalId: "AAAA-1", externalNumber: "SYE-42", metadata: { ref: "GS-K-55", cariKod: "120.01.O007", gross: "100.00", net: "83.33", vat: "16.67" } },
+        { entityType: "vendor", entityId: 7, documentKind: "mikro_cari", externalId: "120.01.O007", externalNumber: "120.01.O007", metadata: { tedarikciKod: "320.01.O007" } },
       ],
     });
   });
 
+  it("uses the e-Fatura series for a registered taxpayer and caches the lookup", async () => {
+    const s = state({ eFatura: { success: true, message: "Mükellef e-fatura sisteminde kayıtlıdır." } });
+    const p = provider(fakeMikro(s));
+    await p.syncEvent(deliveredEvent, live);
+    await p.syncEvent({ ...deliveredEvent, payload: { ...(deliveredEvent.payload as object), orderItemId: 56 } }, live);
+    expect(s.docs.map((d) => d.seri)).toEqual(["SYA", "SYA"]);
+    expect(s.taxpayerCalls).toBe(1);
+  });
+
+  it("treats a 'not registered' failure answer as e-Arşiv and an unclear answer as a retryable error", async () => {
+    const notRegistered = state({ eFatura: { success: false, message: "Mükellef bulunamadı" } });
+    await provider(fakeMikro(notRegistered)).syncEvent(deliveredEvent, live);
+    expect(notRegistered.docs[0]).toMatchObject({ seri: "SYE" });
+
+    const unclear = state({ eFatura: { success: true, message: "İşlem tamam" } });
+    const error = await provider(fakeMikro(unclear)).syncEvent(deliveredEvent, live).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AccountingError);
+    expect(error).toMatchObject({ code: "MIKRO_MUKELLEF_BELIRSIZ", retryable: true, unknownOutcome: false });
+    expect(unclear.writes).toEqual([]);
+  });
+
+  it("keeps the cari code stored earlier even if the vendor's title changed", async () => {
+    const s = state({ cari: ["120.01.F007", "320.01.F007"] });
+    await provider(fakeMikro(s), async () => ({ ...vendor, mikroCariKod: "120.01.F007" })).syncEvent(deliveredEvent, live);
+    expect(s.writes).toEqual(["/api/APIMethods/FaturaKaydetV3"]);
+    expect(s.docs[0]).toMatchObject({ cari: "120.01.F007" });
+  });
+
+  it("opens only the missing supplier cari", async () => {
+    const s = state({ cari: ["120.01.O007"] });
+    await provider(fakeMikro(s)).syncEvent(deliveredEvent, live);
+    expect(s.cari).toEqual(["120.01.O007", "320.01.O007"]);
+  });
+
+  it("does not write when the service card is missing, and retries later", async () => {
+    const s = state({ services: [] });
+    const error = await provider(fakeMikro(s)).syncEvent(deliveredEvent, live).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "MIKRO_HIZMET_KARTI_YOK", retryable: true });
+    expect(s.writes).toEqual([]);
+  });
+
   it("does not write again when Mikro already has the document (retry after a timeout)", async () => {
-    const state = { docs: [{ ref: "GS-K-55", guid: "AAAA-1", seri: "GS", sira: 42, cari: "GS.S.7" }], cari: ["GS.S.7"], writes: [] as string[] };
-    const result = await provider(fakeMikro(state)).syncEvent(deliveredEvent, { dryRun: false, mustReconcile: true });
-    expect(state.writes).toEqual([]);
-    expect(result).toMatchObject({ status: "done", refs: [{ externalId: "AAAA-1", externalNumber: "GS-42" }] });
+    const s = state({ docs: [{ ref: "GS-K-55", guid: "AAAA-1", seri: "SYE", sira: 42, cari: "120.01.O007" }] });
+    const result = await provider(fakeMikro(s)).syncEvent(deliveredEvent, { dryRun: false, mustReconcile: true });
+    expect(s.writes).toEqual([]);
+    expect(result).toMatchObject({ status: "done", refs: [{ externalId: "AAAA-1", externalNumber: "SYE-42" }, { documentKind: "mikro_cari" }] });
   });
 
   it("asks a human when the same reference already exists twice", async () => {
-    const twin = { ref: "GS-K-55", guid: "X", seri: "GS", sira: 1, cari: "GS.S.7" };
-    const state = { docs: [twin, { ...twin, guid: "Y", sira: 2 }], cari: ["GS.S.7"], writes: [] as string[] };
-    expect(await provider(fakeMikro(state)).syncEvent(deliveredEvent, { dryRun: false, mustReconcile: false })).toMatchObject({ status: "needs_review" });
-    expect(state.writes).toEqual([]);
+    const twin = { ref: "GS-K-55", guid: "X", seri: "SYE", sira: 1, cari: "120.01.O007" };
+    const s = state({ docs: [twin, { ...twin, guid: "Y", sira: 2 }] });
+    expect(await provider(fakeMikro(s)).syncEvent(deliveredEvent, live)).toMatchObject({ status: "needs_review" });
+    expect(s.writes).toEqual([]);
   });
 
   it("never resends when Mikro says OK but the document cannot be found", async () => {
-    const state = { docs: [] as Record<string, unknown>[], cari: ["GS.S.7"], writes: [] as string[] };
-    const result = await provider(fakeMikro(state)).syncEvent(deliveredEvent, { dryRun: false, mustReconcile: false });
-    expect(state.writes).toEqual(["/api/APIMethods/FaturaKaydetV3"]);
+    const s = state({ cari: ["120.01.O007", "320.01.O007"], onWrite: () => ({ result: ["200"] }) });
+    const result = await provider(fakeMikro(s)).syncEvent(deliveredEvent, live);
+    expect(s.writes).toEqual(["/api/APIMethods/FaturaKaydetV3"]);
     expect(result).toEqual({ status: "needs_review", reason: "MIKRO_BELGE_DOGRULANAMADI:GS-K-55" });
   });
 
-  it("writes nothing in dry-run but still checks Mikro", async () => {
-    const state = { docs: [] as Record<string, unknown>[], cari: [] as string[], writes: [] as string[] };
-    const fetchImpl = fakeMikro(state);
-    const result = await provider(fetchImpl).syncEvent(deliveredEvent, { dryRun: true, mustReconcile: false });
-    expect(state.writes).toEqual([]);
-    expect(fetchImpl).toHaveBeenCalled();
+  it("writes nothing in dry-run but reports series and cari", async () => {
+    const s = state();
+    const result = await provider(fakeMikro(s)).syncEvent(deliveredEvent, { dryRun: true, mustReconcile: false });
+    expect(s.writes).toEqual([]);
     expect(result).toMatchObject({ status: "skipped" });
-    expect((result as { reason: string }).reason).toMatch(/^DRY_RUN: GS-K-55 100.00 TL hazır, cari açılacak/);
+    expect((result as { reason: string }).reason).toMatch(/^DRY_RUN: GS-K-55 100.00 TL, seri SYE \(e-Arşiv\), cari 120.01.O007 açılacak/);
   });
 
   it("holds the invoice for review when the vendor's tax identity is incomplete, without calling Mikro", async () => {
-    const fetchImpl = fakeMikro({ docs: [], cari: [], writes: [] });
-    const result = await provider(fetchImpl, async () => ({ ...vendor, taxOffice: null, legalCity: null })).syncEvent(deliveredEvent, { dryRun: false, mustReconcile: false });
+    const fetchImpl = fakeMikro(state());
+    const result = await provider(fetchImpl, async () => ({ ...vendor, taxOffice: null, legalCity: null })).syncEvent(deliveredEvent, live);
     expect(result).toEqual({ status: "needs_review", reason: "SATICI_FATURA_BILGISI_EKSIK: vergi dairesi, il" });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("returns skip/review plans without touching Mikro", async () => {
-    const fetchImpl = fakeMikro({ docs: [], cari: [], writes: [] });
-    const p = provider(fetchImpl);
-    expect(await p.syncEvent({ ...deliveredEvent, eventType: "order.paid", payload: {} }, { dryRun: false, mustReconcile: false })).toEqual({ status: "skipped", reason: "URUN_FATURASINI_SATICI_KESER" });
+  it("returns skip plans without touching Mikro", async () => {
+    const fetchImpl = fakeMikro(state());
+    expect(await provider(fetchImpl).syncEvent({ ...deliveredEvent, eventType: "order.paid", payload: {} }, live)).toEqual({ status: "skipped", reason: "URUN_FATURASINI_SATICI_KESER" });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("surfaces Mikro failures as AccountingError so the outbox can classify them", async () => {
-    const state = { docs: [] as Record<string, unknown>[], cari: ["GS.S.7"], writes: [] as string[], onWrite: () => ({ IsError: true, ErrorMessage: "Hizmet kodu bulunamadı" }) };
-    const error = await provider(fakeMikro(state)).syncEvent(deliveredEvent, { dryRun: false, mustReconcile: false }).catch((e: unknown) => e);
+  it("surfaces Mikro rejections as AccountingError so the outbox can classify them", async () => {
+    const s = state({ cari: ["120.01.O007", "320.01.O007"], onWrite: () => ({ IsError: true, ErrorMessage: "Evrak tarihi kapalı dönemde" }) });
+    const error = await provider(fakeMikro(s)).syncEvent(deliveredEvent, live).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(AccountingError);
     expect(error).toMatchObject({ code: "MIKRO_REJECTED", unknownOutcome: false, retryable: false });
   });
@@ -151,13 +222,17 @@ describe("Satıcı cari kartı", () => {
     expect(missingVendorTaxFields({ ...vendor, taxId: "12", legalAddress: "" })).toEqual(["vergi/TC kimlik no", "adres"]);
   });
 
+  it("derives letter codes from the legal title, keeping a stored code's suffix", () => {
+    expect(resolveVendorCari(vendor, "120.01.", "320.01.")).toEqual({ musteri: "120.01.O007", tedarikci: "320.01.O007" });
+    expect(resolveVendorCari({ ...vendor, vendorType: "individual" }, "120.01.", "320.01.")).toEqual({ musteri: "120.01.A007", tedarikci: "320.01.A007" });
+    expect(resolveVendorCari({ ...vendor, mikroCariKod: "120.01.F007" }, "120.01.", "320.01.")).toEqual({ musteri: "120.01.F007", tedarikci: "320.01.F007" });
+  });
+
   it("uses the legal title per vendor type and splits long addresses into Mikro's 50-char fields", () => {
-    const long = "A".repeat(60);
-    const cari = buildCariRecord("GS.S.7", { ...vendor, legalAddress: long });
-    expect(cari).toMatchObject({ cari_kod: "GS.S.7", cari_unvan1: "Örnek Tekstil Ltd. Şti.", cari_vdaire_adi: "Kadıköy", cari_vdaire_no: "1234567890", cari_CepTel: "5321112233" });
+    const cari = buildCariRecord("120.01.O007", { ...vendor, legalAddress: "A".repeat(60) });
+    expect(cari).toMatchObject({ cari_kod: "120.01.O007", cari_unvan1: "Örnek Tekstil Ltd. Şti.", cari_vdaire_adi: "Kadıköy", cari_vdaire_no: "1234567890", cari_CepTel: "5321112233" });
     const [adres] = cari.adres as Record<string, string>[];
     expect(adres!.adr_cadde).toHaveLength(50);
     expect(adres!.adr_sokak).toHaveLength(10);
-    expect(buildCariRecord("GS.S.7", { ...vendor, vendorType: "individual" }).cari_unvan1).toBe("Ayşe Yılmaz");
   });
 });

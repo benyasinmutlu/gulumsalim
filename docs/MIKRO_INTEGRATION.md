@@ -26,6 +26,17 @@ accounting_outbox ──► accounting-drainer ──► MikroAccountingProvider
                                               └─ mikro.client.ts    HTTP, kimlik, hata sınıfları
 ```
 
+Fatura serisi satıcıya göre seçilir. Her satıcının e-Fatura mükellefiyeti Mikro'nun `EMukellefSorgulamaV2` ucuna sorulur; cevap 6 saat önbellekte tutulur.
+
+| Satıcı | Seri |
+|---|---|
+| e-Fatura mükellefi | `SYA` (e-Fatura) |
+| Mükellef değil | `SYE` (e-Arşiv) |
+
+Cevap anlaşılmazsa seri tahmin edilmez; olay tekrar denenir.
+
+Belge Mikro'ya **kaydedilir, GİB'e gönderilmez**. Samet Bey Mikro'da kontrol edip onaylar ve gönderir.
+
 | Olay | Mikro'da | Referans |
 |---|---|---|
 | `order_item.delivered` | Komisyon hizmet faturası (satıcı carisine) | `GS-K-<orderItemId>` |
@@ -36,7 +47,18 @@ accounting_outbox ──► accounting-drainer ──► MikroAccountingProvider
 | `payout.paid` | Varsayılan gönderilmez: muhasebeci banka hareketinden işler | |
 | Kesinti iptali, elle kesinti, geç ödeme | İnsan incelemesi (`needs_review`) | |
 
-Satıcı cari kodu `MIKRO_CARI_KOD_ONEKI` ile satıcı id'sinin birleşimidir, ör. `GS.S.17`. Cari yoksa ilk faturada `CariKaydetV2` ile açılır. Bunun için satıcıda şu bilgiler gerekir:
+Satıcı carileri muhasebecinin istediği harfli düzendedir (2026-12-15). Kod, unvanın baş harfi ile satıcı numarasından oluşur; numara en az 3 hanelidir. Örnek: Ferhat Taşkın, satıcı no 17.
+
+| Cari | Kod | Kullanım |
+|---|---|---|
+| Müşteri | `120.01.F017` | Komisyon ve hizmet faturası bu cariye kesilir (120 borç / 602 alacak / 391 alacak) |
+| Tedarikçi | `320.01.F017` | Hakediş ödemesi bu cariden yapılır |
+
+- Türkçe harfler ASCII'ye çevrilir: Ş→S, İ→I, Ö→O ve diğerleri. Harf içermeyen unvan `X` alır.
+- Satıcı numarası tekil olduğu için iki satıcı aynı kodu alamaz.
+- İlk açılan kod `accounting_external_refs`'te saklanır. Satıcının unvanı sonradan değişse de aynı cari kullanılır.
+
+Cari yoksa ilk faturada iki cari tek `CariKaydetV2` isteğiyle açılır. Bunun için satıcıda şu bilgiler gerekir:
 
 - Vergi/TC kimlik no
 - VKN'li satıcıda vergi dairesi
@@ -70,21 +92,32 @@ MIKRO_SIFRE=
 MIKRO_FIRMA_NO=0
 MIKRO_SUBE_NO=0
 
-MIKRO_CARI_KOD_ONEKI=GS.S.         # muhasebeci hesap planına göre (ör. 120.GS.)
-MIKRO_FATURA_SERI=GS
+MIKRO_CARI_MUSTERI_ONEKI=120.01.   # muhasebeci, 2026-12-15
+MIKRO_CARI_TEDARIKCI_ONEKI=320.01.
+MIKRO_SERI_EFATURA=SYA
+MIKRO_SERI_EARSIV=SYE
 MIKRO_KDV_ORANI=20
 MIKRO_KDV_PNTR=4                   # mikro:probe "Vergi listesi" ile doğrula
-MIKRO_TUTARLAR_KDV_DAHIL=true      # komisyon/AI/ceza tutarlarımız KDV dahil mi
-MIKRO_HIZMET_KOMISYON=             # Mikro hizmet kartı kodları
-MIKRO_HIZMET_YAPAY_ZEKA=
-MIKRO_HIZMET_CEZA=
+MIKRO_TUTARLAR_KDV_DAHIL=true      # muhasebeci: komisyon KDV dahil
+MIKRO_HIZMET_KOMISYON=GS.KOMISYON  # Mikro'da bu kodlarla hizmet kartı açılır
+MIKRO_HIZMET_YAPAY_ZEKA=GS.YAPAYZEKA
+MIKRO_HIZMET_CEZA=GS.CEZA
 MIKRO_CEZA_MODU=gonderme           # fatura | gonderme
 MIKRO_URUN_SATIS_MODU=satici_keser # satici_keser | inceleme (inceleme sipariş olaylarını durdurur)
 MIKRO_ODEME_MODU=gonderme          # gonderme | inceleme
 MIKRO_FATURA_SABLONU_DOSYASI=      # boşsa yerleşik FaturaKaydetV3 şablonu
 ```
 
-Zorunlu alanlar şunlardır: `MIKRO_API_URL`, `MIKRO_API_KEY`, `MIKRO_FIRMA_KODU`, `MIKRO_KULLANICI_KODU`, `MIKRO_SIFRE` ve `MIKRO_HIZMET_KOMISYON`. Biri eksikse worker başlamaz; log'a eksik değişkenin **adı** yazılır. Site çalışmaya devam eder, olaylar kuyrukta birikir.
+Zorunlu alanlar şunlardır: `MIKRO_API_URL`, `MIKRO_API_KEY`, `MIKRO_FIRMA_KODU`, `MIKRO_KULLANICI_KODU` ve `MIKRO_SIFRE`. Diğerlerinin varsayılanı muhasebecinin cevaplarıdır.
+
+Mikro'da bulunması gereken hizmet kartları:
+
+| Kod | Ad | Muhasebe hesabı | KDV |
+|---|---|---|---|
+| `GS.KOMISYON` | Pazaryeri komisyon geliri | 602.01 | %20 |
+| `GS.YAPAYZEKA` | Yapay zekâ hizmet bedeli | 602.01 (ya da muhasebecinin seçtiği gelir hesabı) | %20 |
+
+Kart yoksa fatura yazılmaz, olay tekrar denenir. `mikro:probe` kartların açılıp açılmadığını gösterir. Biri eksikse worker başlamaz; log'a eksik değişkenin **adı** yazılır. Site çalışmaya devam eder, olaylar kuyrukta birikir.
 
 ## Fatura şablonu
 
@@ -146,11 +179,26 @@ Kurallar:
 5. **Test firmasına yazma.** `MIKRO_FIRMA_KODU` test firması ve `ACCOUNTING_DRY_RUN=false` ile birkaç olay işlenir. Muhasebeci Mikro'da faturaları, carileri ve KDV'yi kontrol eder. Admin `GET /admin/accounting/outbox` ile durumları izler.
 6. **Canlı.** `MIKRO_FIRMA_KODU=SKYWO`. Geçmiş olaylar için önce muhasebeciye eski komisyonların faturalanıp faturalanmadığı sorulur (runbook "Geriye dönük doldurma").
 
-## Açık kararlar (muhasebeci)
+## Kararlar
 
-- Ürün faturasını satıcı mı keser, platform mu? Kod varsayılanı satıcıdır. Bireysel (2. el) satıcıda durum nedir?
-- Komisyon faturası hangi sıklıkta kesilir? Kod her teslim edilen kalem için tek fatura keser; dönemsel toplu fatura istenirse eşleme değişir.
-- Komisyon, AI bedeli ve ceza KDV dahil mi, oran nedir? Ceza KDV'ye tabi mi?
-- Cari kod öneki (hesap planı) ve fatura serisi nedir?
-- Satıcı ödemesi (tediye) Mikro'ya otomatik mi gitsin?
-- e-Fatura/e-Arşiv gönderimi Mikro'dan elle mi yapılacak, yoksa API'den otomatik mi? Kod bugün yalnız faturayı kaydeder, GİB'e göndermez.
+**Muhasebeci cevapları (2026-12-15):**
+
+- Komisyon KDV dahildir; kayıt 120 borç / 602 alacak / 391 alacak.
+- Cariler harfli: 120.01 müşteri, 320.01 tedarikçi, 329.01 diğer ticari borçlar.
+- Seriler: SYE e-Arşiv, SYA e-Fatura.
+- KDV hesapları: 191.108.001 / 010 / 020 indirilecek KDV, 391.01.010 / 020 hesaplanan KDV.
+- Faturaları Samet Bey onaylar ve keser.
+
+**Platformun verdiği kararlar (muhasebeciye bildirildi):**
+
+- Cari numarası: unvanın baş harfi ve satıcı numarası.
+- Hizmet kartları: `GS.KOMISYON` ve `GS.YAPAYZEKA`.
+- Ürün faturası: sözleşmedeki gibi satıcı keser, Mikro'ya gönderilmez.
+- Cezalar: varsayılan olarak Mikro'ya gönderilmez.
+- Satıcı ödemesi (tediye): Mikro'ya otomatik gönderilmez.
+
+**Açık kalan kararlar:**
+
+- Cezaların KDV durumu.
+- Yapay zekâ gelirinin hangi hesaba yazılacağı.
+- Geçmiş komisyonların aktarım tarihi.

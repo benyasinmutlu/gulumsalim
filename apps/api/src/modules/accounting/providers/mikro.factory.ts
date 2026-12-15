@@ -2,17 +2,17 @@
 // Zorunlu bir değer eksikse AccountingNotConfiguredError: worker başlamaz,
 // hangi değişkenin eksik olduğu (değeri değil, ADI) loglanır, API açılır.
 import { readFileSync } from "node:fs";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Env } from "../../../config/env";
 import { db } from "../../../db/client";
-import { vendors } from "../../../db/schema/index";
+import { accountingExternalRefs, vendors } from "../../../db/schema/index";
 import { AccountingNotConfiguredError } from "../accounting.provider";
 import { MikroClient, MikroError } from "./mikro.client";
 import type { MikroMapperConfig } from "./mikro.mapper";
 import { MikroAccountingProvider, type MikroVendorLoader } from "./mikro.provider";
 import { DEFAULT_SERVICE_INVOICE_TEMPLATE, parseMikroTemplateJson, type MikroDocumentTemplate } from "./mikro.template";
 
-export const MIKRO_REQUIRED_ENV = ["MIKRO_API_URL", "MIKRO_API_KEY", "MIKRO_FIRMA_KODU", "MIKRO_KULLANICI_KODU", "MIKRO_SIFRE", "MIKRO_HIZMET_KOMISYON"] as const;
+export const MIKRO_REQUIRED_ENV = ["MIKRO_API_URL", "MIKRO_API_KEY", "MIKRO_FIRMA_KODU", "MIKRO_KULLANICI_KODU", "MIKRO_SIFRE"] as const;
 
 export function missingMikroEnv(config: Env): string[] {
   return MIKRO_REQUIRED_ENV.filter((name) => !config[name]);
@@ -20,7 +20,6 @@ export function missingMikroEnv(config: Env): string[] {
 
 export function mikroMapperConfig(config: Env): MikroMapperConfig {
   return {
-    cariKodOneki: config.MIKRO_CARI_KOD_ONEKI,
     kdvOrani: config.MIKRO_KDV_ORANI,
     tutarlarKdvDahil: config.MIKRO_TUTARLAR_KDV_DAHIL,
     hizmet: {
@@ -67,7 +66,19 @@ export const loadVendorForMikro: MikroVendorLoader = async (vendorId) => {
     .from(vendors)
     .where(eq(vendors.id, vendorId))
     .limit(1);
-  return row ?? null;
+  if (!row) return null;
+  // Daha önce açılmış cari kodu (unvan değişse de aynı cari kullanılsın).
+  const [ref] = await db
+    .select({ externalId: accountingExternalRefs.externalId })
+    .from(accountingExternalRefs)
+    .where(and(
+      eq(accountingExternalRefs.provider, "mikro"),
+      eq(accountingExternalRefs.entityType, "vendor"),
+      eq(accountingExternalRefs.entityId, vendorId),
+      eq(accountingExternalRefs.documentKind, "mikro_cari"),
+    ))
+    .limit(1);
+  return { ...row, mikroCariKod: ref?.externalId ?? null };
 };
 
 export function createMikroProviderFromEnv(config: Env): MikroAccountingProvider {
@@ -92,7 +103,10 @@ export function createMikroProviderFromEnv(config: Env): MikroAccountingProvider
     client,
     mapper: mikroMapperConfig(config),
     template: loadMikroTemplate(config.MIKRO_FATURA_SABLONU_DOSYASI),
-    faturaSeri: config.MIKRO_FATURA_SERI,
+    cariMusteriOneki: config.MIKRO_CARI_MUSTERI_ONEKI,
+    cariTedarikciOneki: config.MIKRO_CARI_TEDARIKCI_ONEKI,
+    seriEfatura: config.MIKRO_SERI_EFATURA,
+    seriEarsiv: config.MIKRO_SERI_EARSIV,
     kdvPntr: config.MIKRO_KDV_PNTR,
     loadVendor: loadVendorForMikro,
   });

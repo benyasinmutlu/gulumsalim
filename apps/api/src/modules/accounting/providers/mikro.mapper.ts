@@ -19,10 +19,9 @@ import type {
 import { formatKurus, toKurus } from "../accounting-money";
 
 export interface MikroMapperConfig {
-  cariKodOneki: string;
   kdvOrani: number;
   tutarlarKdvDahil: boolean;
-  hizmet: { komisyon?: string; yapayZeka?: string; ceza?: string };
+  hizmet: { komisyon: string; yapayZeka?: string; ceza?: string };
   cezaModu: "fatura" | "gonderme";
   urunSatisModu: "satici_keser" | "inceleme";
   odemeModu: "gonderme" | "inceleme";
@@ -59,9 +58,17 @@ export function mikroRef(kind: "K" | "A" | "C", id: number): string {
   return `GS-${kind}-${id}`;
 }
 
-export function vendorCariKod(prefix: string, vendorId: number): string {
+const TR_ASCII: Record<string, string> = { Ç: "C", Ğ: "G", İ: "I", I: "I", Ö: "O", Ş: "S", Ü: "U", ç: "C", ğ: "G", ı: "I", i: "I", ö: "O", ş: "S", ü: "U" };
+
+// Muhasebecinin istediği harfli cari soneki: unvanın ilk harfi (Türkçe harf
+// ASCII'ye) + satıcı no (en az 3 hane). Ferhat Taşkın #17 -> "F017". Satıcı no
+// tekil olduğu için iki satıcı aynı soneki alamaz; harfi olmayan unvan "X".
+export function mikroCariSuffix(legalTitle: string, vendorId: number): string {
   if (!Number.isSafeInteger(vendorId) || vendorId <= 0) throw new Error("Geçersiz satıcı kimliği");
-  return `${prefix}${vendorId}`;
+  const first = [...legalTitle.trim()].find((char) => /\p{L}/u.test(char)) ?? "X";
+  const ascii = (TR_ASCII[first] ?? first.normalize("NFD").replace(/[\u0300-\u036f]/g, "")).toUpperCase();
+  const letter = /^[A-Z]$/.test(ascii) ? ascii : "X";
+  return `${letter}${String(vendorId).padStart(3, "0")}`;
 }
 
 // KDV ayrıştırma tam sayı kuruşta: dahil tutardan net = round(brüt*100/(100+oran))
@@ -109,7 +116,6 @@ export function planMikroEvent(event: AccountingOutboxEvent, config: MikroMapper
       if (!amount || !date || !payload.vendorId || !payload.orderItemId) {
         return { action: "review", reason: "KOMISYON_OLAYI_EKSIK_VERI" };
       }
-      if (!config.hizmet.komisyon) return { action: "review", reason: "MIKRO_HIZMET_KOMISYON_TANIMSIZ" };
       return {
         action: "service_invoice",
         ref: mikroRef("K", payload.orderItemId),
