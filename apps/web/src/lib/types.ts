@@ -135,6 +135,7 @@ export interface CustomerQuestion {
 }
 
 export interface CustomerAddress {
+  title?: string | null;
   id: number;
   customerId: number;
   fullName: string;
@@ -282,6 +283,7 @@ export interface ProductDetail {
 }
 
 export interface CartItem {
+  vendorId?: number; storeName?: string; storeSlug?: string; compareAtPrice?: string;
   packageUnits?: number;
   productId: number;
   productName: string;
@@ -490,6 +492,7 @@ export interface VendorProductVariant {
 }
 
 export interface VendorOrderItem {
+  canViewBilling?:boolean;
   id: number;
   orderId: number;
   orderNumber: string;

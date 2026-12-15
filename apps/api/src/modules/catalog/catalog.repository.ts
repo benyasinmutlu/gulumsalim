@@ -68,13 +68,13 @@ export async function findProductVendorAndCategory(productId: number) {
   return row ?? null;
 }
 
-export async function toggleFavorite(customerId: number, productId: number): Promise<boolean> {
+export async function toggleFavorite(customerId: number, productId: number, keep = false): Promise<boolean> {
   const inserted = await db
     .insert(productFavorites)
     .values({ customerId, productId })
     .onConflictDoNothing({ target: [productFavorites.customerId, productFavorites.productId] })
     .returning();
-  if (inserted.length > 0) return true;
+  if (inserted.length > 0 || keep) return true;
 
   await db
     .delete(productFavorites)

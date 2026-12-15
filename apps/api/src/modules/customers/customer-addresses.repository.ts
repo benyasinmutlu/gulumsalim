@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../../db/client";
-import { customerAddresses } from "../../db/schema/index";
+import { customers, customerAddresses } from "../../db/schema/index";
 
 interface AddressInput {
   fullName: string;
@@ -25,6 +25,7 @@ export async function listAddressesByCustomer(customerId: number) {
 // asla oluşamaz.
 export async function createAddress(customerId: number, input: AddressInput) {
   return db.transaction(async (tx) => {
+    await tx.select({id:customers.id}).from(customers).where(eq(customers.id, customerId)).for("update");
     if (input.isDefault) {
       await tx.update(customerAddresses).set({ isDefault: false }).where(eq(customerAddresses.customerId, customerId));
     }
@@ -38,9 +39,11 @@ export async function createAddress(customerId: number, input: AddressInput) {
 
 export async function updateAddress(customerId: number, addressId: number, input: AddressInput) {
   return db.transaction(async (tx) => {
-    if (input.isDefault) {
-      await tx.update(customerAddresses).set({ isDefault: false }).where(eq(customerAddresses.customerId, customerId));
-    }
+    await tx.select({id:customers.id}).from(customers).where(eq(customers.id, customerId)).for("update");
+    const [owned] = await tx.select({id: customerAddresses.id}).from(customerAddresses)
+      .where(and(eq(customerAddresses.customerId,customerId),eq(customerAddresses.id,addressId))).for("update");
+    if (!owned) return null;
+    if (input.isDefault) await tx.update(customerAddresses).set({ isDefault: false }).where(eq(customerAddresses.customerId, customerId));
     const [row] = await tx
       .update(customerAddresses)
       .set(input)

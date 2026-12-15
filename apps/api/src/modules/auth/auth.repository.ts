@@ -1,3 +1,4 @@
+import { billingProfiles } from "../../db/schema/index";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
@@ -268,6 +269,7 @@ export async function deleteCustomerAccountData(id: number): Promise<DeleteCusto
     ];
     const hasDurableFootprint = durableChecks.some((rows) => rows.length > 0);
 
+    await tx.delete(billingProfiles).where(eq(billingProfiles.customerId, id));
     await tx.delete(customerAddresses).where(eq(customerAddresses.customerId, id));
     await tx.delete(productFavorites).where(eq(productFavorites.customerId, id));
     await tx.delete(vendorFollowers).where(eq(vendorFollowers.customerId, id));

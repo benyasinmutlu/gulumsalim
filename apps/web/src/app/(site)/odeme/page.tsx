@@ -4,7 +4,7 @@ import type { Metadata } from "next";
 import StorefrontProductImage from "@/components/storefront-product-image";
 import { ApiError, apiFetchJson } from "@/lib/api";
 import type { CartResponse, CustomerAddress, CustomerProfile, PendingPaymentInfo } from "@/lib/types";
-import CheckoutForm from "./checkout-form";
+import CheckoutForm, {type BillingProfile} from "./checkout-form";
 import PendingPaymentResume from "./pending-payment-resume";
 
 export const metadata: Metadata = { title: "Ödeme | Gülüm Şalım" };
@@ -59,9 +59,10 @@ export default async function CheckoutPage({ searchParams }: Props) {
   const addresses = customer ? await apiFetchJson<CustomerAddress[]>("/addresses").catch(() => null) : [];
   const defaultAddress = addresses?.find(a => a.isDefault) ?? addresses?.[0] ?? null;
 
-  const [cart, pendingPayment] = await Promise.all([
+  const [cart, pendingPayment, profiles] = await Promise.all([
     apiFetchJson<CartResponse>(selected ? `/cart?selected=${encodeURIComponent(selected)}` : "/cart"),
     getPendingPayment(),
+    customer ? apiFetchJson<BillingProfile[]>("/billing-profiles").catch(()=>null) : [],
   ]);
   if (cart.items.length === 0 || (pendingPayment && resume === pendingPayment.orderNumber)) {
     // Kendi rezervasyonumuz yüzünden ödenecek satır kalmamış olabilir; boş
@@ -143,7 +144,7 @@ export default async function CheckoutPage({ searchParams }: Props) {
           <div className="checkout-grid">
             <CheckoutForm
               isGuest={!customer}
-              profile={customer}
+              profile={customer} profiles={profiles}
               addresses={addresses}
               defaultAddress={defaultAddress}
               selectedLines={selectedLines}

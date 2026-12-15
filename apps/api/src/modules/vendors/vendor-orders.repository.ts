@@ -1,6 +1,6 @@
 import { and, asc, desc, count, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { customers, orderItems, orderRefunds, orders, productImages, products, productVariants, shipments } from "../../db/schema/index";
+import { customers, orderItems, orderRefunds, orders, productImages, products, productVariants, shipments, vendors } from "../../db/schema/index";
 import {
   lockOrderRowForItem,
   recomputeOrderStatus,
@@ -11,7 +11,7 @@ import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
 import { orderItemCancelledAfterPaymentEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
-import { redactClosedOrderContact } from "./vendor-orders.privacy";
+import { CONTACT_VISIBLE_ITEM_STATUSES, redactClosedOrderContact } from "./vendor-orders.privacy";
 import { shipByDeadline } from "./late-shipment-penalty";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -76,6 +76,7 @@ export async function listVendorOrderItems(vendorId: number) {
       // bkz. mağaza denetimi VB-11: adres/telefon/not yalnız açık kalemlerde
       // döner (redactClosedOrderContact); müşteri e-postası satıcıya hiç
       // gönderilmez (kargo için gerekmez, PTT'ye sunucu tarafında gider).
+      canViewBilling: sql<boolean>`exists (select 1 from vendors v where v.id=${orderItems.vendorId} and v.vendor_type='business') and ${orders.billingAddress} is not null and ${orderItems.vendorStatus} in ('pending','processing','shipped')`,
       shippingAddress: orders.shippingAddress,
       orderNote: orders.orderNote,
     })
@@ -425,4 +426,20 @@ export async function updateVendorOrderItemStatus(
   // bkz. PL-7: stok geri gelip yeniden aktifleşen bireysel ürün aramaya dönsün.
   syncProductsToIndexAfterCommit(reindex);
   return result;
+}
+
+export async function getInvoiceRecipient(vendorId:number, itemId:number) {
+  const [row] = await db.select({recipient: sql`case when ${orders.billingAddress} is not null then jsonb_build_object(
+      'company', ${orders.billingAddress}->'company',
+      'fullName', ${orders.billingAddress}->'fullName',
+      'addressLine', ${orders.billingAddress}->'addressLine',
+      'district', ${orders.billingAddress}->'district',
+      'city', ${orders.billingAddress}->'city',
+      'zipCode', ${orders.billingAddress}->'zipCode') end`})
+    .from(orderItems).innerJoin(orders,eq(orderItems.orderId,orders.id))
+    .innerJoin(vendors,eq(orderItems.vendorId,vendors.id))
+    .where(and(eq(orderItems.id,itemId),eq(orderItems.vendorId,vendorId),
+      eq(vendors.vendorType,"business"),eq(orders.paymentStatus,"paid"),
+      inArray(orderItems.vendorStatus,[...CONTACT_VISIBLE_ITEM_STATUSES]))).limit(1);
+  return row?.recipient;
 }

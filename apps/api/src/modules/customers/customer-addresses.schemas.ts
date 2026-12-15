@@ -5,6 +5,7 @@ import { shippingAddressSchema } from "../orders/checkout.schemas";
 // checkout ile AYNI sınırlar ve telefon doğrulaması kullanılır (aksi halde
 // kayıtlı adresle ödeme sunucuda reddedilirdi).
 export const addressBodySchema = shippingAddressSchema.extend({
+  title: z.string().trim().max(42).optional(),
   isDefault: z.boolean().optional(),
 });
 

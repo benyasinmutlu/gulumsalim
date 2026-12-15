@@ -116,6 +116,7 @@ export function maskIdentityNumber(value: string | null): string | null {
 }
 
 function contractAcceptanceState(input: {
+  billingAddress?: BillingAddress;
   sessionBinding: string;
   identityNumber: string;
   cartLines: Array<{ productId: number; variantId: number | null; quantity: number }>;
@@ -129,6 +130,7 @@ function contractAcceptanceState(input: {
 }) {
   return {
     version: 1,
+    ...(input.billingAddress ? { billingAddress: input.billingAddress } : {}),
     sessionBinding: input.sessionBinding,
     identityNumber: input.identityNumber,
     cartLines: input.cartLines,
@@ -291,7 +293,7 @@ export async function previewContract(
   sessionBinding: string,
   email?: string,
   couponCode?: string,
-  options: CheckoutPricingOptions = {},
+  options: CheckoutOptions = {},
 ) {
   if (cart.length === 0) throw new EmptyCartError();
   const customerContext = await resolveCheckoutCustomerContext(sessionCustomerId, email);
@@ -334,6 +336,7 @@ export async function previewContract(
     zipCode: shippingAddress.zipCode,
   };
   const contractData = {
+    billingAddress: options.billingAddress,
     buyer,
     vendorBlocks,
     subtotal: totals.subtotal.toFixed(2),
@@ -453,6 +456,7 @@ export async function startCheckout(
     zipCode: shippingAddress.zipCode,
   };
   const acceptanceState = contractAcceptanceState({
+    billingAddress: options.billingAddress,
     sessionBinding: sessionBinding ?? "",
     identityNumber: identityNumber ?? "",
     cartLines: cartAcceptanceLines(cart),
@@ -488,6 +492,7 @@ export async function startCheckout(
   if (reservePendingOrderSlot) await reservePendingOrderSlot(customerId, orderNumber);
 
   const contractInput = {
+    billingAddress: options.billingAddress,
     buyer: {
       fullName: shippingAddress.fullName,
       phone: shippingAddress.phone,

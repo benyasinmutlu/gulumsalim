@@ -518,7 +518,7 @@ export default function OrdersTable({ initialFilter = "Tümü" }: { initialFilte
                 return (
                   <Fragment key={item.id}>
                     <tr>
-                      <td data-label="Sipariş No">{item.orderNumber}</td>
+                      <td data-label="Sipariş No">{item.orderNumber}{item.canViewBilling && <InvoiceRecipient id={item.id}/>}</td>
                       <td data-label="Ürün">
                         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                           {item.productImageUrl ? (
@@ -904,4 +904,16 @@ export default function OrdersTable({ initialFilter = "Tümü" }: { initialFilte
       </ConfirmDialog>
     </div>
   );
+}
+
+function InvoiceRecipient({id}:{id:number}){
+  const [text,setText]=useState("");
+  async function load(){
+    if(text){setText("");return;}
+    try {
+      const a=await fetchJson<{company?:{name:string;taxOffice:string;taxNumber:string};fullName:string;city:string;district:string;addressLine:string;email?:string;zipCode?:string}>("/vendor/orders/"+id+"/billing");
+      setText([a.company?.name??a.fullName,a.company?.taxOffice,a.company?.taxNumber,a.addressLine,a.district,a.city,a.zipCode,a.email].filter(Boolean).join(" · "));
+    }catch{setText("Alıcı bilgileri yüklenemedi.");}
+  }
+  return <div><button type="button" className="btn btn-secondary" aria-expanded={!!text} onClick={load}>{text?"Gizle":"Fatura alıcısı"}</button>{text&&<p>{text}</p>}</div>
 }

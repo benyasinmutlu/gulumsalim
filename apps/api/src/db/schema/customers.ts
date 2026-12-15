@@ -95,7 +95,19 @@ export const customerNotifications = pgTable("customer_notifications", {
 // gulumsalim.com'daki hesabım/adres defterinin karşılığı - checkout'taki
 // tek seferlik shippingAddress'ten farklı olarak, müşterinin tekrar
 // kullanabileceği kayıtlı adresler.
+export const billingProfiles = pgTable("customer_billing_profiles", {
+  id: bigint("id", {mode:"number"}).primaryKey().generatedAlwaysAsIdentity(),
+  customerId: bigint("customer_id",{mode:"number"}).notNull().references(()=>customers.id,{onDelete:"cascade"}),
+  title: text("title").notNull(),
+  details: jsonb("details").notNull(),
+  isDefault: boolean("is_default").notNull().default(false),
+}, table => ({
+  ownerTitle: uniqueIndex("customer_billing_profiles_customer_id_title_key").on(table.customerId, table.title),
+  primary: uniqueIndex("one_default_billing").on(table.customerId).where(sql`${table.isDefault}`),
+}));
+
 export const customerAddresses = pgTable("customer_addresses", {
+  title: text("title"),
   id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
   customerId: bigint("customer_id", { mode: "number" }).notNull().references(() => customers.id),
   fullName: text("full_name").notNull(),

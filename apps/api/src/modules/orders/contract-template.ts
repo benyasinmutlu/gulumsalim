@@ -50,6 +50,7 @@ export interface ContractVendorBlock {
 }
 
 export interface ContractInput {
+  billingAddress?: import("./checkout.schemas").BillingAddress;
   buyer: ContractBuyer;
   vendorBlocks: ContractVendorBlock[];
   subtotal: string;
@@ -97,6 +98,7 @@ ${block.storeName !== block.legalName ? `<p style="margin:0 0 8px;font-size:0.9r
 
 export function renderDistanceSalesContract(input: ContractInput): string {
   const { buyer, vendorBlocks, subtotal, shippingFee, total, couponCode, campaignName, discountAmount, orderNumber, date } = input;
+  const bill = input.billingAddress;
   const vendorHtml = vendorBlocks.map(renderVendorBlock).join("");
   const hasDiscount = Boolean(discountAmount && Number(discountAmount) > 0);
   const discountLine = !hasDiscount
@@ -106,7 +108,7 @@ export function renderDistanceSalesContract(input: ContractInput): string {
       : `Kampanya İndirimi${campaignName ? ` (${esc(campaignName)})` : ""}: -${discountAmount} TL<br/>`;
 
   return `<div style="font-size:0.95rem;line-height:1.7;">
-<h3>GÜLÜM ŞALIM MESAFELİ SATIŞ SÖZLEŞMESİ ve ÖN BİLGİLENDİRME FORMU</h3>
+<small>Belge sürümü 2026.12.15</small><h3>GÜLÜM ŞALIM MESAFELİ SATIŞ SÖZLEŞMESİ ve ÖN BİLGİLENDİRME FORMU</h3>
 <p>${orderNumber ? `Sipariş No: <strong>${esc(orderNumber)}</strong> — ` : ""}Tarih: ${formatDate(date)}</p>
 
 <h4>1. Aracı Hizmet Sağlayıcı (Platform)</h4>
@@ -120,6 +122,7 @@ E-posta: ${PLATFORM.eposta} — Telefon: ${PLATFORM.telefon}</p>
 <p>${esc(buyer.fullName)}<br/>
 Adres: ${esc(buyer.addressLine)}, ${esc(buyer.district)} / ${esc(buyer.city)}<br/>
 Telefon: ${esc(buyer.phone)} — E-posta: ${esc(buyer.email)}</p>
+<p><strong>Fatura bilgileri</strong><br/>${bill ? `${esc(bill.company?.name ?? bill.fullName)} · ${esc(bill.email ?? buyer.email)}<br/>${esc(bill.addressLine)}, ${esc(bill.district)} / ${esc(bill.city)} ${esc(bill.zipCode ?? "")}${bill.company ? "<br/>"+esc(bill.company.taxOffice)+" · "+esc(bill.company.taxNumber) : ""}` : "Teslimat adresiyle aynı"}</p>
 
 <h4>3. Satıcı(lar) ve Sipariş Kalemleri</h4>
 ${vendorHtml}
@@ -130,6 +133,7 @@ ${discountLine}Kargo: ${Number(shippingFee) === 0 ? "Ücretsiz" : `${shippingFee
 <strong>Genel Toplam: ${total} TL</strong></p>
 
 <h4>5. Cayma Hakkı</h4>
+<p>Tüketici işlemlerinde cayma bildirimi platformun sipariş detayından iletilebilir. Belirtilen taşıyıcıyla yapılan cayma iadelerinde tüketiciye iade kargo ücreti yansıtılmaz. Uyuşmazlıklarda görev ve parasal sınırlar kapsamında tüketici hakem heyetine veya dava şartı olan hallerde önce arabulucuya, ardından tüketici mahkemesine başvurulabilir.</p>
 <p>ALICI, Ürünün tesliminden itibaren 14 (on dört) gün içinde, hiçbir gerekçe göstermeksizin cayma hakkına sahiptir. Kozmetik/parfüm, iç giyim-mayo/bikini ve küpe/hijyenik takı gibi bazı kategorilerde sağlık/hijyen gerekçesiyle cayma hakkı bulunmayabilir veya ürün ambalajının açılmamış olması şartı aranır; ayrıntılar için <a href="/iade-sartlari" target="_blank" rel="noopener noreferrer">İptal ve İade Politikası</a>'na bakınız.</p>
 
 <h4>6. Teslimat, Ödeme ve Genel Hükümler</h4>

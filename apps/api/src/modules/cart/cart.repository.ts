@@ -14,6 +14,8 @@ function selectProductsForCart(productIds: number[]) {
       vendorId: products.vendorId,
       categoryId: products.categoryId,
       storeName: vendors.storeName,
+      storeSlug: vendors.storeSlug,
+      compareAtPrice: products.compareAtPrice,
       vendorStatus: vendors.status,
       freeShipping: products.freeShipping,
       stock: products.stock,
@@ -26,7 +28,8 @@ function selectProductsForCart(productIds: number[]) {
     .where(inArray(products.id, productIds));
 }
 
-type CartProductRow = Omit<Awaited<ReturnType<typeof selectProductsForCart>>[number], "hasVariants" | "packageUnits"> & {
+type CartProductRow = Omit<Awaited<ReturnType<typeof selectProductsForCart>>[number], "hasVariants" | "packageUnits" | "storeSlug" | "compareAtPrice"> & {
+  storeSlug?: string; compareAtPrice?: string | null;
   packageUnits?: number;
   // Eski test fikstürleri/çağıranlar için opsiyonel; yoksa "varyant yok" sayılır.
   hasVariants?: boolean;

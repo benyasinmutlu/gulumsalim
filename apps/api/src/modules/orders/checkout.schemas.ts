@@ -45,7 +45,9 @@ export const selectedLineSchema = z.object({
 });
 
 export const billingSchema = shippingAddressSchema.extend({
+  email: checkoutEmailSchema.optional(),
   company: z.object({
+    kind: z.enum(["sole","company"]).optional(),
     name: z.string().trim().min(2).max(100),
     taxOffice: z.string().trim().min(2).max(80),
     taxNumber: z.string().regex(/^\d{10,11}$/, "Vergi numarası 10 veya 11 haneli olmalıdır"),
@@ -78,6 +80,7 @@ export const checkoutSchema = z.object({
 // Sipariş oluşturmadan, sepet + adres bilgisiyle sözleşmeyi önizlemek için -
 // contractAccepted burada yok (henüz onay istenmiyor, sadece gösteriliyor).
 export const contractPreviewSchema = z.object({
+  billingAddress: billingSchema.optional(),
   shippingAddress: shippingAddressSchema,
   identityNumber: z.string().trim().min(5).max(30).regex(/^[A-Za-z0-9]+$/, "Geçerli bir kimlik veya pasaport numarası girin"),
   email: checkoutEmailSchema.optional(),
