@@ -17,6 +17,9 @@ interface Props {
 }
 
 interface OrderSummary {
+  createdAt?: string;
+  shippingAddress?: {addressLine:string;district:string;city:string};
+  items?: {id:number;vendorStoreName:string;quantity:number;productNameSnapshot:string;variantLabel?:string}[];
   orderNumber: string;
   total: string;
   status: string;
@@ -81,7 +84,7 @@ export default async function OrderResultPage({ searchParams }: Props) {
             {view === "paid" ? (
               <>
                 <i className="fas fa-check-circle" style={{ color: "var(--color-success)" }} />
-                <h2>Siparişiniz Alındı</h2>
+                <h2>{lookup.state==="found" && lookup.order.paymentStatus==="refunded" ? "Ödemeniz iade edildi" : "Siparişiniz Alındı"}</h2>
                 {lookup.state === "found" && (
                   <>
                     <p>
@@ -92,6 +95,13 @@ export default async function OrderResultPage({ searchParams }: Props) {
                     </p>
                   </>
                 )}
+                {lookup.state==="found" && <section className="receipt-info">
+                  {lookup.order.createdAt && <time>{new Date(lookup.order.createdAt).toLocaleDateString("tr-TR",{timeZone:"Europe/Istanbul"})}</time>}
+                  {lookup.order.shippingAddress && <p>{lookup.order.shippingAddress.addressLine} · {lookup.order.shippingAddress.district} / {lookup.order.shippingAddress.city}</p>}
+                  <ul>{lookup.order.items?.map(i=><li key={i.id}><strong>{i.vendorStoreName}</strong> · {i.productNameSnapshot} {i.variantLabel} × {i.quantity}</li>)}</ul>
+                  <Link href={access?"/siparis-takip":"/hesabim/siparisler/"+encodeURIComponent(lookup.order.orderNumber)}>Siparişimi gör</Link>
+                  <Link href="/urunler">Alışverişe devam et</Link>
+                </section>}
                 <p>Sipariş onayı e-posta adresinize gönderilir. Siparişinizi Hesabım veya Sipariş Takip sayfasından izleyebilirsiniz.</p>
                 {lookup.state === "found" && lookup.order.rewardCoupon?.usable && (
                   <div className="reward-coupon-box">
@@ -115,12 +125,12 @@ export default async function OrderResultPage({ searchParams }: Props) {
                   </p>
                 )}
                 <p>
-                  Ödeme sonucunuz ödeme kuruluşundan henüz kesin olarak alınamadı. Kartınızdan çekim yapıldıysa siparişiniz birkaç
-                  dakika içinde kendiliğinden onaylanır ve size e-posta gönderilir.
+                  Ödeme sonucunuz ödeme kuruluşundan henüz kesin olarak alınamadı. Sonuç kesinleştiğinde sipariş durumunu yenileyebilirsiniz.
+
                 </p>
                 <p>
-                  <strong>Lütfen bu sırada tekrar ödeme yapmayın.</strong> Çekim yapılmadıysa sipariş en geç bir saat içinde iptal edilir ve
-                  sepetinizdeki ürünleri yeniden satın alabilirsiniz.
+                  <strong>Lütfen bu sırada tekrar ödeme yapmayın.</strong>
+
                 </p>
                 {orderNumber && (
                   <Link href={retryHref} className="btn btn-secondary btn-lg" style={{ marginBottom: 12 }}>

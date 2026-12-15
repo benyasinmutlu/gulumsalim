@@ -3,9 +3,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ClientApiError, mutateJson } from "@/lib/client-api";
 import type { CustomerAddress, CustomerProfile } from "@/lib/types";
+import AddressSuggestions from "./address-suggestions";
 import Modal from "@/components/modal";
 import IyzicoCheckoutForm from "./iyzico-checkout-form";
 
+type Bill = { fullName:string; phone:string; city:string; district:string; addressLine:string; zipCode?:string; email?:string;
+  company?:{ name:string; taxOffice:string; taxNumber:string; kind?:"sole"|"company" } };
+export type BillingProfile = {id:number;title:string;isDefault:boolean;details:Bill};
 interface CheckoutResult {
   orderNumber: string;
   paymentPageUrl: string;
@@ -94,11 +98,12 @@ const FIELD_LIMITS = { fullName: 100, city: 50, district: 50, addressLine: 300, 
 // sadece varsayılan değerler kayıtlı adresten gelir.
 export default function CheckoutForm({
   isGuest,
-  defaultAddress, profile, addresses,
+  defaultAddress, profile, addresses, profiles,
   selectedLines,
   cartSignature,
 }: {
   isGuest: boolean;
+  profiles: BillingProfile[] | null;
   profile: CustomerProfile | null;
   addresses: CustomerAddress[] | null;
   defaultAddress?: CustomerAddress | null;
@@ -116,24 +121,54 @@ export default function CheckoutForm({
   const [identityNumber, setIdentityNumber] = useState("");
   const [city, setCity] = useState(defaultAddress?.city ?? "");
   const [district, setDistrict] = useState(defaultAddress?.district ?? "");
-  const [addressLine, setAddressLine] = useState(defaultAddress?.addressLine ?? "");
+  const [line, setAddressLine] = useState(defaultAddress?.addressLine ?? "");
   const [zipCode, setZipCode] = useState(defaultAddress?.zipCode ?? "");
   const [saved, setSaved] = useState(addresses ?? []);
   const [selected, setSelected] = useState(defaultAddress?.id ?? 0);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [primary, setPrimary] = useState(defaultAddress?.isDefault ?? false);
-  const [same, setSame] = useState(true);
-  const [corporate, setCorporate] = useState(false);
-  const [company, setCompany] = useState({ name: "", taxOffice: "", taxNumber: "" });
-  const [bill, setBill] = useState({ fullName, phone, city, district, addressLine, zipCode });
-  const billingAddress = useMemo(() => same && !corporate ? undefined : {
+  const [title,setTitle]=useState(defaultAddress?.title ?? "");
+  const [parts,setParts]=useState({neighborhood:"",street:"",building:"",unit:"",note:""});
+  const addressLine = [parts.neighborhood, parts.street, parts.building && "No "+parts.building, parts.unit && "Daire "+parts.unit,line,parts.note].filter(Boolean).join(", ");
+  const [books,setBooks]=useState(profiles??[]);
+  const initial=profiles?.find(row=>row.isDefault);
+  const [bookTitle,setBookTitle]=useState(initial?.title??"");
+  const [defaultBill,setDefaultBill]=useState(!!initial);
+  const [bookNote,setBookNote]=useState("");
+  const [same, setSame] = useState(!initial);
+  const [corporate, setCorporate] = useState(!!initial?.details.company);
+  const [company, setCompany] = useState<NonNullable<Bill["company"]>>(initial?.details.company??{ name: "", taxOffice: "", taxNumber: "",kind:"company" });
+  const [bill, setBill] = useState<Bill>(initial?.details??{ fullName, phone, city, district, addressLine, zipCode });
+  const [billingEmail,setBillingEmail]=useState(initial?.details.email??profile?.email??"");
+  const billingAddress = useMemo(() => ({
     ...(same ? { fullName, phone, city, district, addressLine, zipCode } : bill),
+    email:billingEmail.trim()||email.trim()||undefined,
     company: corporate ? company : undefined,
-  }, [same, corporate, company, bill, fullName, phone, city, district, addressLine, zipCode]);
+  }), [same, corporate, company, bill, fullName, phone, city, district, addressLine, zipCode,billingEmail,email]);
+
+  function selectBook(row:BillingProfile){
+    setBill(row.details);setSame(false);setCorporate(!!row.details.company);
+    setCompany(row.details.company??{name:"",taxOffice:"",taxNumber:"",kind:"company"});
+    setBillingEmail(row.details.email??profile?.email??"");setBookTitle(row.title);setDefaultBill(row.isDefault);
+  }
+  async function saveBook(){
+    setSaving(true);
+    try {
+      const row=await mutateJson<BillingProfile>("/billing-profiles","POST",{title:bookTitle,details:billingAddress,isDefault:defaultBill});
+      setBooks(rows=>[row,...rows.filter(x=>x.id!==row.id).map(x=>row.isDefault?{...x,isDefault:false}:x)]);
+      setBookNote("Fatura profili kaydedildi.");
+    }catch{setBookNote("Profil adı, adres ve fatura bilgilerini kontrol edin.");}
+    finally{setSaving(false);}
+  }
+  async function deleteBook(id:number){
+    try {await mutateJson("/billing-profiles/"+id,"DELETE");setBooks(rows=>rows.filter(x=>x.id!==id));setBookNote("Kayıtlı profil silindi.");}
+    catch{setBookNote("Profil silinemedi.");}
+  }
 
   function choose(id: number) {
     const a = saved.find(row => row.id === id);
+    setTitle(a?.title??"");setParts({neighborhood:"",street:"",building:"",unit:"",note:""});
     setSelected(id); setPrimary(!!a?.isDefault); setNotice("");
     setFullName(a?.fullName || profile?.fullName || ""); setPhone(a?.phone || profile?.phone || "");
     setCity(a?.city ?? ""); setDistrict(a?.district ?? ""); setAddressLine(a?.addressLine ?? ""); setZipCode(a?.zipCode ?? "");
@@ -144,7 +179,7 @@ export default function CheckoutForm({
     setSaving(true);
     try {
       const a = await mutateJson<CustomerAddress>(selected ? "/addresses/"+selected : "/addresses", selected ? "PATCH" : "POST",
-        { fullName, phone, city, district, addressLine, zipCode, isDefault: primary });
+        { fullName, phone, city, district, addressLine, zipCode, title, isDefault: primary });
       setSaved(rows => [a, ...rows.filter(row => row.id !== a.id).map(row => a.isDefault ? {...row, isDefault:false} : row)]);
       setSelected(a.id); setPrimary(a.isDefault); setNotice("Adres kaydedildi.");
     } catch { setNotice("Adres kaydedilemedi. Ad, telefon, il, ilçe, açık adres ve posta kodunu kontrol edin."); }
@@ -176,6 +211,7 @@ export default function CheckoutForm({
       const data = await mutateJson<ContractPreviewResult>("/checkout/contract-preview", "POST", {
         shippingAddress: { fullName, phone, city, district, addressLine, zipCode: zipCode || undefined },
         identityNumber,
+        billingAddress,
         email: isGuest ? email : undefined,
         selectedLines,
       });
@@ -228,7 +264,7 @@ export default function CheckoutForm({
     setContractHtml(null);
     setContractAcceptanceToken(null);
     idempotencyKeyRef.current = null;
-  }, [email, fullName, phone, identityNumber, city, district, addressLine, zipCode, selectedLines]);
+  }, [billingAddress, email, fullName, phone, identityNumber, city, district, addressLine, zipCode, selectedLines]);
 
   // resume: aynı bilgilerle daha önce kabul edilmiş sözleşme ve anahtarla
   // devam (sunucu aynı siparişin kayıtlı formunu döndürür, yeni sipariş
@@ -285,12 +321,15 @@ export default function CheckoutForm({
       {profile && <div className="payment-address">
         <p>{profile.fullName} · {profile.email}</p>
         {!addresses ? <p role="alert">Adresler yüklenemedi. <button type="button" onClick={() => location.reload()}>Tekrar dene</button></p> :
-        <label>Kayıtlı adresler
-          <select className="form-control" value={selected} onChange={e => choose(Number(e.target.value))}>
-            {saved.map(a => <option value={a.id} key={a.id}>{a.isDefault ? "Varsayılan · " : ""}{a.district} / {a.city} · {a.addressLine}</option>)}
-            <option value={0}>Yeni adres ekle</option>
-          </select>
-        </label>}
+        <div className="saved-delivery">{saved.map(a=>
+          <button type="button" key={a.id} aria-pressed={selected===a.id} onClick={()=>choose(a.id)}>
+            <strong>{a.title||a.district}{a.isDefault?" · Varsayılan":""}</strong>
+            <span>{a.fullName} · {a.phone}</span><span>{a.addressLine} · {a.district} / {a.city}</span>
+            <b>{selected===a.id?"✓ Seçildi · Aşağıda düzenle":"Adresi seç"}</b>
+          </button>)}
+          <button type="button" onClick={()=>choose(0)}>+ Yeni adres ekle</button>
+        </div>}
+        <label>Adres başlığı<input className="form-control" maxLength={42} placeholder="Ev veya iş" value={title} onChange={e=>setTitle(e.target.value)}/></label>
       </div>}
       {isGuest && (
         <div className="form-group">
@@ -364,22 +403,27 @@ export default function CheckoutForm({
       </div>
       <div className="form-row">
         <div className="form-group">
-          <label>Şehir</label>
-          <input className="form-control" required maxLength={FIELD_LIMITS.city} value={city} onChange={(e) => setCity(e.target.value)} />
+          <AddressSuggestions city={city} district={district}/><label htmlFor="del-city">İl</label>
+          <input className="form-control" required id="del-city" list="area-0" maxLength={FIELD_LIMITS.city} value={city} onChange={(e) => {setCity(e.target.value);setDistrict("");setParts({...parts,neighborhood:""})}} />
         </div>
         <div className="form-group">
           <label>İlçe</label>
-          <input className="form-control" required maxLength={FIELD_LIMITS.district} value={district} onChange={(e) => setDistrict(e.target.value)} />
+          <input className="form-control" required list="area-1" maxLength={FIELD_LIMITS.district} value={district} onChange={(e) => {setDistrict(e.target.value);setParts({...parts,neighborhood:""})}} />
         </div>
       </div>
       <div className="form-row">
         <div className="form-group">
-          <label>Mahalle ve açık adres</label>
+          <details className="delivery-parts" open={!selected}>
+            <summary>Mahalle, sokak ve bina bilgileri</summary>
+            {([["neighborhood","Mahalle"],["street","Cadde veya sokak"],["building","Bina no"],["unit","Daire no"],["note","Adres tarifi"]] as const).map(([k,name])=><label key={k}>{name}<input className="form-control" list={k==="neighborhood"?"area-2":undefined} maxLength={80} value={parts[k]} onChange={e=>setParts({...parts,[k]:e.target.value})}/></label>)}
+          </details>
+          <label>Açık adres</label>
+          {addressLine.length>300 && <span role="alert">Adres en fazla 300 karakter olabilir.</span>}
           <textarea
             className="form-control"
-            required
+            required={addressLine.length<5}
             maxLength={FIELD_LIMITS.addressLine}
-            value={addressLine}
+            value={line}
             onChange={(e) => setAddressLine(e.target.value)}
           />
         </div>
@@ -413,10 +457,21 @@ export default function CheckoutForm({
           {([["fullName","Ad soyad"],["phone","Telefon"],["city","İl"],["district","İlçe"],["addressLine","Mahalle ve açık adres"],["zipCode","Posta kodu (isteğe bağlı)"]] as const).map(([k,text])=>
             <label key={k}>{text}<input className="form-control" required={k!=="zipCode"} type={k==="phone"?"tel":"text"} pattern={k==="zipCode"?"[0-9]{5}":undefined} value={bill[k]} onChange={e=>setBill({...bill,[k]:e.target.value})}/></label>)}
         </>}
+        <label>Fatura e-postası<input className="form-control" type="email" placeholder={email||"Hesap e-postası"} value={billingEmail} onChange={e=>setBillingEmail(e.target.value)}/></label>
+        {corporate && <label>İşletme türü<select className="form-control" value={company.kind??"company"} onChange={e=>setCompany({...company,kind:e.target.value==="sole"?"sole":"company"})}><option value="company">Tüzel kişi</option><option value="sole">Şahıs işletmesi</option></select></label>}
         <label>Fatura türü<select className="form-control" value={Number(corporate)} onChange={e=>setCorporate(e.target.value==="1")}><option value="0">Bireysel</option><option value="1">Kurumsal</option></select></label>
         {corporate && ([["name","Şirket unvanı"],["taxOffice","Vergi dairesi"],["taxNumber","Vergi numarası"]] as const).map(([k,text])=>
           <label key={k}>{text}<input required minLength={2} className="form-control" pattern={k==="taxNumber"?"[0-9]{10,11}":undefined} value={company[k]} onChange={e=>setCompany({...company,[k]:e.target.value})}/></label>)}
       </div>
+      {profile && <details className="delivery-parts">
+        <summary>Kayıtlı fatura profilleri ({books.length})</summary>
+        {profiles===null && <p role="alert">Kayıtlı profiller yüklenemedi.</p>}
+        {books.map(row=><div key={row.id} className="book-row"><button type="button" onClick={()=>selectBook(row)}>{row.title}{row.isDefault?" · Varsayılan":""}</button><button type="button" onClick={()=>deleteBook(row.id)}>Sil</button></div>)}
+        <label>Profil adı<input className="form-control" maxLength={42} value={bookTitle} onChange={e=>setBookTitle(e.target.value)}/></label>
+        <label><input type="checkbox" checked={defaultBill} onChange={e=>setDefaultBill(e.target.checked)}/> Varsayılan fatura profilim</label>
+        <button className="btn btn-secondary" type="button" disabled={saving||!bookTitle.trim()} onClick={saveBook}>{books.some(x=>x.title===bookTitle.trim())?"Profili güncelle":"Profili kaydet"}</button>
+        <p role="status">{bookNote}</p>
+      </details>}
       <h3>3. Kargo bilgileri</h3>
       <div className="form-group">
         <label>Sipariş Notu</label>
@@ -430,7 +485,7 @@ export default function CheckoutForm({
       </div>
       <div className="form-group">
         <h3>4. Güvenli ödeme</h3>
-        <button type="button" className="btn btn-secondary" onClick={handlePreviewContract} disabled={contractLoading}>
+        <button type="button" className="btn btn-secondary" onClick={handlePreviewContract} disabled={contractLoading||addressLine.length>300}>
           {contractLoading ? "Hazırlanıyor..." : "Mesafeli Satış Sözleşmesi'ni Görüntüle"}
         </button>
         {contractError && <p className="error-text">{contractError}</p>}
@@ -448,12 +503,13 @@ export default function CheckoutForm({
       </label>
 
       {error && <p className="error-text">{error}</p>}
-      <button className="btn btn-primary btn-block" type="submit" disabled={loading || !contractAccepted}>
+      <button className="btn btn-primary btn-block" type="submit" disabled={loading || saving || !contractAccepted}>
         {loading ? "Ödeme hazırlanıyor…" : "Siparişi Onayla ve Öde"}
       </button>
 
       <Modal open={contractModalOpen} onClose={() => setContractModalOpen(false)} title="Mesafeli Satış Sözleşmesi">
-        {contractHtml && <div dangerouslySetInnerHTML={{ __html: contractHtml }} />}
+        <button type="button" className="btn btn-secondary" onClick={()=>window.print()}>Yazdır / PDF olarak kaydet</button>
+        {contractHtml && <div className="contract-read" dangerouslySetInnerHTML={{ __html: contractHtml }} />}
       </Modal>
     </form>
   );

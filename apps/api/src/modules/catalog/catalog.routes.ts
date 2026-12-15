@@ -198,6 +198,13 @@ const catalogRoutes: FastifyPluginAsync = async (app) => {
     return reply.send(await getSearchMatches(q));
   });
 
+  app.post("/favorites/from-cart", { preHandler: [app.requireCustomer, app.csrfProtection] }, async (request, reply) => {
+    const { productId } = toggleFavoriteSchema.parse(request.body);
+    if (!request.session.cart?.some(line => line.productId === productId)) return reply.status(404).send();
+    await toggleFavorite(request.session.customerId!, productId, true);
+    return reply.send({ favorited: true });
+  });
+
   app.post("/favorites/toggle", { preHandler: [app.requireCustomer, app.csrfProtection] }, async (request, reply) => {
     const { productId } = toggleFavoriteSchema.parse(request.body);
     const favorited = await toggleFavorite(request.session.customerId!, productId);

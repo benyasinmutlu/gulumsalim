@@ -145,6 +145,17 @@ export default function CartPage() {
     }
   }
 
+  async function moveToFavorites(productId: number, variantId?: number) {
+    setBusyLine(lineId(productId, variantId));
+    try {
+      await mutateJson("/favorites/from-cart", "POST", { productId });
+      await removeLine(productId, variantId);
+    } catch {
+      setCartError("Favorilere eklenemedi. Ürün sepetinizde kaldı.");
+      setBusyLine(null);
+    }
+  }
+
   async function removeLine(productId: number, variantId: number | undefined) {
     setCartError(null);
     setBusyLine(lineId(productId, variantId));
@@ -279,17 +290,20 @@ export default function CartPage() {
             </section>}
             </>
           ) : (
-            <div className="cart-grid">
+            <div className="cart-grid basket-layout">
               <div className="cart-items">
                 <label className="cart-select-all">
                   <input type="checkbox" checked={allSelected} onChange={toggleAll} />
                   <span>Tümünü Seç ({cart.items.length} ürün)</span>
                 </label>
-                {cart.items.map((item) => {
+                {[...cart.items].sort((a,b)=>(a.vendorId??0)-(b.vendorId??0)).map((item,index,rows) => {
                   const id = lineId(item.productId, item.variantId);
                   const isBusy = busyLine === id;
                   return (
-                    <div key={id} className="cart-item">
+                    <div className="basket-row" key={id}>
+                    {item.storeName && (index===0 || rows[index-1]?.vendorId!==item.vendorId) &&
+                      <h3>{item.storeSlug ? <Link href={"/"+item.storeSlug}>{item.storeName}</Link> : item.storeName}</h3>}
+                    <div className="cart-item">
                       <input
                         type="checkbox"
                         className="cart-item-check"
@@ -306,6 +320,7 @@ export default function CartPage() {
                         </div>
                         {item.variantLabel && <div className="cart-item-variant">{item.variantLabel}</div>}
                         {(item.packageUnits ?? 1) > 1 && <div className="cart-item-variant">{item.quantity} paket · {item.quantity * item.packageUnits!} parça</div>}
+                        {!isGuest && <button className="basket-save" type="button" disabled={!!busyLine} onClick={()=>moveToFavorites(item.productId,item.variantId)}>Favorilere taşı</button>}
                         <div className="quantity-selector">
                           <button
                             type="button"
@@ -333,6 +348,7 @@ export default function CartPage() {
                       </div>
                       <div className="cart-item-price-col">
                         <div className="cart-item-price">
+                          {item.compareAtPrice && <del>{formatMoney(Number(item.compareAtPrice)*item.quantity)} ₺</del>}
                           {Number(item.lineTotal).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺
                         </div>
                         <button
@@ -344,6 +360,7 @@ export default function CartPage() {
                           <i className="fas fa-trash" />
                         </button>
                       </div>
+                    </div>
                     </div>
                   );
                 })}
@@ -417,7 +434,7 @@ export default function CartPage() {
                       <span>{b.free ? "Ücretsiz" : `${Number(b.fee).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺`}</span>
                     </div>
                   ))}
-                <div className="summary-row total">
+                <div aria-live="polite" className="summary-row total">
                   <span>Toplam</span>
                   <span>{total.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
                 </div>
@@ -434,7 +451,7 @@ export default function CartPage() {
                     Ödeme İçin Ürün Seçin
                   </button>
                 ) : (
-                  <Link href={checkoutHref} className="btn btn-primary btn-block">
+                  <Link href={checkoutHref} className="btn btn-primary btn-block basket-pay"><span>{formatMoney(total)} ₺ · </span>
                     {selectedItems.length < cart.items.length
                       ? `Seçilenleri Öde (${selectedItems.length})`
                       : "Ödemeye Geç"}

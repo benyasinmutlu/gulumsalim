@@ -1,5 +1,6 @@
 import { FastifyPluginAsync } from "fastify";
 import {
+  getInvoiceRecipient,
   decideVendorRefund,
   InvalidRefundStateError,
   listVendorOrderItems,
@@ -16,6 +17,13 @@ import {
 } from "./vendor-orders.service";
 
 const vendorOrdersRoutes: FastifyPluginAsync = async (app) => {
+  app.get("/vendor/orders/:id/billing", { preHandler:app.requireVendor }, async(request,reply)=>{
+    const {id}=orderItemIdParamsSchema.parse(request.params);
+    const recipient=await getInvoiceRecipient(request.session.vendorId!,id);
+    if(!recipient)return reply.status(404).send({error:{message:"Fatura adresi bulunamadı"}});
+    return reply.header("Cache-Control","private, no-store").send(recipient);
+  });
+
   app.get("/vendor/orders", { preHandler: app.requireVendor }, async (request, reply) => {
     return reply.send(await listVendorOrderItems(request.session.vendorId!));
   });

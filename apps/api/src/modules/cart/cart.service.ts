@@ -121,6 +121,7 @@ export async function hydrateCart(cart: CartLine[], options: HydrateCartOptions 
     productId: number;
     productName: string;
     productSlug: string;
+    vendorId: number; storeName: string; storeSlug?: string; compareAtPrice?: string;
     variantId?: number;
     variantLabel?: string;
     image: string | null;
@@ -187,20 +188,22 @@ export async function hydrateCart(cart: CartLine[], options: HydrateCartOptions 
     if (quantity <= 0) continue; // stok tükenmiş - satır sessizce düşer
 
     const unitPrice = variant?.priceOverride ?? product.basePrice;
-    const lineTotal = Number(unitPrice) * quantity;
+    const lineTotal = Math.round(Number(unitPrice) * 100) * quantity;
     subtotal += lineTotal;
 
     items.push({
       productId: product.id,
       productName: product.name,
       productSlug: product.slug,
+      vendorId: product.vendorId, storeName: product.storeName, storeSlug: product.storeSlug,
+      compareAtPrice: product.compareAtPrice && Number(product.compareAtPrice) > Number(unitPrice) ? product.compareAtPrice : undefined,
       variantId: variant?.id,
       variantLabel,
       image: imageMap.get(product.id) ?? null,
       unitPrice,
       ...((product.packageUnits ?? 1) > 1 ? { packageUnits: product.packageUnits } : {}),
       quantity,
-      lineTotal: lineTotal.toFixed(2),
+      lineTotal: (lineTotal / 100).toFixed(2),
       availableStock,
     });
     validCart.push({ ...line, quantity });
@@ -248,5 +251,5 @@ export async function hydrateCart(cart: CartLine[], options: HydrateCartOptions 
   const { total: shippingFee, breakdown } = await shippingProvider.calculateQuote(shippingLines, baseShippingFee, freeShippingThreshold);
   const shippingBreakdown = breakdown.map((b) => ({ storeName: b.storeName ?? "Mağaza", fee: b.fee.toFixed(2), free: b.free }));
 
-  return { items, subtotal: subtotal.toFixed(2), validCart, shippingFee: shippingFee.toFixed(2), shippingBreakdown, freeShippingThreshold, stockNotices, heldLines };
+  return { items, subtotal: (subtotal / 100).toFixed(2), validCart, shippingFee: shippingFee.toFixed(2), shippingBreakdown, freeShippingThreshold, stockNotices, heldLines };
 }
