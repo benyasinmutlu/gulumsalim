@@ -99,6 +99,7 @@ export const orders = pgTable("orders", {
   campaignId: bigint("campaign_id", { mode: "number" }).references(() => campaigns.id),
   discountAmount: numeric("discount_amount", { precision: 10, scale: 2 }).notNull().default("0.00"),
   total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+  billingAddress: jsonb("billing_address"),
   shippingAddress: jsonb("shipping_address").notNull(),
   orderNote: text("order_note"),
   // Mesafeli Satış Sözleşmesi + Ön Bilgilendirme Formu'nun, ödeme

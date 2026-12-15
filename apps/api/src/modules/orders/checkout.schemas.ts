@@ -44,7 +44,17 @@ export const selectedLineSchema = z.object({
   variantId: z.number().int().positive().optional(),
 });
 
+export const billingSchema = shippingAddressSchema.extend({
+  company: z.object({
+    name: z.string().trim().min(2).max(100),
+    taxOffice: z.string().trim().min(2).max(80),
+    taxNumber: z.string().regex(/^\d{10,11}$/, "Vergi numarası 10 veya 11 haneli olmalıdır"),
+  }).optional(),
+});
+export type BillingAddress = z.infer<typeof billingSchema>;
+
 export const checkoutSchema = z.object({
+  billingAddress: billingSchema.optional(),
   shippingAddress: shippingAddressSchema,
   // iyzico buyer alanında zorunlu. Yalnız ödeme sağlayıcısına iletilir;
   // sipariş veya müşteri tablosunda saklanmaz. Yabancı alıcılar pasaport

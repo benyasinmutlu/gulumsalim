@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { mutateJson } from "@/lib/client-api";
 
 interface Props {
@@ -55,6 +56,7 @@ export default function IyzicoCheckoutForm({ orderNumber, content, paymentPageUr
       const current = await mutateJson<{ orderNumber: string }>("/checkout/pending-payment/resume", "POST", { orderNumber });
       if (current.orderNumber !== orderNumber) throw new Error();
       // A full document restores a clean iyziInit singleton. Never POST /checkout again.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       location.assign("/odeme?resume=" + encodeURIComponent(orderNumber));
     } catch { setState("closed"); }
   }
@@ -74,7 +76,7 @@ export default function IyzicoCheckoutForm({ orderNumber, content, paymentPageUr
         <a className="btn btn-secondary" referrerPolicy="no-referrer" href={paymentPageUrl}>iyzico ödeme sayfasında devam et</a>}
       {(state === "timeout" || state === "closed") && <button type="button" className="btn btn-secondary" onClick={retry}>Durumu kontrol et ve tekrar dene</button>}
       <a href={"/siparis-sonucu?success=pending&order=" + encodeURIComponent(orderNumber)}>Sipariş durumunu kontrol et</a>
-      <a href="/sepet">Sepete dön</a>
+      <Link href="/sepet">Sepete dön</Link>
     </div>
   </section>;
 }

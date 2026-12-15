@@ -2,7 +2,8 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import { apiFetchJson } from "@/lib/api";
+import StorefrontProductImage from "@/components/storefront-product-image";
+import { ApiError, apiFetchJson } from "@/lib/api";
 import type { CartResponse, CustomerAddress, CustomerProfile, PendingPaymentInfo } from "@/lib/types";
 import CheckoutForm from "./checkout-form";
 import PendingPaymentResume from "./pending-payment-resume";
@@ -32,14 +33,12 @@ function parseSelectedLines(selected?: string) {
 async function getCustomer(): Promise<CustomerProfile | null> {
   try {
     return await apiFetchJson<CustomerProfile>("/auth/me");
-  } catch {
-    return null;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) return null;
+    throw err;
   }
 }
 
-// bkz. kullanıcı isteği: "adresi kayıtlı ise teslimat bilgileri kısmı
-// direkt dolu olarak gelsin" - kayıtlı adreslerden varsayılan olanı (yoksa
-// ilkini) teslimat formunu önceden doldurmak için kullanılır.
 // bkz. satın alma denetimi PF-3: bu oturumun/müşterinin hâlâ devam
 // ettirilebilir bekleyen ödemesi (yoksa ya da API cevap vermezse null).
 async function getPendingPayment(): Promise<PendingPaymentInfo | null> {
@@ -51,24 +50,16 @@ async function getPendingPayment(): Promise<PendingPaymentInfo | null> {
   }
 }
 
-async function getDefaultAddress(): Promise<CustomerAddress | null> {
-  try {
-    const addresses = await apiFetchJson<CustomerAddress[]>("/addresses");
-    if (addresses.length === 0) return null;
-    return addresses.find((a) => a.isDefault) ?? addresses[0]!;
-  } catch {
-    return null;
-  }
-}
-
 // checkout.php'nin misafir (üyeliksiz) sipariş desteğinin karşılığı - giriş
 // zorunlu değil, CheckoutForm oturum yoksa e-posta alanını da ister
 // (bkz. checkout-form.tsx, checkout.service.ts resolveCustomerId).
 export default async function CheckoutPage({ searchParams }: Props) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const { selected, resume } = await searchParams;
-  const customer = await getCustomer();
-  const defaultAddress = customer ? await getDefaultAddress() : null;
+  const customer = await getCustomer().catch(() => undefined);
+  if (customer === undefined) return <main className="form-card" role="alert">Hesap bilgileri yüklenemedi. <Link href="/odeme">Tekrar dene</Link></main>;
+  const addresses = customer ? await apiFetchJson<CustomerAddress[]>("/addresses").catch(() => null) : [];
+  const defaultAddress = addresses?.find(a => a.isDefault) ?? addresses?.[0] ?? null;
 
   const [cart, pendingPayment] = await Promise.all([
     apiFetchJson<CartResponse>(selected ? `/cart?selected=${encodeURIComponent(selected)}` : "/cart"),
@@ -155,22 +146,26 @@ export default async function CheckoutPage({ searchParams }: Props) {
             <CheckoutForm
               nonce={nonce}
               isGuest={!customer}
+              profile={customer}
+              addresses={addresses}
               defaultAddress={defaultAddress}
               selectedLines={selectedLines}
               cartSignature={cartSignature}
             />
 
-            <div className="cart-summary">
-              <h3>Sipariş Özeti</h3>
+            <details className="cart-summary payment-summary" open>
+              <summary>Sipariş özeti · {total.toLocaleString("tr-TR", {minimumFractionDigits:2})} ₺</summary>
               {cart.items.map((item) => (
                 <div key={`${item.productId}:${item.variantId ?? 0}`} className="summary-row">
-                  <span>
+                  <span className="pay-product">
+                    <StorefrontProductImage loading="lazy" src={item.image ?? ""} alt="" />
                     {item.productName}
-                    {item.variantLabel ? ` (${item.variantLabel})` : ""} x{item.quantity}
+                    {item.variantLabel ? ` (${item.variantLabel})` : ""} · {item.packageUnits && item.packageUnits > 1 ? (item.quantity+" paket · "+item.quantity*item.packageUnits+" parça") : item.quantity+" adet"}
                   </span>
                   <span>{Number(item.lineTotal).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
                 </div>
               ))}
+              <div className="summary-row"><span>Ara toplam</span><span>{Number(cart.subtotal).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span></div>
               {cart.discountSource === "coupon" && cart.appliedCouponCode && discountAmount > 0 && (
                 <div className="summary-row coupon-discount-row">
                   <span>
@@ -216,7 +211,7 @@ export default async function CheckoutPage({ searchParams }: Props) {
                 <span>Toplam</span>
                 <span>{total.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</span>
               </div>
-            </div>
+            </details>
           </div>
           </div>
         </div>

@@ -13,7 +13,7 @@ import { recordOrphanedPayment } from "../accounting/accounting-outbox.repositor
 import { emailButton, emailDivider, emailHeading, emailProductRow, renderEmailLayout, sendMail } from "../../lib/mailer";
 import { escapeHtml } from "../../lib/escape-html";
 import type { CartLine } from "../cart/cart.types";
-import type { ShippingAddress } from "./checkout.schemas";
+import type { BillingAddress, ShippingAddress } from "./checkout.schemas";
 import { renderDistanceSalesContract, type ContractVendorBlock } from "./contract-template";
 import { classifyCheckoutFormResult, initializeCheckoutForm, retrieveCheckoutForm, verifyCheckoutFormSignature } from "./iyzico.client";
 import { findCampaignNameById } from "./campaign.repository";
@@ -76,6 +76,7 @@ export interface CheckoutPricingOptions {
 export interface CheckoutOptions extends CheckoutPricingOptions {
   // bkz. satın alma denetimi PF-8: sözleşmeyi kabul eden isteğin
   // User-Agent'ı; IP startCheckout'un buyerIp parametresidir (request.ip).
+  billingAddress?: BillingAddress;
   acceptanceUserAgent?: string;
 }
 
@@ -98,7 +99,8 @@ function assertPayableTotal(total: number) {
 // aynı anahtarla gelen tekrar sepeti yeniden hesaplamadan doğrulanabilir.
 // Yeni siparişte digest, doğrulanmış acceptanceState'ten hesaplanır (token
 // zaten bu duruma bağlı olduğu için ikisi aynı değerdir).
-function checkoutRequestHash(acceptanceDigest: string, orderNote: string | undefined) {
+function checkoutRequestHash(acceptanceDigest: string, orderNote: string | undefined, billing?: BillingAddress) {
+  if (billing) return checkoutPayloadDigest({ version: 3, acceptanceDigest, billing, orderNote: orderNote?.trim() || null });
   return checkoutPayloadDigest({ version: 2, acceptanceDigest, orderNote: orderNote?.trim() || null });
 }
 
@@ -389,7 +391,7 @@ export async function startCheckout(
     const replay = replayExistingCheckout(
       await findOrderByCheckoutIdempotencyKey(checkoutIdempotencyKey),
       customerContext.customerIdForTotals,
-      checkoutRequestHash(replayDigest, orderNote),
+      checkoutRequestHash(replayDigest, orderNote, options.billingAddress),
     );
     if (replay) return replay;
   }
@@ -464,7 +466,7 @@ export async function startCheckout(
   const customer = await findCustomerById(customerId);
   if (!customer) throw new Error("Müşteri bulunamadı");
 
-  const requestHash = checkoutRequestHash(checkoutPayloadDigest(acceptanceState), orderNote);
+  const requestHash = checkoutRequestHash(checkoutPayloadDigest(acceptanceState), orderNote, options.billingAddress);
   const existingCheckout = replayExistingCheckout(
     await findOrderByCheckoutIdempotencyKey(checkoutIdempotencyKey),
     customerId,
@@ -522,6 +524,7 @@ export async function startCheckout(
       contractAcceptedIp: buyerIp?.slice(0, 64),
       contractAcceptedUserAgent: normalizeAcceptanceUserAgent(options.acceptanceUserAgent),
       checkoutIdempotencyKey,
+      billingAddress: options.billingAddress ?? shippingAddress,
       checkoutRequestHash: requestHash,
     });
   } catch (err) {
@@ -561,6 +564,7 @@ export async function startCheckout(
   // işaretlenip müşteriye anlaşılır bir hata döndürülür - checkout.routes.ts
   // sadece PaymentInitError'ı 502 olarak yakalıyor, ham ağ hatası genel
   // "Sunucu hatası" 500'üne düşerdi.
+  const bill = options.billingAddress ?? shippingAddress;
   let iyzicoResult;
   try {
     iyzicoResult = await initializeCheckoutForm({
@@ -592,10 +596,10 @@ export async function startCheckout(
         address: `${shippingAddress.district}, ${shippingAddress.addressLine}`,
       },
       billingAddress: {
-        contactName: shippingAddress.fullName,
-        city: shippingAddress.city,
+        contactName: options.billingAddress?.company?.name ?? bill.fullName,
+        city: bill.city,
         country: "Turkey",
-        address: `${shippingAddress.district}, ${shippingAddress.addressLine}`,
+        address: `${bill.district}, ${bill.addressLine}`,
       },
       basketItems: items.map((item) => ({
         id: item.paymentItemRef,
