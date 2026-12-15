@@ -477,6 +477,18 @@ export interface VendorProduct {
   updatedAt: string;
 }
 
+// bkz. API vendor-products.review.ts: bireysel satıcıda onaylanmış ürünün
+// denetlenen içeriği (ad, marka, kategori, açıklama, özellikler, görseller,
+// %30'u aşan fiyat değişikliği) değişince ürün yeniden onaya düşer; ürün
+// düzenleme / görsel / video yanıtları bunu bu alanlarla bildirir.
+export interface ProductReReviewFields {
+  reReviewRequired?: boolean;
+  reReviewStatus?: "pending" | "draft";
+  reReviewMessage?: string;
+  // Görsel uçlarında: ürünün yeni durumu (yalnız yeniden incelemeye düştüyse).
+  productStatus?: VendorProduct["status"];
+}
+
 export interface VendorProductImage {
   id: number;
   productId: number;
@@ -1270,6 +1282,8 @@ export interface AdminProductRow {
   status: "draft" | "pending" | "active" | "inactive" | "rejected";
   viewCount: number;
   createdAt: string;
+  // Daha önce yayınlanmış ürün onay bekliyorsa: değişiklik sonrası yeniden inceleme.
+  firstPublishedAt?: string | null;
   vendorId: number;
   vendorStoreName: string;
   vendorSlug: string;

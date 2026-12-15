@@ -47,9 +47,12 @@ import {
   listVendorProducts,
   MAX_PRODUCT_IMAGES,
   setPrimaryProductImage,
+  setVendorProductVideo,
   updateProductVariant,
   updateVendorProduct,
+  updateVendorProductWithReview,
 } from "./vendor-products.repository";
+import { moderatedChangeReasons, reReviewResponseFields, reReviewStatus, type ModeratedProductPatch } from "./vendor-products.review";
 import {
   createProductSchema,
   createVariantSchema,
@@ -347,6 +350,19 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     }
 
 
+    // bkz. vendor-products.review.ts: bireysel satıcı yalnız yayındaki
+    // (onaylanmış) bir ürünü durdurabilir. Önceden taslak/onay bekleyen ürün
+    // "pasif"e alınıp oradan onaysız "aktif"e çekilebiliyordu (pasiften
+    // aktife dönüş istisnası yalnız daha önce onaylanmış ürün içindir).
+    if (input.status === "inactive" && current.status !== "active" && current.status !== "inactive") {
+      const vendor = await findVendorById(request.session.vendorId!);
+      if (vendor?.vendorType === "individual") {
+        return reply.status(403).send({
+          error: { code: "individual_pause_requires_live", message: "Yalnızca yayındaki bir ürünü pasife alabilirsiniz. Ürünü yayına almak için 'Onaya Gönder'i kullanın." },
+        });
+      }
+    }
+
     // bkz. olay: 2026-08-02 - bireysel satıcı bir ürünü taslak/reddedildi/
     // onay bekliyor durumundan doğrudan "aktif"e çekemez, admin onayından
     // geçmesi gerekir (bkz. POST handler'daki aynı gerekçe). Daha önce
@@ -472,18 +488,50 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       heightCm: input.heightCm?.toFixed(1),
       lengthCm: input.lengthCm?.toFixed(1),
     };
-    let updated;
+    // bkz. vendor-products.review.ts: bireysel satıcıda onaylanmış ürünün
+    // denetlenen içeriği değişirse ürün, değişiklikle aynı UPDATE'te yeniden
+    // incelemeye düşer. Karar, kilitli (güncel) satıra göre verilir.
+    const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+    const moderatedPatch: ModeratedProductPatch = {
+      name: cleanName,
+      brand: cleanBrand,
+      categoryId: input.categoryId,
+      description: cleanDesc,
+      attributes: input.attributes,
+      condition: input.condition,
+      isSecondHand: isSecondHandOverride,
+      hasDefect: input.hasDefect,
+      defectDescription: productPatch.defectDescription,
+      basePrice: input.basePrice,
+      compareAtPrice: input.compareAtPrice,
+    };
+    const writeProduct = async (patch: typeof productPatch) => {
+      if (vendorType !== "individual") {
+        const row = await updateVendorProduct(request.session.vendorId!, id, patch);
+        return row ? { product: row, reReviewStatus: null } : null;
+      }
+      return updateVendorProductWithReview(request.session.vendorId!, id, patch, (locked) =>
+        reReviewStatus({
+          vendorType,
+          currentStatus: locked.status,
+          requestedStatus: input.status,
+          reasons: moderatedChangeReasons(locked, { ...moderatedPatch, slug: patch.slug }),
+        }),
+      );
+    };
+    let written;
     try {
-      updated = await updateVendorProduct(request.session.vendorId!, id, productPatch);
+      written = await writeProduct(productPatch);
     } catch (err) {
       // bkz. PL-10: kontrol ile UPDATE arasındaki yarışta bir kez yeni son ek.
       if (!slugPatch || !isProductSlugUniqueViolation(err)) throw err;
       slugPatch = withSlugSuffix(input.slug!);
-      updated = await updateVendorProduct(request.session.vendorId!, id, { ...productPatch, slug: slugPatch });
+      written = await writeProduct({ ...productPatch, slug: slugPatch });
     }
-    if (!updated) {
+    if (!written) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }
+    const { product: updated, reReviewStatus: reReview } = written;
     // bkz. denetim raporu: "301 yönlendirmeleri" - eski bağlantı kırılmasın.
     // (Kayıt artık güncelleme BAŞARILI olduktan sonra yazılır; önceden
     // reddedilen bir PATCH bile slug geçmişine satır ekleyebiliyordu.)
@@ -495,7 +543,8 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     // bkz. denetim raporu madde 17: "Favori ürün fiyat düştüğünde bildirim" -
     // yanıt süresini etkilemesin diye await edilmez (ateşle-unut, bkz.
     // incrementProductViewCount ile aynı desen).
-    if (current && input.basePrice !== undefined && input.basePrice < Number(current.basePrice)) {
+    // Yeniden incelemeye düşen ürün sitede görünmüyor - bildirim linki boşa çıkardı.
+    if (current && !reReview && updated.status === "active" && input.basePrice !== undefined && input.basePrice < Number(current.basePrice)) {
       notifyFavoritersOfPriceDrop(id, updated.name, updated.slug).catch(() => {});
     }
     // bkz. denetim raporu madde 17: "Takip edilen mağaza yeni ürün
@@ -507,7 +556,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       if (vendor) notifyFollowersOfNewProduct(vendor.id, vendor.storeName, updated.name, updated.slug).catch(() => {});
     }
 
-    return reply.send(updated);
+    return reply.send({ ...updated, ...reReviewResponseFields(reReview) });
   });
 
   app.delete("/vendor/products/:id", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
@@ -576,15 +625,20 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     try {
       const url = await saveProductImage(request.session.vendorId!, buffer, file.mimetype);
       storedUrl = url;
-      const image = await insertProductImageWithinCap(id, url, isDefectPhoto ?? false);
-      if (!image) {
+      // bkz. vendor-products.review.ts: bireysel satıcıda yeni görsel ürünü
+      // görselle aynı transaction'da yeniden incelemeye düşürür.
+      const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+      const inserted = await insertProductImageWithinCap(id, url, isDefectPhoto ?? false, { vendorType });
+      if (!inserted) {
         await deleteObject(url);
         storedUrl = null;
         return reply.status(409).send({ error: { message: imageCapMessage } });
       }
-      // bkz. listeleme denetimi PL-7: arama dokümanındaki vitrin görseli tazelensin.
+      const { reReviewStatus: reReview, ...image } = inserted;
+      // bkz. listeleme denetimi PL-7: arama dokümanındaki vitrin görseli tazelensin
+      // (yeniden incelemeye düşen ürün aynı senkronla aramadan gizlenir).
       syncProductToIndexInBackground(id, "görsel yükleme");
-      return reply.status(201).send(image);
+      return reply.status(201).send({ ...image, ...reReviewResponseFields(reReview), ...(reReview ? { productStatus: reReview } : {}) });
     } catch (err) {
       if (storedUrl) await deleteObject(storedUrl);
       if (err instanceof InvalidImageError) {
@@ -613,14 +667,17 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
           });
         }
       }
-      await deleteProductImageById(image.id);
+      // bkz. vendor-products.review.ts: bireysel satıcıda görsel silme ürünü
+      // silmeyle aynı transaction'da yeniden incelemeye düşürür.
+      const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+      const reReview = await deleteProductImageById(image.id, { productId: id, vendorType });
       // bkz. listeleme denetimi PL-7: dosya aşağıda silindiği için arama
       // dokümanı eski URL'yi tutarsa küçük resim kırılıyordu.
       syncProductToIndexInBackground(id, "görsel silme");
       // S3/local orphan temizliği (best-effort) - bkz. güvenlik denetimi C1:
       // yalnızca bu satıcının yüklediği ve başka satırın kullanmadığı dosya.
       deleteUnreferencedMedia([image.url], productMediaPrefixes(request.session.vendorId!)).catch(() => {});
-      return reply.send({ ok: true });
+      return reply.send({ ok: true, ...reReviewResponseFields(reReview), ...(reReview ? { productStatus: reReview } : {}) });
     },
   );
 
@@ -797,9 +854,18 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       const url = await saveVideo(`videos/${request.session.vendorId}`, buffer, file.mimetype);
       storedUrl = url;
       // Elle yüklenen video yapay zekâ etiketi taşımaz (bkz. products.video_ai_generated).
-      const updated = await updateVendorProduct(request.session.vendorId!, id, { videoUrl: url, videoAiGenerated: false });
+      // bkz. vendor-products.review.ts: bireysel satıcıda yeni video ürünü
+      // aynı transaction'da yeniden incelemeye düşürür.
+      const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+      const written = await setVendorProductVideo(request.session.vendorId!, id, url, vendorType);
+      if (!written) {
+        await deleteObject(url);
+        storedUrl = null;
+        return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+      }
       if (previousVideo && previousVideo !== url) deleteObject(previousVideo).catch(() => {}); // eski videoyu temizle
-      return reply.status(201).send(updated);
+      if (written.reReviewStatus) syncProductToIndexInBackground(id, "video yükleme");
+      return reply.status(201).send({ ...written.product, ...reReviewResponseFields(written.reReviewStatus) });
     } catch (err) {
       if (storedUrl) await deleteObject(storedUrl);
       if (err instanceof InvalidVideoError) {

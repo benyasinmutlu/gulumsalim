@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   findVendorProduct: vi.fn(),
   updateVendorProduct: vi.fn(),
+  updateVendorProductWithReview: vi.fn(),
   listProductVariants: vi.fn(async () => []),
   hasDefectPhoto: vi.fn(async () => true),
   findVendorById: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock("./vendor-products.repository", () => ({
   setPrimaryProductImage: vi.fn(),
   updateProductVariant: vi.fn(),
   updateVendorProduct: mocks.updateVendorProduct,
+  updateVendorProductWithReview: mocks.updateVendorProductWithReview,
 }));
 vi.mock("./vendor.repository", () => ({ findVendorById: mocks.findVendorById }));
 vi.mock("../catalog/product-moderation.repository", () => ({ isProductUnderAdminTakedown: mocks.isProductUnderAdminTakedown }));
@@ -75,6 +77,14 @@ describe("PATCH /vendor/products/:id moderation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.updateVendorProduct.mockImplementation(async (_vendorId: number, _id: number, data: object) => ({ ...product, ...data }));
+    // Bireysel satıcı düzenlemesi kilitli satıra göre karar veren yoldan yazılır.
+    mocks.updateVendorProductWithReview.mockImplementation(
+      async (_vendorId: number, _id: number, data: object, decide: (locked: object) => string | null) => {
+        const locked = await mocks.findVendorProduct();
+        const reReviewStatus = decide(locked);
+        return { product: { ...locked, ...data, ...(reReviewStatus ? { status: reReviewStatus } : {}) }, reReviewStatus };
+      },
+    );
   });
 
   it.each([
@@ -100,7 +110,8 @@ describe("PATCH /vendor/products/:id moderation", () => {
     const app = await buildApp();
     const response = await app.inject({ method: "PATCH", url: "/vendor/products/55", payload: { status: "pending" } });
     expect(response.statusCode).toBe(200);
-    expect(mocks.updateVendorProduct).toHaveBeenCalledWith(7, 55, expect.objectContaining({ status: "pending" }));
+    expect(mocks.updateVendorProductWithReview).toHaveBeenCalledWith(7, 55, expect.objectContaining({ status: "pending" }), expect.any(Function));
+    expect(response.json().status).toBe("pending");
     await app.close();
   });
 
