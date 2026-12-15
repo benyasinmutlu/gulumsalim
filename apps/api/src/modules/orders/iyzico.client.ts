@@ -11,7 +11,8 @@ const iyzipay = new Iyzipay({
 export interface CheckoutFormInitResult {
   status: string;
   token: string;
-  checkoutFormContent: string;
+  checkoutFormContent?: string;
+  errorCode?: string;
   paymentPageUrl?: string;
   errorMessage?: string;
 }

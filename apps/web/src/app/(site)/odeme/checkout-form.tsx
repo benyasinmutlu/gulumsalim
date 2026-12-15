@@ -8,8 +8,7 @@ import IyzicoCheckoutForm from "./iyzico-checkout-form";
 
 interface CheckoutResult {
   orderNumber: string;
-  checkoutFormContent: string;
-  paymentPageUrl?: string;
+  paymentPageUrl: string;
 }
 
 interface ContractPreviewResult {
@@ -81,6 +80,7 @@ function clearAttempt(digest: string) {
 // anahtarla tekrar, yeni sipariş açmadan aynı formu döndürür.
 function needsNewAttempt(err: unknown): boolean {
   if (!(err instanceof ClientApiError)) return false;
+  if (err.code === "payment_init_failed") return true;
   if (err.status < 400 || err.status >= 500) return false;
   if (err.status === 429) return false;
   return err.code !== "checkout_in_progress";
@@ -93,13 +93,11 @@ const FIELD_LIMITS = { fullName: 100, city: 50, district: 50, addressLine: 300, 
 // direkt dolu olarak gelsin" - form yine tamamen düzenlenebilir kalır,
 // sadece varsayılan değerler kayıtlı adresten gelir.
 export default function CheckoutForm({
-  nonce,
   isGuest,
   defaultAddress, profile, addresses,
   selectedLines,
   cartSignature,
 }: {
-  nonce?: string;
   isGuest: boolean;
   profile: CustomerProfile | null;
   addresses: CustomerAddress[] | null;
@@ -278,16 +276,8 @@ export default function CheckoutForm({
     await submitCheckout(false);
   }
 
-  if (result) {
-    return (
-      <div className="form-card">
-        <p style={{ marginBottom: "1rem" }}>
-          Sipariş No: <strong>{result.orderNumber}</strong> — ödemeyi tamamlamak için aşağıdaki formu kullanın.
-        </p>
-        <IyzicoCheckoutForm orderNumber={result.orderNumber} paymentPageUrl={result.paymentPageUrl} content={result.checkoutFormContent} nonce={nonce} />
-      </div>
-    );
-  }
+  if (result) return <IyzicoCheckoutForm {...result} />;
+
 
   return (
     <form className="form-card" onSubmit={handleSubmit}>
@@ -459,7 +449,7 @@ export default function CheckoutForm({
 
       {error && <p className="error-text">{error}</p>}
       <button className="btn btn-primary btn-block" type="submit" disabled={loading || !contractAccepted}>
-        {loading ? "Yönlendiriliyor..." : "Ödemeye Geç"}
+        {loading ? "Ödeme hazırlanıyor…" : "Siparişi Onayla ve Öde"}
       </button>
 
       <Modal open={contractModalOpen} onClose={() => setContractModalOpen(false)} title="Mesafeli Satış Sözleşmesi">

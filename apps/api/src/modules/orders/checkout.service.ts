@@ -1,4 +1,4 @@
-import { checkoutPresentation, readPresentation } from "./checkout-presentation";
+import { hostedUrl, readPresentation } from "./checkout-presentation";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import type { FastifyInstance } from "fastify";
@@ -49,7 +49,9 @@ export { InsufficientStockError };
 
 export class EmptyCartError extends Error {}
 export class UnavailableItemsError extends Error {}
-export class PaymentInitError extends Error {}
+export class PaymentInitError extends Error {
+  constructor(message: string, readonly reason = "transport") { super(message); }
+}
 export class GuestEmailRequiredError extends Error {}
 export class EmailBelongsToAccountError extends Error {}
 export class InvalidContractAcceptanceError extends Error {}
@@ -182,7 +184,9 @@ function replayExistingCheckout(
   if (existing.paymentStatus !== "pending") throw new CheckoutAttemptClosedError();
   if (existing.checkoutFormContent) {
     if (now - existing.createdAt.getTime() > CHECKOUT_FORM_RESUME_WINDOW_MS) throw new CheckoutAttemptClosedError();
-    return { orderNumber: existing.orderNumber, ...readPresentation(existing.checkoutFormContent) };
+    const paymentPageUrl = readPresentation(existing.checkoutFormContent, existing.paymentRef);
+    if (!paymentPageUrl) throw new PaymentInitError("Bu oturumda yönlendirme bağlantısı yok. Sipariş durumunu kontrol edin.", "legacy");
+    return { orderNumber: existing.orderNumber, paymentPageUrl };
   }
   throw new CheckoutInProgressError();
 }
@@ -618,19 +622,17 @@ export async function startCheckout(
     throw new PaymentInitError("Ödeme sağlayıcısına ulaşılamadı, lütfen birazdan tekrar deneyin");
   }
 
-  if (iyzicoResult.status !== "success") {
+  const paymentPageUrl = hostedUrl(iyzicoResult?.paymentPageUrl, iyzicoResult?.token);
+  if (iyzicoResult?.status !== "success" || !paymentPageUrl) {
     await markOrderPaymentFailed(order.id);
-    throw new PaymentInitError(iyzicoResult.errorMessage ?? "Ödeme başlatılamadı");
-  }
-
-  const view = checkoutPresentation(iyzicoResult.checkoutFormContent ?? "", iyzicoResult.paymentPageUrl);
-  if (!iyzicoResult.token || (!view.checkoutFormContent.trim() && !view.paymentPageUrl)) {
-    await markOrderPaymentFailed(order.id);
-    throw new PaymentInitError("Ödeme formu alınamadı. Lütfen daha sonra tekrar deneyin.");
+    const code = String(iyzicoResult?.errorCode ?? "");
+    const reason = iyzicoResult?.status !== "success" ? (/^\d{1,8}$/.test(code) ? "provider_"+code : "provider_error")
+      : !iyzicoResult.token ? "missing_token" : "invalid_hosted_url";
+    throw new PaymentInitError("iyzico ödeme sayfası başlatılamadı. Lütfen tekrar deneyin.", reason);
   }
   await setOrderCheckoutPaymentData(order.id, iyzicoResult.token,
-    view.paymentPageUrl ? JSON.stringify(view) : view.checkoutFormContent);
-  return { orderNumber: order.orderNumber, ...view };
+    JSON.stringify({ checkoutFormContent: "", paymentPageUrl }));
+  return { orderNumber: order.orderNumber, paymentPageUrl };
 }
 
 // bkz. satın alma denetimi PF-1: ödeme sonucu üç durumludur. "pending",

@@ -51,25 +51,25 @@ type ResultView = "paid" | "pending" | "failed" | "locked";
 // GERÇEK ödeme durumundan seçilir (yalnız URL'deki success bayrağından
 // değil). success=pending: ödeme dönüşü kesin sonuç alamadı ya da işlenirken
 // hata oldu - sipariş "pending" bekletiliyor, mutabakat tekrar soracak.
-function resolveView(lookup: OrderLookup, success: string | undefined, hasAccess: boolean, hasOrder: boolean): ResultView {
+function resolveView(lookup: OrderLookup, hasAccess: boolean, hasOrder: boolean): ResultView {
   if (lookup.state === "found") {
     const paymentStatus = lookup.order.paymentStatus;
     if (paymentStatus === "paid" || paymentStatus === "refunded") return "paid";
     if (paymentStatus === "pending") return "pending";
     if (paymentStatus === "failed") return "failed";
-    return success === "true" ? "paid" : success === "false" ? "failed" : "pending";
+    return "pending";
   }
-  if (lookup.state === "unavailable") return success === "false" ? "failed" : "pending";
+  if (lookup.state === "unavailable") return "pending";
   // Erişim anahtarı adresten silindikten sonra yenilenen sayfa (PF-11):
   // siparişi gösteremeyiz ama "başarısız" da diyemeyiz.
   if (hasOrder && !hasAccess) return "locked";
-  return success === "true" || success === "pending" ? "pending" : "failed";
+  return hasOrder ? "pending" : "locked";
 }
 
 export default async function OrderResultPage({ searchParams }: Props) {
-  const { order: orderNumber, success, access } = await searchParams;
+  const { order: orderNumber, access } = await searchParams;
   const lookup = orderNumber ? await getOrder(orderNumber, access) : { state: "missing" as const };
-  const view = resolveView(lookup, success, Boolean(access), Boolean(orderNumber));
+  const view = resolveView(lookup, Boolean(access), Boolean(orderNumber));
   const retryHref = `/siparis-sonucu?order=${encodeURIComponent(orderNumber ?? "")}&success=pending${access ? `&access=${encodeURIComponent(access)}` : ""}`;
 
   return (

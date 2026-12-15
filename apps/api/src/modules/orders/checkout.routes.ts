@@ -199,7 +199,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
       // /payment-callback'te temizlenir (bkz. checkout.service.ts
       // handlePaymentCallback). Böylece ödeme başarısız olursa müşteri
       // sepetini kaybetmeden tekrar deneyebilir.
-      return reply.send(result);
+      return reply.header("Cache-Control", "private, no-store").send(result);
     } catch (err) {
       if (err instanceof EmptyCartError) {
         return reply.status(400).send({ error: { message: "Sepetiniz boş" } });
@@ -243,7 +243,8 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
         return reply.status(429).send({ error: { code: "too_many_pending_orders", message: "Ödemesi tamamlanmamış çok sayıda siparişiniz var. Bekleyen ödemenizi tamamlayın veya birkaç dakika sonra tekrar deneyin." } });
       }
       if (err instanceof PaymentInitError) {
-        return reply.status(502).send({ error: { message: err.message } });
+        request.log.warn({ reason: err.reason }, "iyzico checkout unavailable");
+        return reply.status(502).send({ error: { code: err.reason === "legacy" ? "payment_unavailable" : "payment_init_failed", message: err.message } });
       }
       if (couponErrorReply(reply, err)) return;
       throw err;
@@ -319,7 +320,9 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
     if (!pending?.checkoutFormContent) {
       return reply.status(404).send({ error: { message: "Devam ettirilebilecek bekleyen bir ödemeniz bulunamadı" } });
     }
-    return reply.send({ orderNumber: pending.orderNumber, ...readPresentation(pending.checkoutFormContent) });
+    const paymentPageUrl = readPresentation(pending.checkoutFormContent, pending.paymentRef);
+    if (!paymentPageUrl) return reply.status(409).send({ error: { code: "payment_unavailable", message: "Bu oturumun güvenli ödeme bağlantısı yok. Sipariş durumunu kontrol edin." } });
+    return reply.header("Cache-Control", "private, no-store").send({ orderNumber: pending.orderNumber, paymentPageUrl });
   });
 
   app.get("/orders", { preHandler: app.requireCustomer }, async (request, reply) => {

@@ -491,7 +491,7 @@ describe("startCheckout contract gate", () => {
         orderNumber: "GS1",
         paymentStatus: "pending",
         checkoutRequestHash: storedRequestHash(),
-        checkoutFormContent: "<form></form>",
+        paymentRef: "tok", checkoutFormContent: JSON.stringify({ paymentPageUrl: "https://sandbox-cpp.iyzipay.com/?token=tok" }),
         createdAt: new Date(),
         ...overrides,
       };
@@ -504,7 +504,7 @@ describe("startCheckout contract gate", () => {
       vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(existingAttempt() as never);
       const reserve = vi.fn(async () => undefined);
 
-      await expect(runCheckout(reserve)).resolves.toEqual({ orderNumber: "GS1", checkoutFormContent: "<form></form>" });
+      await expect(runCheckout(reserve)).resolves.toEqual({ orderNumber: "GS1", paymentPageUrl: "https://sandbox-cpp.iyzipay.com/?token=tok" });
       expect(reserve).not.toHaveBeenCalled();
       expect(createOrder).not.toHaveBeenCalled();
     });
@@ -518,7 +518,7 @@ describe("startCheckout contract gate", () => {
       vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(existingAttempt() as never);
       const reserve = vi.fn(async () => undefined);
 
-      await expect(runCheckout(reserve)).resolves.toEqual({ orderNumber: "GS1", checkoutFormContent: "<form></form>" });
+      await expect(runCheckout(reserve)).resolves.toEqual({ orderNumber: "GS1", paymentPageUrl: "https://sandbox-cpp.iyzipay.com/?token=tok" });
       expect(hydrateCart).not.toHaveBeenCalled();
       expect(reserve).not.toHaveBeenCalled();
       expect(createOrder).not.toHaveBeenCalled();
@@ -558,7 +558,7 @@ describe("startCheckout contract gate", () => {
     vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
     vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(null as never);
     vi.mocked(createOrder).mockResolvedValue({ order: { id: 9, orderNumber: "GS9" }, items: [] } as never);
-    vi.mocked(initializeCheckoutForm).mockResolvedValue({ status: "success", token: "tok", checkoutFormContent: "<form></form>" } as never);
+    vi.mocked(initializeCheckoutForm).mockResolvedValue({ status: "success", token: "tok", paymentPageUrl: "https://sandbox-cpp.iyzipay.com/?token=tok" } as never);
     const token = createContractAcceptanceToken({
       version: 1,
       sessionBinding: "session-binding",
@@ -596,7 +596,7 @@ describe("startCheckout contract gate", () => {
       "checkout-key-123456789",
       async () => undefined,
       { acceptanceUserAgent: "Mozilla/5.0\r\nX-Test: 1" },
-    )).resolves.toEqual({ orderNumber: "GS9", checkoutFormContent: "<form></form>" });
+    )).resolves.toEqual({ orderNumber: "GS9", paymentPageUrl: "https://sandbox-cpp.iyzipay.com/?token=tok" });
 
     expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
       contractAcceptedIp: "203.0.113.7",
@@ -624,7 +624,7 @@ describe("startCheckout contract gate", () => {
     vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
     vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(null as never);
     vi.mocked(createOrder).mockResolvedValue({ order: { id: 9, orderNumber: "GS9" }, items: [] } as never);
-    vi.mocked(initializeCheckoutForm).mockResolvedValue({ status: "success", token: "tok", checkoutFormContent: "<form></form>" } as never);
+    vi.mocked(initializeCheckoutForm).mockResolvedValue({ status: "success", token: "tok", paymentPageUrl: "https://sandbox-cpp.iyzipay.com/?token=tok" } as never);
     const { contractAcceptanceToken: token } = await previewContract(
       undefined, [{ productId: 11, variantId: 101, quantity: 1 }], address,
       "12345678901", "session-binding", "guest@example.com",
@@ -644,7 +644,7 @@ describe("startCheckout contract gate", () => {
       "checkout-key-123456789",
       async () => undefined,
       { acceptanceUserAgent: "Mozilla/5.0\r\nX-Test: 1" },
-    )).resolves.toEqual({ orderNumber: "GS9", checkoutFormContent: "<form></form>" });
+    )).resolves.toEqual({ orderNumber: "GS9", paymentPageUrl: "https://sandbox-cpp.iyzipay.com/?token=tok" });
 
     expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
       contractAcceptedIp: "203.0.113.7",

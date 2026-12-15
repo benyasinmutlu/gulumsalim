@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import StorefrontProductImage from "@/components/storefront-product-image";
 import { ApiError, apiFetchJson } from "@/lib/api";
 import type { CartResponse, CustomerAddress, CustomerProfile, PendingPaymentInfo } from "@/lib/types";
@@ -54,7 +53,6 @@ async function getPendingPayment(): Promise<PendingPaymentInfo | null> {
 // zorunlu değil, CheckoutForm oturum yoksa e-posta alanını da ister
 // (bkz. checkout-form.tsx, checkout.service.ts resolveCustomerId).
 export default async function CheckoutPage({ searchParams }: Props) {
-  const nonce = (await headers()).get("x-nonce") ?? undefined;
   const { selected, resume } = await searchParams;
   const customer = await getCustomer().catch(() => undefined);
   if (customer === undefined) return <main className="form-card" role="alert">Hesap bilgileri yüklenemedi. <Link href="/odeme">Tekrar dene</Link></main>;
@@ -75,7 +73,7 @@ export default async function CheckoutPage({ searchParams }: Props) {
           <div className="container-hero">
             <div className="checkout-inner">
               <h1 className="page-title">Ödeme</h1>
-              <PendingPaymentResume pending={pendingPayment} nonce={nonce} auto={resume === pendingPayment.orderNumber} />
+              <PendingPaymentResume pending={pendingPayment} auto={resume === pendingPayment.orderNumber} />
               <p style={{ marginTop: "1rem" }}>
                 <Link href="/sepet">Sepete dön</Link>
               </p>
@@ -129,7 +127,7 @@ export default async function CheckoutPage({ searchParams }: Props) {
             </div>
           )}
 
-          {pendingPayment && <PendingPaymentResume pending={pendingPayment} nonce={nonce} compact />}
+          {pendingPayment && <PendingPaymentResume pending={pendingPayment} compact />}
 
           {cart.heldLines && cart.heldLines.length > 0 && (
             <div className="cart-stock-notice">
@@ -144,7 +142,6 @@ export default async function CheckoutPage({ searchParams }: Props) {
 
           <div className="checkout-grid">
             <CheckoutForm
-              nonce={nonce}
               isGuest={!customer}
               profile={customer}
               addresses={addresses}
