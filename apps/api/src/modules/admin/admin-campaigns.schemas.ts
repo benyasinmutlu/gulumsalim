@@ -14,16 +14,26 @@ const campaignFieldSchemas = {
     startsAt: z.coerce.date().nullable().optional(),
     endsAt: z.coerce.date().nullable().optional(),
     isActive: z.coerce.boolean(),
-    // İndirimi kim karşılar: mağazayla anlaşmalı kampanya satıcıdan (varsayılan).
+    // İndirimi kim karşılar. Admin açıkça seçmezse kapsama göre belirlenir
+    // (bkz. defaultCampaignFundedBy).
     fundedBy: z.enum(["vendor", "platform"]),
 };
+
+type CampaignScope = z.infer<typeof scopeEnum>;
+
+// İş kuralı: yalnız mağaza kampanyası (scope 'vendor', mağazayla anlaşmalı)
+// satıcı finansmanlıdır; tüm site/kategori/ürün kampanyalarını admin aksini
+// seçmedikçe platform karşılar. Web formu da aynı varsayılanı gösterir.
+export function defaultCampaignFundedBy(scope: CampaignScope): "vendor" | "platform" {
+  return scope === "vendor" ? "vendor" : "platform";
+}
 
 const campaignFields = z.object({
   ...campaignFieldSchemas,
   scope: campaignFieldSchemas.scope.default("all"),
   value: campaignFieldSchemas.value.default(0),
   isActive: campaignFieldSchemas.isActive.default(true),
-  fundedBy: campaignFieldSchemas.fundedBy.default("vendor"),
+  fundedBy: campaignFieldSchemas.fundedBy.optional(),
 });
 
 function validateCompleteCampaign(input: z.infer<typeof campaignFields>, ctx: z.RefinementCtx) {
@@ -44,7 +54,9 @@ function validateCompleteCampaign(input: z.infer<typeof campaignFields>, ctx: z.
     }
 }
 
-export const campaignInputSchema = campaignFields.superRefine(validateCompleteCampaign);
+export const campaignInputSchema = campaignFields
+  .superRefine(validateCompleteCampaign)
+  .transform((input) => ({ ...input, fundedBy: input.fundedBy ?? defaultCampaignFundedBy(input.scope) }));
 export const createCampaignSchema = campaignInputSchema;
 // Zod 4 preserves defaults through `.partial()`. Build the patch schema from
 // the non-defaulted field definitions so omitted fields cannot silently reset

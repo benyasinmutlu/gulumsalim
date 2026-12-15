@@ -14,7 +14,7 @@ import { findVendorOrderItem, ShipmentProviderRegisteredError, updateVendorOrder
 
 // bkz. satıcı denetimi VB-5.
 export const PTT_REGISTERED_CANCEL_MESSAGE = "Bu kalem için PTT kaydı oluşturuldu; iptal için destek ile iletişime geçin";
-import { DEFAULT_COMMISSION_RATE, resolveCommissionRate } from "./commission";
+import { commissionRateForDelivery, DEFAULT_COMMISSION_RATE } from "./commission";
 import { orderItemDeliveredEvent } from "../accounting/accounting-events";
 import { formatKurus, toKurus } from "../accounting/accounting-money";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
@@ -205,26 +205,31 @@ async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: numb
       .returning();
     if (!updatedItem) throw new InvalidStatusTransitionError("Sipariş kalemi başka bir işlem tarafından güncellendi");
 
-    // Komisyon: satıcıya özel oran, yoksa ürünün (ya da üst) kategorisine
-    // göre tablo (bkz. commission.ts). Ürün sonradan silinmiş olabilir: o
-    // zaman varsayılan oran.
-    const parentCategories = alias(categories, "parent_categories");
-    const [rateRow] = await tx
-      .select({
-        vendorOverride: vendors.commissionRate,
-        categorySlug: categories.slug,
-        parentCategorySlug: parentCategories.slug,
-      })
-      .from(vendors)
-      .leftJoin(products, eq(products.id, updatedItem.productId))
-      .leftJoin(categories, eq(categories.id, products.categoryId))
-      .leftJoin(parentCategories, eq(parentCategories.id, categories.parentId))
-      .where(eq(vendors.id, vendorId))
-      .limit(1);
-    const { rate } = resolveCommissionRate({
-      vendorOverride: rateRow?.vendorOverride,
-      categorySlug: rateRow?.categorySlug,
-      parentCategorySlug: rateRow?.parentCategorySlug,
+    // Komisyon: sipariş anında kaleme donmuş oran (order_items.commission_rate,
+    // bkz. order.repository.ts createOrderOnce). Satıcı ürünü satıştan sonra
+    // düşük oranlı bir kategoriye taşıyarak komisyonu düşüremez. 0090 öncesi
+    // kalemlerde oran yoktur: satıcıya özel oran, yoksa ürünün (ya da üst)
+    // kategorisine göre tablo (bkz. commission.ts). Ürün sonradan silinmiş
+    // olabilir: o zaman varsayılan oran.
+    const rate = await commissionRateForDelivery(updatedItem.commissionRate, async () => {
+      const parentCategories = alias(categories, "parent_categories");
+      const [rateRow] = await tx
+        .select({
+          vendorOverride: vendors.commissionRate,
+          categorySlug: categories.slug,
+          parentCategorySlug: parentCategories.slug,
+        })
+        .from(vendors)
+        .leftJoin(products, eq(products.id, updatedItem.productId))
+        .leftJoin(categories, eq(categories.id, products.categoryId))
+        .leftJoin(parentCategories, eq(parentCategories.id, categories.parentId))
+        .where(eq(vendors.id, vendorId))
+        .limit(1);
+      return {
+        vendorOverride: rateRow?.vendorOverride,
+        categorySlug: rateRow?.categorySlug,
+        parentCategorySlug: rateRow?.parentCategorySlug,
+      };
     });
     // Satıcı finansmanlı kampanya payı hakediş brütünden düşülür; kupon
     // indirimi platformundur ve burada yoktur (bkz. order_items.campaign_discount).

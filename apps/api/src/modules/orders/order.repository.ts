@@ -13,6 +13,7 @@ import { CouponUsageLimitError } from "./coupon.service";
 import { createShipmentsForOrder } from "./shipment.repository";
 import { orderPaidEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
+import { commissionRateSnapshot } from "../vendors/commission";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -311,6 +312,35 @@ export async function fetchVendorsForCheckout(vendorIds: number[]) {
     .where(inArray(vendors.id, vendorIds));
 }
 
+// Kalemlerin komisyon oranı sipariş transaction'ı içinde, satın alma anındaki
+// satıcıya özel oran ve ürünün (ya da üst) kategorisine göre çözülüp
+// order_items.commission_rate'e dondurulur (bkz. commission.ts,
+// vendor-orders.service.ts markDeliveredAndCreditEarning). Teslimdeki
+// eski "bugünkü kategori" araması yalnız 0090 öncesi kalemler içindir.
+async function resolveOrderItemCommissionRatesTx(tx: Tx, items: CreateOrderItemInput[]): Promise<string[]> {
+  if (items.length === 0) return [];
+  const parentCategories = alias(categories, "parent_categories");
+  const vendorIds = [...new Set(items.map((item) => item.vendorId))];
+  const productIds = [...new Set(items.map((item) => item.productId))];
+  const vendorRows = await tx
+    .select({ id: vendors.id, commissionRate: vendors.commissionRate })
+    .from(vendors)
+    .where(inArray(vendors.id, vendorIds));
+  const productRows = await tx
+    .select({ id: products.id, categorySlug: categories.slug, parentCategorySlug: parentCategories.slug })
+    .from(products)
+    .leftJoin(categories, eq(categories.id, products.categoryId))
+    .leftJoin(parentCategories, eq(parentCategories.id, categories.parentId))
+    .where(inArray(products.id, productIds));
+  const vendorOverride = new Map(vendorRows.map((row) => [row.id, row.commissionRate]));
+  const productCategory = new Map(productRows.map((row) => [row.id, row]));
+  return items.map((item) => commissionRateSnapshot({
+    vendorOverride: vendorOverride.get(item.vendorId),
+    categorySlug: productCategory.get(item.productId)?.categorySlug,
+    parentCategorySlug: productCategory.get(item.productId)?.parentCategorySlug,
+  }));
+}
+
 // Sipariş + kalemleri tek transaction'da yazılır: ya hepsi ya hiçbiri -
 // yarım kalmış bir sipariş (kalemsiz veya kısmi kalemli) asla oluşamaz.
 async function createOrderOnce(data: CreateOrderInput) {
@@ -340,9 +370,10 @@ async function createOrderOnce(data: CreateOrderInput) {
       .returning();
     if (!order) throw new Error("Sipariş oluşturulamadı");
 
+    const commissionRates = await resolveOrderItemCommissionRatesTx(tx, data.items);
     const insertedItems = await tx
       .insert(orderItems)
-      .values(data.items.map((item) => ({ ...item, orderId: order.id })))
+      .values(data.items.map((item, index) => ({ ...item, orderId: order.id, commissionRate: commissionRates[index] })))
       .returning();
 
     const individualProductIds = await decrementOrderItemStock(tx, data.items);

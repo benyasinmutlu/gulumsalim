@@ -8,7 +8,7 @@
 // sayılmaz (bkz. business-hours.ts). Sipariş İPTAL EDİLMEZ, akış devam eder.
 // Kalem başına tek ceza: vendor_adjustments üzerindeki kısmi benzersiz indeks
 // (iptal edilmemiş late_shipment_penalty) ikinci kaydı reddeder.
-import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { orderItems, orders } from "../../db/schema/index";
 import { env } from "../../config/env";
@@ -45,10 +45,35 @@ function formatIstanbul(date: Date): string {
   return date.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", dateStyle: "short", timeStyle: "short" });
 }
 
-export async function applyLateShipmentPenalties(now = new Date(), limit = 200) {
+// Aday kalemler SQL'de daraltılır: zaten cezalandırılmış kalemler ve ödemeden
+// sonraki 48 TAKVİM saati içinde kargolananlar (48 iş saati >= 48 takvim saati
+// olduğundan bunlar kesin zamanında) hiç okunmaz. Kesin son tarih hafta sonu
+// ve resmi tatillere bağlı olduğu için JS'te (isShipmentLate) kontrol edilir.
+// Eskiden sırasız ilk 200 satır okunuyordu; zamanında kargolanmış kalemler
+// geç olanları dışarıda bırakabiliyordu. Artık id sırasıyla (keyset) her turda
+// tüm adaylar sayfa sayfa taranır. Kalem başına tek ceza: NOT EXISTS + kısmi
+// benzersiz indeks.
+export async function applyLateShipmentPenalties(now = new Date(), batchSize = 200) {
   const effectiveFrom = env.LATE_SHIPMENT_PENALTY_EFFECTIVE_FROM ?? DEFAULT_LATE_SHIPMENT_PENALTY_EFFECTIVE_FROM;
   const lowerBound = new Date(Math.max(effectiveFrom.getTime(), now.getTime() - LOOKBACK_MS));
-  const rows = await db
+  let checked = 0;
+  let applied = 0;
+  let afterId = 0;
+  for (;;) {
+    const rows = await findLatePenaltyCandidates(lowerBound, now, afterId, batchSize);
+    checked += rows.length;
+    for (const row of rows) {
+      if (await applyLatePenaltyToRow(row, now)) applied++;
+    }
+    const last = rows[rows.length - 1];
+    if (!last || rows.length < batchSize) break;
+    afterId = last.id;
+  }
+  return { checked, applied };
+}
+
+function findLatePenaltyCandidates(lowerBound: Date, now: Date, afterId: number, batchSize: number) {
+  return db
     .select({
       id: orderItems.id,
       vendorId: orderItems.vendorId,
@@ -67,46 +92,51 @@ export async function applyLateShipmentPenalties(now = new Date(), limit = 200) 
       lte(orders.paidAt, new Date(now.getTime() - MIN_ELAPSED_MS)),
       // İptal/iade edilen kalemler cezalandırılmaz (iptal ayrı süreç).
       inArray(orderItems.vendorStatus, ["pending", "processing", "shipped", "delivered"]),
+      // 48 takvim saati içinde kargolanan kalem son tarihten önce kargolanmıştır
+      // (MIN_ELAPSED_MS ile aynı 48 saat).
+      sql`(${orderItems.shippedAt} IS NULL OR ${orderItems.shippedAt} > ${orders.paidAt} + interval '48 hours')`,
       sql`NOT EXISTS (
         SELECT 1 FROM "vendor_adjustments" va
         WHERE va.order_item_id = "order_items"."id"
           AND va.kind = 'late_shipment_penalty'
           AND va.status <> 'reversed'
       )`,
+      gt(orderItems.id, afterId),
     ))
-    .limit(limit);
+    .orderBy(asc(orderItems.id))
+    .limit(batchSize);
+}
 
-  let applied = 0;
-  for (const row of rows) {
-    if (!row.paidAt) continue;
-    if (!isShipmentLate({ paidAt: row.paidAt, shippedAt: row.shippedAt }, now)) continue;
-    const deadline = lateShipmentDeadline(row.paidAt);
-    const amount = latePenaltyAmount(row.paidAmount, row.total);
-    if ((toKurus(amount) ?? 0n) <= 0n) continue;
-    try {
-      await db.transaction((tx) => recordVendorAdjustmentTx(tx, {
-        vendorId: row.vendorId,
-        kind: "late_shipment_penalty",
-        amount,
-        orderItemId: row.id,
-        refType: "order_item",
-        refId: String(row.id),
-        reason: `#${row.orderNumber} "${row.productName}" 48 iş saati içinde kargoya verilmedi (son tarih ${formatIstanbul(deadline)}). Kalem tutarının %${LATE_SHIPMENT_PENALTY_PERCENT}'i.`,
-      }));
-    } catch (error) {
-      if (isUniqueViolation(error)) continue;
-      throw error;
-    }
-    applied++;
-    await createNotification(
-      row.vendorId,
-      "late_shipment_penalty",
-      "Geç Kargo Cezası",
-      `#${row.orderNumber} siparişindeki "${row.productName}" 48 iş saati içinde kargoya verilmediği için ${Number(amount).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺ ceza bir sonraki hakedişinizden düşülecek. Sipariş iptal edilmedi; lütfen en kısa sürede kargolayın.`,
-      "/satici/panel/siparisler",
-    ).catch(() => undefined);
+type LatePenaltyRow = Awaited<ReturnType<typeof findLatePenaltyCandidates>>[number];
+
+async function applyLatePenaltyToRow(row: LatePenaltyRow, now: Date): Promise<boolean> {
+  if (!row.paidAt) return false;
+  if (!isShipmentLate({ paidAt: row.paidAt, shippedAt: row.shippedAt }, now)) return false;
+  const deadline = lateShipmentDeadline(row.paidAt);
+  const amount = latePenaltyAmount(row.paidAmount, row.total);
+  if ((toKurus(amount) ?? 0n) <= 0n) return false;
+  try {
+    await db.transaction((tx) => recordVendorAdjustmentTx(tx, {
+      vendorId: row.vendorId,
+      kind: "late_shipment_penalty",
+      amount,
+      orderItemId: row.id,
+      refType: "order_item",
+      refId: String(row.id),
+      reason: `#${row.orderNumber} "${row.productName}" 48 iş saati içinde kargoya verilmedi (son tarih ${formatIstanbul(deadline)}). Kalem tutarının %${LATE_SHIPMENT_PENALTY_PERCENT}'i.`,
+    }));
+  } catch (error) {
+    if (isUniqueViolation(error)) return false;
+    throw error;
   }
-  return { checked: rows.length, applied };
+  await createNotification(
+    row.vendorId,
+    "late_shipment_penalty",
+    "Geç Kargo Cezası",
+    `#${row.orderNumber} siparişindeki "${row.productName}" 48 iş saati içinde kargoya verilmediği için ${Number(amount).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺ ceza bir sonraki hakedişinizden düşülecek. Sipariş iptal edilmedi; lütfen en kısa sürede kargolayın.`,
+    "/satici/panel/siparisler",
+  ).catch(() => undefined);
+  return true;
 }
 
 // Satıcı panelinde gösterilen son kargolama tarihi.
