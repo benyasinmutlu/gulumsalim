@@ -18,6 +18,11 @@ describe("iyzico checkout response signature", () => {
     expect(verifyCheckoutFormSignature({ ...base, signature: sign(base) }, secret)).toBe(true);
   });
 
+  it("rejects an otherwise signed non-TRY checkout", () => {
+    const usd = { ...base, currency: "USD" };
+    expect(verifyCheckoutFormSignature({ ...usd, signature: sign(usd) }, secret)).toBe(false);
+  });
+
   it("rejects tampering and missing signatures", () => {
     const signature = sign(base);
     expect(verifyCheckoutFormSignature({ ...base, paidPrice: "1", signature }, secret)).toBe(false);
