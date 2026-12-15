@@ -275,6 +275,10 @@ async function campaignNameFor(campaignId: number | null): Promise<string | null
 // hesapları birikir. Bunun yerine oturum açıksa var olan müşterinin
 // e-postasını salt-okunur okur, değilse body'deki email'i doğrudan
 // görüntüleme metnine koyar.
+function contractVariantLabel(item: { variantLabel?: string; packageUnits?: number }) {
+  return [item.variantLabel, (item.packageUnits ?? 1) > 1 ? `${item.packageUnits} parçalı paket` : undefined].filter(Boolean).join(" · ") || undefined;
+}
+
 export async function previewContract(
   sessionCustomerId: number | undefined,
   cart: CartLine[],
@@ -307,7 +311,7 @@ export async function previewContract(
       vendorId: product.vendorId,
       productNameSnapshot: item.productName,
       ...(item.packageUnits ? { packageUnits: item.packageUnits } : {}),
-      variantLabel: item.variantLabel,
+      variantLabel: contractVariantLabel(item),
       unitPrice: item.unitPrice,
       quantity: item.quantity,
       total: item.lineTotal,
@@ -427,7 +431,7 @@ export async function startCheckout(
       ...(item.packageUnits ? { packageUnits: item.packageUnits } : {}),
       // bkz. satın alma denetimi PF-12: beden/renk sipariş kalemine donmuş
       // kopya olarak yazılır (order_items.variant_label) ve sözleşmeye girer.
-      variantLabel: [item.variantLabel, (item.packageUnits ?? 1) > 1 ? `${item.packageUnits} parçalı paket` : undefined].filter(Boolean).join(" · ") || undefined,
+      variantLabel: contractVariantLabel(item),
       unitPrice: item.unitPrice,
       quantity: item.quantity,
       total: item.lineTotal,
