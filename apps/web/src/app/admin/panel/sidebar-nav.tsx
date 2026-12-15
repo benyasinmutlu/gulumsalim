@@ -53,6 +53,10 @@ export default function AdminSidebarNav() {
           <span>İadeler</span>
           <AdminUnreadBadge kind="refundAttention" />
         </Link>
+        <Link href="/admin/panel/muhasebe" className={cls("/admin/panel/muhasebe")}>
+          <i className="fas fa-file-invoice" />
+          <span>Muhasebe</span>
+        </Link>
         <Link href="/admin/panel/musteriler" className={cls("/admin/panel/musteriler")}>
           <i className="fas fa-users" />
           <span>Müşteriler</span>
