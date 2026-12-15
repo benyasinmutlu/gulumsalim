@@ -193,6 +193,9 @@ export default function ProductsManager() {
                   </td>
                   <td>
                     <span className={`admin-badge admin-badge-${p.status}`}>{STATUS_LABEL[p.status]}</span>
+                    {p.status === "pending" && p.firstPublishedAt && (
+                      <div style={{ fontSize: "0.75rem", color: "var(--admin-text-muted)", marginTop: 4 }}>Değişiklik sonrası yeniden inceleme</div>
+                    )}
                   </td>
                   <td style={{ textAlign: "right" }}>
                     <div style={{ display: "flex", gap: "0.4rem", justifyContent: "flex-end" }}>
