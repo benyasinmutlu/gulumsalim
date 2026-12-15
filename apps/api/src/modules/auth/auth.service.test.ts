@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   findCustomerByEmail: vi.fn(),
   linkGoogleId: vi.fn(),
   createGoogleCustomer: vi.fn(),
+  deleteCustomerAccountData: vi.fn(),
+  syncProductToIndexInBackground: vi.fn(),
 }));
 
 vi.mock("../../lib/google-auth", () => ({ verifyGoogleIdToken: mocks.verifyGoogleIdToken }));
@@ -16,9 +18,11 @@ vi.mock("./auth.repository", async (importOriginal) => ({
   findCustomerByEmail: mocks.findCustomerByEmail,
   linkGoogleId: mocks.linkGoogleId,
   createGoogleCustomer: mocks.createGoogleCustomer,
+  deleteCustomerAccountData: mocks.deleteCustomerAccountData,
 }));
+vi.mock("../catalog/search-index.service", () => ({ syncProductToIndexInBackground: mocks.syncProductToIndexInBackground }));
 
-import { loginWithGoogle } from "./auth.service";
+import { deleteCustomerAccount, loginWithGoogle } from "./auth.service";
 import { unprovenAccountResetFields } from "./auth.repository";
 
 const identity = { googleId: "google-sub-1", email: "kurban@gmail.com", emailVerified: true, fullName: "Kurban", picture: null };
@@ -47,6 +51,25 @@ describe("loginWithGoogle account linking", () => {
     mocks.findCustomerByGoogleId.mockResolvedValue({ id: 9 });
     await expect(loginWithGoogle("token")).resolves.toEqual({ id: 9 });
     expect(mocks.linkGoogleId).not.toHaveBeenCalled();
+  });
+});
+
+// KVKK: silinen yorum fotoğraflarının ürünleri commit sonrası yeniden indekslenir.
+describe("deleteCustomerAccount", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("reindexes every product whose review photo was cleared", async () => {
+    mocks.deleteCustomerAccountData.mockResolvedValue({ status: "anonymized", avatarUrl: null, reviewPhotoProductIds: [5, 9] });
+    await deleteCustomerAccount(7);
+    expect(mocks.syncProductToIndexInBackground).toHaveBeenCalledTimes(2);
+    expect(mocks.syncProductToIndexInBackground).toHaveBeenCalledWith(5, expect.any(String));
+    expect(mocks.syncProductToIndexInBackground).toHaveBeenCalledWith(9, expect.any(String));
+  });
+
+  it("does not reindex when no photo was cleared", async () => {
+    mocks.deleteCustomerAccountData.mockResolvedValue({ status: "deleted", avatarUrl: null, reviewPhotoProductIds: [] });
+    await deleteCustomerAccount(7);
+    expect(mocks.syncProductToIndexInBackground).not.toHaveBeenCalled();
   });
 });
 
