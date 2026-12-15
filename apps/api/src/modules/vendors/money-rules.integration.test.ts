@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 vi.mock("../../lib/mailer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/mailer")>()),
@@ -137,6 +137,35 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
     await expect(db.transaction((tx) => adjustments.recordVendorAdjustmentTx(tx, {
       vendorId, kind: "late_shipment_penalty", amount: "25.00", orderItemId: item.id, reason: "dup",
     }))).rejects.toThrow();
+  });
+
+  it("finds late items behind many on-time shipments by paging through all candidates", async () => {
+    const paidAt = new Date("2026-12-04T15:00:00Z"); // Cuma 18:00 İstanbul -> son tarih Salı 18:00
+    const onTime = [];
+    for (let i = 0; i < 3; i++) {
+      const { item } = await paidItem("80.00", paidAt);
+      await db.update(schema.orderItems).set({ vendorStatus: "shipped", shippedAt: new Date(paidAt.getTime() + 60 * 60 * 1000) })
+        .where(eq(schema.orderItems.id, item.id));
+      onTime.push(item.id);
+    }
+    // Hafta sonu sayılmadığı için 48 takvim saatini geçse de zamanında.
+    const { item: weekend } = await paidItem("80.00", paidAt);
+    await db.update(schema.orderItems).set({ vendorStatus: "shipped", shippedAt: new Date("2026-12-08T14:00:00Z") })
+      .where(eq(schema.orderItems.id, weekend.id));
+    onTime.push(weekend.id);
+    const { item: late } = await paidItem("80.00", paidAt);
+
+    const now = new Date("2026-12-10T12:00:00Z");
+    await latePenalty.applyLateShipmentPenalties(now, 1);
+    await latePenalty.applyLateShipmentPenalties(now, 1);
+    const rows = await db
+      .select({ orderItemId: schema.vendorAdjustments.orderItemId, amount: schema.vendorAdjustments.amount })
+      .from(schema.vendorAdjustments)
+      .where(and(
+        inArray(schema.vendorAdjustments.orderItemId, [...onTime, late.id]),
+        eq(schema.vendorAdjustments.kind, "late_shipment_penalty"),
+      ));
+    expect(rows).toEqual([{ orderItemId: late.id, amount: "20.00" }]);
   });
 
   it("settles adjustments and creates exactly one payout per period", async () => {
