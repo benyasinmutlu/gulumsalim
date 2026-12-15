@@ -201,6 +201,17 @@ describe("MikroAccountingProvider", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("asks for a manual credit note when a commission-invoiced item is refunded, and skips otherwise", async () => {
+    const refund = { ...deliveredEvent, eventType: "refund.completed" as const, payload: { orderItemId: 55, refundId: 3 } };
+    const invoiced = state({ docs: [{ ref: "GS-K-55", guid: "AAAA-1", seri: "SYE", sira: 42, cari: "120.01.O007" }] });
+    const review = await provider(fakeMikro(invoiced)).syncEvent(refund, live);
+    expect(review).toMatchObject({ status: "needs_review" });
+    expect((review as { reason: string }).reason).toMatch(/^KOMISYONU_FATURALANMIS_KALEM_IADE_EDILDI: GS-K-55 \(SYE-42\)/);
+    expect(invoiced.writes).toEqual([]);
+    const notInvoiced = state();
+    expect(await provider(fakeMikro(notInvoiced)).syncEvent(refund, live)).toEqual({ status: "skipped", reason: "URUN_FATURASINI_SATICI_KESER" });
+  });
+
   it("returns skip plans without touching Mikro", async () => {
     const fetchImpl = fakeMikro(state());
     expect(await provider(fetchImpl).syncEvent({ ...deliveredEvent, eventType: "order.paid", payload: {} }, live)).toEqual({ status: "skipped", reason: "URUN_FATURASINI_SATICI_KESER" });

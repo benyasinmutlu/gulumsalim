@@ -43,6 +43,7 @@ Belge Mikro'ya **kaydedilir, GİB'e gönderilmez**. Samet Bey Mikro'da kontrol e
 | `vendor_adjustment.recorded` (`ai_usage`) | Yapay zekâ kullanım hizmet faturası | `GS-A-<adjustmentId>` |
 | `vendor_adjustment.recorded` (ceza) | `MIKRO_CEZA_MODU=fatura` ise hizmet faturası, değilse gönderilmez | `GS-C-<adjustmentId>` |
 | `ai_usage.charged` | Gönderilmez: aynı ücret yukarıdaki kesinti kaydıyla faturalanır | |
+| `refund.completed` | Kalemin `GS-K-` komisyon faturası Mikro'da varsa inceleme (iade faturası elle kesilir); yoksa gönderilmez | |
 | `order.paid`, iptal, `refund.completed` | Varsayılan gönderilmez: ürün faturasını satıcı keser (sözleşme §2.2) | |
 | `payout.paid` | Varsayılan gönderilmez: muhasebeci banka hareketinden işler | |
 | Kesinti iptali, elle kesinti, geç ödeme | İnsan incelemesi (`needs_review`) | |
@@ -66,6 +67,15 @@ Cari yoksa ilk faturada iki cari tek `CariKaydetV2` isteğiyle açılır. Bunun 
 - Adres, il ve ilçe
 
 Eksikse fatura incelemeye düşer ve Mikro'ya hiç istek gitmez. Satıcı bu alanları **Satıcı Paneli → Ayarlar**'dan, admin **Satıcılar → Kimlik düzelt**'ten doldurur. Doldurulup satıcı onaylandıktan sonra alanı satıcı değiştiremez.
+
+## Takılan olaylar: Admin → Muhasebe
+
+İnceleme bekleyen, başarısız ya da sonucu belirsiz bir olay, aynı siparişin sonraki muhasebe olaylarını bekletir. Admin panelindeki **Muhasebe** sayfası bu olayları listeler. Her olay için iki işlem var, ikisi de not ister ve işlem kaydına yazılır:
+
+- **Tekrar dene:** Sorun giderildiyse kullanılır, örneğin Mikro'da hizmet kartı açıldıysa ya da satıcı vergi bilgisini tamamladıysa. Olay yeniden kuyruğa girer. Adapter göndermeden önce Mikro'da referansla aradığı için çift belge oluşmaz.
+- **Elle halledildi:** Belge Mikro'da elle düzenlendiyse kullanılır, örneğin iade faturası kesildiyse. Olay kapatılır.
+
+Geç gelen ödemeler (`payment.orphaned`) bu ekranda çözülmez; onlar İadeler sayfasında incelenir.
 
 ## Güvenceler
 

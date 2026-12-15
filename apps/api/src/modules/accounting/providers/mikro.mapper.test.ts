@@ -86,10 +86,16 @@ describe("planMikroEvent", () => {
   });
 
   it("leaves product sales to the vendor by default and holds them only when configured", () => {
-    for (const type of ["order.paid", "order_item.cancelled_after_payment", "refund.completed"] as const) {
+    for (const type of ["order.paid", "order_item.cancelled_after_payment"] as const) {
       expect(planMikroEvent(event(type, {}), config)).toEqual({ action: "skip", reason: "URUN_FATURASINI_SATICI_KESER" });
       expect(planMikroEvent(event(type, {}), { ...config, urunSatisModu: "inceleme" })).toMatchObject({ action: "review" });
     }
+  });
+
+  it("checks a refunded item for an earlier commission invoice", () => {
+    expect(planMikroEvent(event("refund.completed", { orderItemId: 55 }), config)).toEqual({ action: "commission_reversal_check", ref: "GS-K-55", orderItemId: 55, skipReason: "URUN_FATURASINI_SATICI_KESER" });
+    expect(planMikroEvent(event("refund.completed", {}), config)).toMatchObject({ action: "review" });
+    expect(planMikroEvent(event("refund.completed", { orderItemId: 55 }), { ...config, urunSatisModu: "inceleme" })).toMatchObject({ action: "review" });
   });
 
   it("routes reversals, manual adjustments, orphaned payments and unknown events to a human", () => {

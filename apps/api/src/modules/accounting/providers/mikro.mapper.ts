@@ -46,8 +46,19 @@ export interface MikroServiceInvoicePlan {
   documentKind: string;
 }
 
+// Ürün iadesi: ürün faturası satıcınındır ama kalemin komisyonu teslimde
+// faturalanmış olabilir. Sağlayıcı GS-K-<kalem> belgesini arar: varsa iade
+// faturası gerekir (insan), yoksa olay atlanır.
+export interface MikroCommissionReversalPlan {
+  action: "commission_reversal_check";
+  ref: string;
+  orderItemId: number;
+  skipReason: string;
+}
+
 export type MikroPlan =
   | MikroServiceInvoicePlan
+  | MikroCommissionReversalPlan
   | { action: "skip"; reason: string }
   | { action: "review"; reason: string };
 
@@ -185,9 +196,17 @@ export function planMikroEvent(event: AccountingOutboxEvent, config: MikroMapper
         ? { action: "review", reason: "SATICI_ODEMESI_ELLE_ISLENECEK" }
         : { action: "skip", reason: "SATICI_ODEMESI_MIKROYA_GONDERILMIYOR" };
 
+    case "refund.completed": {
+      if (config.urunSatisModu !== "satici_keser") return { action: "review", reason: "URUN_SATISI_MUHASEBECI_KARARI_BEKLIYOR" };
+      const orderItemId = asPayload<{ orderItemId: number }>(event).orderItemId;
+      if (!orderItemId) return { action: "review", reason: "IADE_OLAYI_EKSIK_VERI" };
+      return { action: "commission_reversal_check", ref: mikroRef("K", orderItemId), orderItemId, skipReason: "URUN_FATURASINI_SATICI_KESER" };
+    }
+
+    // Ödeme sonrası iptal kargodan önce olur (kargodan sonra iptal yok):
+    // teslim olmadığı için komisyon faturası da yoktur.
     case "order.paid":
     case "order_item.cancelled_after_payment":
-    case "refund.completed":
       return config.urunSatisModu === "satici_keser"
         ? { action: "skip", reason: "URUN_FATURASINI_SATICI_KESER" }
         : { action: "review", reason: "URUN_SATISI_MUHASEBECI_KARARI_BEKLIYOR" };

@@ -183,6 +183,16 @@ export class MikroAccountingProvider implements AccountingProvider {
     const plan = planMikroEvent(event, this.options.mapper);
     if (plan.action === "skip") return { status: "skipped", reason: plan.reason };
     if (plan.action === "review") return { status: "needs_review", reason: plan.reason };
+    if (plan.action === "commission_reversal_check") {
+      // Salt okunur kontrol; dry-run'da da aynı.
+      const invoice = await this.findDocumentByRef(plan.ref, istanbulDay(this.now()).year);
+      if (!invoice) return { status: "skipped", reason: plan.skipReason };
+      const number = invoice !== "duplicate" && invoice.number ? ` (${invoice.number})` : "";
+      return {
+        status: "needs_review",
+        reason: `KOMISYONU_FATURALANMIS_KALEM_IADE_EDILDI: ${plan.ref}${number} için Mikro'da iade faturası kesilip olay "elle halledildi" ile kapatılmalı`,
+      };
+    }
     return this.syncServiceInvoice(plan, context);
   }
 
