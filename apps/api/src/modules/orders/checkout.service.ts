@@ -645,7 +645,29 @@ export async function startCheckout(
 // paymentStatus, 3-D Secure sürüyor, doğrulama uyuşmazlığı, fraudStatus 0)
 // durumdur: sipariş "pending" kalır, stok/kupon serbest BIRAKILMAZ,
 // mutabakat (order-reconciliation.service.ts) tekrar sorar.
-export type PaymentCallbackOutcome = "paid" | "failed" | "pending";
+// "orphaned": iyzico'dan doğrulanmış (imza/tutar/kalem) başarılı ödeme geldi
+// ama sipariş o sırada zaten "failed" (ör. mutabakat PAYMENT_ABANDON_MS
+// sonrasında kapattı). Para çekildi, sipariş yeniden açılmaz/iade otomatik
+// yapılmaz; "payment.orphaned" olayı admin incelemesine düşer. Müşteriye
+// "başarısız, tekrar deneyin" DENMEZ - ikinci kez ödemeye itilirdi.
+export type PaymentCallbackOutcome = "paid" | "failed" | "pending" | "orphaned";
+
+// /siparis-sonucu yönlendirmesindeki success= değeri. true/false/pending eski
+// bağlantılarla geriye dönük uyumludur; "review" yalnız orphaned içindir.
+export type PaymentResultQueryState = "true" | "false" | "pending" | "review";
+
+export function paymentResultQueryState(outcome: PaymentCallbackOutcome): PaymentResultQueryState {
+  switch (outcome) {
+    case "paid":
+      return "true";
+    case "pending":
+      return "pending";
+    case "orphaned":
+      return "review";
+    default:
+      return "false";
+  }
+}
 
 export interface PaymentCallbackResult {
   orderNumber: string;
@@ -766,6 +788,7 @@ export async function handlePaymentCallback(
   if (!order) return null;
   const pendingResult = (): PaymentCallbackResult => ({ orderNumber: order.orderNumber, success: false, outcome: "pending", pending: true });
   const failedResult = (): PaymentCallbackResult => ({ orderNumber: order.orderNumber, success: false, outcome: "failed" });
+  const orphanedResult = (): PaymentCallbackResult => ({ orderNumber: order.orderNumber, success: false, outcome: "orphaned" });
 
   // İdempotentlik: iyzico aynı token için callback'i birden fazla kez
   // tetikleyebilir (kullanıcı /siparis-sonucu'nu yenilerse tarayıcı formu
@@ -838,7 +861,10 @@ export async function handlePaymentCallback(
         }).catch((err) =>
           app.log.error({ err, orderId: order.id, paymentId: result.paymentId }, "Geç gelen ödeme muhasebe outbox'ına yazılamadı"),
         );
-        return failedResult();
+        // Müşteriye "ödeme alındı, inceleniyor; tekrar ödemeyin" gösterilir
+        // (bkz. checkout.routes.ts success=review). Aynı callback'in tekrarı
+        // da buraya düşer; outbox kaydı idempotencyKey ile tekildir.
+        return orphanedResult();
       }
       app.log.warn({ orderId: order.id, paymentStatus: current?.paymentStatus }, "Ödeme başarı geçişi başka bir durum tarafından kazanıldı");
       return pendingResult();
