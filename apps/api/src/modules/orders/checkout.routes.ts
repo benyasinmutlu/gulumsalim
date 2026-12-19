@@ -117,7 +117,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
     "/checkout/contract-preview",
     { preHandler: [app.publicAnalyticsRateLimit, contractPreviewSessionRateLimit, app.csrfProtection] },
     async (request, reply) => {
-    const { shippingAddress, billingAddress, identityNumber, email, selectedLines } = contractPreviewSchema.parse(request.body);
+    const { shippingAddress, billingAddress, email, selectedLines } = contractPreviewSchema.parse(request.body);
     try {
       const cart = filterCartBySelection(request.session.cart ?? [], selectedLines);
       // bkz. satın alma denetimi PF-2: satır sınırı eski (sınırdan önce
@@ -129,7 +129,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
         request.session.customerId,
         cart,
         shippingAddress,
-        identityNumber,
+        "", // Önizleme için kimlik bilgisi toplanmaz.
         request.session.sessionId,
         email,
         request.session.couponCode,

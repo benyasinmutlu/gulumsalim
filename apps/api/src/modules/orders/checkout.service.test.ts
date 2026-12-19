@@ -450,7 +450,7 @@ describe("startCheckout contract gate", () => {
     const token = createContractAcceptanceToken({
       version: 1,
       sessionBinding: "session-binding",
-      identityNumber: "12345678901",
+      identityNumber: "",
       cartLines: [{ productId: 11, variantId: 101, quantity: 1 }],
       buyer: { ...address, email: "guest@example.com" },
       vendorBlocks: [{
@@ -497,7 +497,7 @@ describe("startCheckout contract gate", () => {
     const acceptanceState = {
       version: 1,
       sessionBinding: "session-binding",
-      identityNumber: "12345678901",
+      identityNumber: "",
       cartLines: [{ productId: 11, variantId: null, quantity: 1 }],
       buyer: { ...address, email: "guest@example.com" },
       vendorBlocks: [{
@@ -630,7 +630,7 @@ describe("startCheckout contract gate", () => {
     const token = createContractAcceptanceToken({
       version: 1,
       sessionBinding: "session-binding",
-      identityNumber: "12345678901",
+      identityNumber: "",
       cartLines: [{ productId: 11, variantId: 101, quantity: 1 }],
       buyer: { ...address, email: "guest@example.com" },
       vendorBlocks: [{

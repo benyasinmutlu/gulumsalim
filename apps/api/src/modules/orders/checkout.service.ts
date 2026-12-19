@@ -133,7 +133,7 @@ function contractAcceptanceState(input: {
     version: 1,
     ...(input.billingAddress ? { billingAddress: input.billingAddress } : {}),
     sessionBinding: input.sessionBinding,
-    identityNumber: input.identityNumber,
+    identityNumber: "", // Not part of the document. Payment validates identity separately.
     cartLines: input.cartLines,
     buyer: input.buyer,
     vendorBlocks: input.vendorBlocks,

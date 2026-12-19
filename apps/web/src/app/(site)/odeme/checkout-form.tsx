@@ -214,13 +214,11 @@ export default function CheckoutForm({
     return false;
   }
   async function handlePreviewContract() {
-    if (!checkIdentity()) return;
     setContractLoading(true);
     setContractError(null);
     try {
       const data = await mutateJson<ContractPreviewResult>("/checkout/contract-preview", "POST", {
         shippingAddress: { fullName, phone, city, district, addressLine, zipCode: zipCode || undefined },
-        identityNumber,
         billingAddress,
         email: isGuest ? email : undefined,
         selectedLines,
@@ -241,11 +239,10 @@ export default function CheckoutForm({
       cartSignature, billingAddress,
       selectedLines: selectedLines ?? null,
       shippingAddress: { fullName, phone, city, district, addressLine, zipCode: zipCode || undefined },
-      identityNumber,
       email: isGuest ? email.trim().toLowerCase() : null,
       orderNote: orderNote.trim() || null,
     }),
-    [cartSignature, billingAddress, selectedLines, fullName, phone, city, district, addressLine, zipCode, identityNumber, isGuest, email, orderNote],
+    [cartSignature, billingAddress, selectedLines, fullName, phone, city, district, addressLine, zipCode, isGuest, email, orderNote],
   );
 
   // Form bilgileri daha önce başlatılmış bir denemeyle birebir aynıysa
@@ -274,7 +271,7 @@ export default function CheckoutForm({
     setContractHtml(null);
     setContractAcceptanceToken(null);
     idempotencyKeyRef.current = null;
-  }, [billingAddress, email, fullName, phone, identityNumber, city, district, addressLine, zipCode, selectedLines]);
+  }, [billingAddress, email, fullName, phone, city, district, addressLine, zipCode, selectedLines]);
 
   // resume: aynı bilgilerle daha önce kabul edilmiş sözleşme ve anahtarla
   // devam (sunucu aynı siparişin kayıtlı formunu döndürür, yeni sipariş
@@ -394,28 +391,7 @@ export default function CheckoutForm({
           title="Türkiye cep telefonu: 05XX XXX XX XX (+90 ile de yazabilirsiniz)"
         />
       </div>
-      <div className="form-group">
-        <label htmlFor="checkout-identity">T.C. Kimlik No</label>
-        <input
-          id="checkout-identity"
-          className="form-control"
-          type="text"
-          required
-          inputMode="numeric"
-          maxLength={11}
-          aria-invalid={identityTouched && !validTurkishId(identityNumber)}
-          onBlur={() => setIdentityTouched(true)}
-          onInvalid={event => { event.preventDefault(); checkIdentity(); }}
-          autoComplete="off"
-          value={identityNumber}
-          onChange={(event) => setIdentityNumber(event.target.value.replace(/[^0-9]/g, ""))}
-          aria-describedby="checkout-identity-help"
-        />
-        <small id="checkout-identity-help" className="form-help">
-          {identityTouched && !validTurkishId(identityNumber) ? <span role="alert">{identityError}</span> :
-            "Ödeme için kullanılır. Hesap ve sipariş kaydında saklanmaz."}
-        </small>
-      </div>
+
       <div className="form-row">
         <div className="form-group">
           <AddressSuggestions city={city} district={district} neighborhood={parts.neighborhood}/><label htmlFor="del-city">İl</label>
@@ -518,6 +494,30 @@ export default function CheckoutForm({
       </label>
 
       {error && <p className="error-text">{error}</p>}
+      {(contractAccepted || storedAttempt) && (
+      <div className="form-group">
+        <label htmlFor="checkout-identity">T.C. Kimlik No</label>
+        <input
+          id="checkout-identity"
+          className="form-control"
+          type="text"
+          required
+          inputMode="numeric"
+          maxLength={11}
+          aria-invalid={identityTouched && !validTurkishId(identityNumber)}
+          onBlur={() => setIdentityTouched(true)}
+          onInvalid={event => { event.preventDefault(); checkIdentity(); }}
+          autoComplete="off"
+          value={identityNumber}
+          onChange={(event) => setIdentityNumber(event.target.value.replace(/[^0-9]/g, ""))}
+          aria-describedby="checkout-identity-help"
+        />
+        <small id="checkout-identity-help" className="form-help">
+          {identityTouched && !validTurkishId(identityNumber) ? <span role="alert">{identityError}</span> :
+            "Ödeme için kullanılır. Hesap ve sipariş kaydında saklanmaz."}
+        </small>
+      </div>
+      )}
       <button className="btn btn-primary btn-block" type="submit" disabled={loading || saving || !contractAccepted}>
         {loading ? "Ödeme hazırlanıyor…" : "Siparişi Onayla ve Öde"}
       </button>

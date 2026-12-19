@@ -96,7 +96,6 @@ export const checkoutSchema = z.object({
 export const contractPreviewSchema = z.object({
   billingAddress: billingSchema.optional(),
   shippingAddress: shippingAddressSchema,
-  identityNumber: z.string({ error: identityError }).refine(validTurkishId, identityError),
   email: checkoutEmailSchema.optional(),
   selectedLines: z.array(selectedLineSchema).min(1).optional(),
 });
