@@ -3,16 +3,16 @@ import {useEffect,useState} from "react";
 
 type Option = { id?: number; name:string };
 function useOptions(query:string|null) {
-  const [list,setList]=useState<Option[]>([]);
+  const [result,setResult]=useState<{query:string;rows:Option[]}>();
   useEffect(()=>{
     const controller=new AbortController();
-    setList([]);
+
     if(query!==null) void fetch(query.startsWith("/")?query:"/odeme/adres-secenekleri"+query,{signal:controller.signal})
-      .then(r=>r.json()).then(rows=>{if(!controller.signal.aborted && Array.isArray(rows))setList(rows)})
+      .then(r=>r.json()).then(rows=>{if(!controller.signal.aborted && Array.isArray(rows))setResult({query,rows})})
       .catch(()=>{});
     return ()=>controller.abort();
   },[query]);
-  return list;
+  return result && result.query===query ? result.rows : [];
 }
 function find(rows:Option[],value:string){
   return rows.find(r=>r.name.toLocaleLowerCase("tr")===value.trim().toLocaleLowerCase("tr"))?.id;
