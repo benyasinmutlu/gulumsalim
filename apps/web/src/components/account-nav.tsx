@@ -8,6 +8,7 @@ import { usePathname } from "next/navigation";
 // Değerlendirmelerim. Adreslerim/Sepetim eski sitede yoktu ama yeni adres
 // defteri/sepet özellikleriyle tutarlı olsun diye sona eklendi.
 const BASE_LINKS = [
+  { href: "/hesabim/koleksiyonlarim", label: "Koleksiyonlarım", icon:"fa-layer-group" },
   { href: "/hesabim", label: "Hesap Merkezi", icon: "fa-user" },
   { href: "/hesabim/siparisler", label: "Siparişlerim", icon: "fa-box" },
   { href: "/hesabim/ayarlar", label: "Hesap Ayarları", icon: "fa-user-edit" },

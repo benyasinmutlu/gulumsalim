@@ -73,6 +73,7 @@ export const orders = pgTable("orders", {
   customerId: bigint("customer_id", { mode: "number" }).notNull().references(() => customers.id),
   orderNumber: text("order_number").notNull().unique(),
   status: orderStatusEnum("status").notNull().default("pending"),
+  deductStockOnPayment: boolean("deduct_stock_on_payment").notNull().default(false),
   paymentStatus: paymentStatusEnum("payment_status").notNull().default("pending"),
   paymentProvider: text("payment_provider").notNull().default("iyzico"),
   paymentRef: text("payment_ref"),

@@ -8,7 +8,7 @@ type Card = { editorial?:boolean; description?:string; title: string; desktop: s
 type Shortcut = { categoryId: number; image: string };
 type BadgeKind = "new" | "bestseller" | "low_stock";
 const badgeLabels: Record<BadgeKind, string> = { new: "Yeni Ürün", bestseller: "En Çok Satan", low_stock: "Sınırlı Stok" };
-type Rules = { newDays: number; salesDays: number; minSales: number; maxRank: number; stockBelow: number; priority: BadgeKind[]; hidden?: BadgeKind[] };
+type Rules = { socialMin?:number; historyDays?:number; showStretch?:boolean; newDays: number; salesDays: number; minSales: number; maxRank: number; stockBelow: number; priority: BadgeKind[]; hidden?: BadgeKind[] };
 const defaults: Rules = { newDays: 14, salesDays: 30, minSales: 5, maxRank: 5, stockBelow: 5, priority: ["low_stock", "bestseller", "new"] };
 type Schedule = { active: boolean; startsAt: string | null; endsAt: string | null };
 type Tier = Schedule & { percent: number; image: string };
@@ -122,6 +122,11 @@ export default function DiscoveryManager() {
             <label key={key}>{label}<input type="number" min={min} max={max} required className="admin-form-control" value={(config.badges ?? defaults)[key]}
               onChange={(event) => setConfig({ ...config, badges: { ...(config.badges ?? defaults), [key]: Number(event.target.value) } })} /></label>
           ))}
+          <label>Satış ve favori alt sınırı (0 kapatır)<input className="admin-form-control" type="number" min="0" max="100000" required value={config.badges?.socialMin??0} onChange={e=>setConfig({...config,badges:{...(config.badges??defaults),socialMin:Number(e.target.value)}})}/></label>
+          <label>Liste fiyatı geçmişi<select className="admin-form-control" value={config.badges?.historyDays??0} onChange={e=>setConfig({...config,badges:{...(config.badges??defaults),historyDays:Number(e.target.value)}})}>
+            <option value={0}>Kapalı</option><option value={14}>14 gün</option><option value={30}>30 gün</option>
+          </select></label>
+          <label><input type="checkbox" checked={config.badges?.showStretch??false} onChange={e=>setConfig({...config,badges:{...(config.badges??defaults),showStretch:e.target.checked}})}/> Esneklik özelliğini göster</label>
           <label>Rozet önceliği<select className="admin-form-control" value={(config.badges ?? defaults).priority.join(",")} onChange={(event) => setConfig({ ...config, badges: { ...(config.badges ?? defaults), priority: event.target.value.split(",") as Rules["priority"] } })}>
             {(["new,bestseller,low_stock", "new,low_stock,bestseller", "bestseller,new,low_stock", "bestseller,low_stock,new", "low_stock,new,bestseller", "low_stock,bestseller,new"] as const).map((value) => <option key={value} value={value}>{value.split(",").map((part) => badgeLabels[part as BadgeKind]).join(" → ")}</option>)}
           </select></label>

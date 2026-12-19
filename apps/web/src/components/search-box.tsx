@@ -1,5 +1,6 @@
 "use client";
 
+import { hasConsentFor } from "@/lib/cookie-consent";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -29,6 +30,7 @@ const RECENT_SEARCHES_MAX = 6;
 
 function loadRecentSearches(): string[] {
   try {
+    if(!hasConsentFor("islevsellik"))return [];
     const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
     return raw ? (JSON.parse(raw) as string[]) : [];
   } catch {
@@ -38,7 +40,7 @@ function loadRecentSearches(): string[] {
 
 function saveRecentSearch(term: string) {
   const trimmed = term.trim();
-  if (!trimmed) return;
+  if (!trimmed || !hasConsentFor("islevsellik")) return;
   try {
     const existing = loadRecentSearches().filter((t) => t.toLocaleLowerCase("tr-TR") !== trimmed.toLocaleLowerCase("tr-TR"));
     localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify([trimmed, ...existing].slice(0, RECENT_SEARCHES_MAX)));
@@ -98,7 +100,20 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
   const revision = useRef(0);
   const [feedback, setFeedback] = useState("");
+  const [emptyPanelOpen, setEmptyPanelOpen] = useState(false);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open && !emptyPanelOpen) return;
+    const closeOnScroll = () => {
+      revision.current++;
+      setOpen(false);
+      setEmptyPanelOpen(false);
+      const input=containerRef.current?.querySelector("input");
+      if(document.activeElement===input) input?.blur();
+    };
+    window.addEventListener("scroll", closeOnScroll, { passive:true });
+    return () => window.removeEventListener("scroll", closeOnScroll);
+  }, [open,emptyPanelOpen]);
   const containerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const keyboard = (e: KeyboardEvent) => {
@@ -119,7 +134,11 @@ export default function SearchBox({ autoFocus, categories = [] }: { autoFocus?: 
   // kutu boşken (henüz bir şey yazılmamışken) odaklanınca gösterilir.
   const [trendingSearches, setTrendingSearches] = useState<string[]>([]);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
-  const [emptyPanelOpen, setEmptyPanelOpen] = useState(false);
+  useEffect(()=>{
+    const sync=()=>setRecentSearches(loadRecentSearches());
+    window.addEventListener("gs-consent-updated",sync);
+    return ()=>window.removeEventListener("gs-consent-updated",sync);
+  },[]);
   // bkz. kullanıcı isteği (2026-09-12): "arama yerinde tümüne tıklayıp seçme
   // olayını kaldıralım, trendyol tarzında olsun fakat özgün olmalı" - kutu
   // boşken odaklanınca artık gerçek çok-satan ürünleri (görsel+fiyat) ve

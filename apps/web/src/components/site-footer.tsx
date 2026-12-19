@@ -1,3 +1,4 @@
+import { CookiePreferencesButton } from "./cookie-consent-banner";
 import Link from "next/link";
 import { apiFetch } from "../lib/api";
 import type { FooterPage, SiteSettings } from "../lib/types";
@@ -160,6 +161,7 @@ export default async function SiteFooter() {
       </div>
 
       <div className="footer-bottom">
+        <CookiePreferencesButton/>
         <div className="container-hero">
           <p>© {new Date().getFullYear()} {settings.site_name || "Gülüm Şalım"}. Tüm hakları saklıdır.</p>
           <div className="footer-admin-links">

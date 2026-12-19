@@ -12,6 +12,17 @@ export default function CookieConsentBanner() {
 
   useEffect(() => {
     setVisible(getCookieConsent() === null);
+    const reopen=()=>{
+      const consent=getCookieConsent();
+      setPerformans(consent?.performans===true);
+      setIslevsellik(consent?.islevsellik===true);
+      setReklam(consent?.reklam===true);
+      setPreferencesOpen(true);
+      setVisible(true);
+      requestAnimationFrame(()=>document.getElementById("cookie-preferences")?.focus());
+    };
+    window.addEventListener("gs-preferences",reopen);
+    return ()=>window.removeEventListener("gs-preferences",reopen);
   }, []);
 
   if (!visible) return null;
@@ -36,10 +47,10 @@ export default function CookieConsentBanner() {
 
   return (
     <div
-      role="region"
+      tabIndex={-1} id="cookie-preferences" role="region"
       aria-label="Çerez tercihleri"
       style={{
-        position: "fixed",
+        maxHeight:"85dvh",overflowY:"auto",position: "fixed",
         left: 0,
         right: 0,
         bottom: 0,
@@ -89,4 +100,9 @@ export default function CookieConsentBanner() {
       )}
     </div>
   );
+}
+
+export function CookiePreferencesButton(){
+  return <button type="button" style={{color:"inherit",textDecoration:"underline",minHeight:44}}
+    onClick={()=>window.dispatchEvent(new Event("gs-preferences"))}>Çerez tercihlerini değiştir</button>
 }

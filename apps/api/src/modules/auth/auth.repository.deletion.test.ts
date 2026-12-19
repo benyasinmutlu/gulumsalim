@@ -31,6 +31,7 @@ beforeEach(() => {
   database.state.selectCalls = 0;
   database.updates.length = 0;
   database.tx = {
+    execute: vi.fn(async () => ({rowCount:0})),
     select: vi.fn(() => {
       database.state.selectCalls += 1;
       // İlk select müşteri kilidi, sonrakiler kalıcı iz kontrolleri.

@@ -1,3 +1,4 @@
+import { convert } from "html-to-text";
 import { Resend } from "resend";
 import { env } from "../config/env";
 import { escapeHtml } from "./escape-html";
@@ -19,7 +20,7 @@ export async function sendMail(to: string, subject: string, html: string) {
     timer = setTimeout(() => reject(new Error(`E-posta gönderimi ${MAIL_SEND_TIMEOUT_MS} ms içinde tamamlanmadı`)), MAIL_SEND_TIMEOUT_MS);
   });
   try {
-    const { error } = await Promise.race([resend.emails.send({ from: env.SMTP_FROM, to, subject, html }), timeout]);
+    const { error } = await Promise.race([resend.emails.send({ from: env.SMTP_FROM, to, subject, html, text: convert(html,{wordwrap:78,selectors:[{selector:"img",format:"skip"}]}) }), timeout]);
     if (error) throw new Error(`Resend gönderim hatası: ${error.message}`);
   } finally {
     clearTimeout(timer);
@@ -39,13 +40,13 @@ export async function sendMail(to: string, subject: string, html: string) {
 // renderEmailLayout'un bodyHtml'i ise bilerek HTML alır - çağıran, içine
 // gömdüğü kullanıcı kaynaklı her değeri escapeHtml ile kaçışlamalıdır.
 
-const BRAND_PRIMARY = "#CC7C94";
-const BRAND_PRIMARY_DARK = "#A34D6E";
-const BRAND_BG = "#FFF8F5";
+const BRAND_PRIMARY = "#19181B";
+const BRAND_PRIMARY_DARK = "#19181B";
+const BRAND_BG = "#F5F5F5";
 const TEXT = "#2D2D2D";
 const TEXT_LIGHT = "#6B6B6B";
-const TEXT_MUTED = "#9B9B9B";
-const BORDER = "#F0E6E0";
+const TEXT_MUTED = "#626266";
+const BORDER = "#DEDEDE";
 
 // Mutlak http(s) URL'si ya da site içi "/..." yolu kabul edilir; diğer her
 // şema (javascript:, data:, "//başka-host" vb.) için null döner.
@@ -76,7 +77,7 @@ export function renderEmailLayout(preheader: string, bodyHtml: string) {
         <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:16px;overflow:hidden;">
           <tr>
             <td style="background:${BRAND_PRIMARY_DARK};background:linear-gradient(135deg,${BRAND_PRIMARY},${BRAND_PRIMARY_DARK});padding:28px 32px;text-align:center;">
-              <span style="font-size:26px;line-height:1;">🌸</span>
+              <span style="font-size:26px;line-height:1;">GS</span>
               <div style="font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:700;color:#ffffff;margin-top:6px;letter-spacing:0.2px;">Gülüm Şalım</div>
             </td>
           </tr>
@@ -111,8 +112,8 @@ export function emailButton(href: string, label: string) {
   const safeHref = absoluteUrl(href) ?? env.SITE_URL;
   return `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:26px auto;">
     <tr>
-      <td style="border-radius:50px;background:${BRAND_PRIMARY};">
-        <a href="${escapeHtml(safeHref)}" style="display:inline-block;padding:14px 34px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:50px;">${escapeHtml(label)}</a>
+      <td style="border-radius:8px;background:${BRAND_PRIMARY};">
+        <a href="${escapeHtml(safeHref)}" style="display:inline-block;padding:14px 34px;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:8px;">${escapeHtml(label)}</a>
       </td>
     </tr>
   </table>`;
@@ -129,7 +130,7 @@ export function emailProductRow(params: { image: string | null; name: string; me
   const meta = escapeHtml(params.meta);
   const imageCell = image
     ? `<img src="${escapeHtml(image)}" width="64" height="64" alt="" style="display:block;width:64px;height:64px;border-radius:10px;object-fit:cover;">`
-    : `<div style="width:64px;height:64px;border-radius:10px;background:#FFF0EB;color:${BRAND_PRIMARY_DARK};font-size:22px;text-align:center;line-height:64px;">🌸</div>`;
+    : `<div style="width:64px;height:64px;border-radius:10px;background:#F5F5F5;color:${BRAND_PRIMARY_DARK};font-size:22px;text-align:center;line-height:64px;">GS</div>`;
   const nameHtml = href ? `<a href="${escapeHtml(href)}" style="color:${TEXT};text-decoration:none;font-weight:600;">${name}</a>` : `<span style="font-weight:600;">${name}</span>`;
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:14px;">
     <tr>

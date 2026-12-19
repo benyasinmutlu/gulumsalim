@@ -21,9 +21,10 @@ import { type DeliverySource, isPttTrackedShipment, sellerDeliveryBlockedMessage
 
 // bkz. satıcı denetimi VB-5.
 export const PTT_REGISTERED_CANCEL_MESSAGE = "Bu kalem için PTT kaydı oluşturuldu; iptal için destek ile iletişime geçin";
-import { commissionRateForDelivery, DEFAULT_COMMISSION_RATE } from "./commission";
+import { commissionRateForDelivery } from "./commission";
 import { orderItemDeliveredEvent } from "../accounting/accounting-events";
-import { formatKurus, toKurus } from "../accounting/accounting-money";
+import { calculateEarning, earningGrossBase } from "./earnings";
+export { calculateEarning, earningGrossBase };
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
 // bkz. kullanıcı isteği: "kargo ... gibi mailler gönderelim" - uygulama içi
@@ -53,26 +54,6 @@ const ALLOWED_TRANSITIONS: Record<Status, Status[]> = {
 
 export function isTransitionAllowed(current: OrderItemStatus, next: OrderItemStatus): boolean {
   return ALLOWED_TRANSITIONS[current].includes(next);
-}
-
-export function calculateEarning(total: string, commissionRatePercent: number | null) {
-  const rate = commissionRatePercent ?? DEFAULT_COMMISSION_RATE;
-  const grossCents = Math.round(Number(total) * 100);
-  const commissionCents = Math.round(grossCents * rate / 100);
-  const netCents = grossCents - commissionCents;
-  return {
-    grossAmount: (grossCents / 100).toFixed(2),
-    commissionAmount: (commissionCents / 100).toFixed(2),
-    netAmount: (netCents / 100).toFixed(2),
-  };
-}
-
-// Hakediş brütü = kalem toplamı - satıcı finansmanlı kampanya payı (>= 0).
-export function earningGrossBase(total: string, vendorFundedCampaignDiscount: string | null | undefined): string {
-  const totalKurus = toKurus(total) ?? 0n;
-  const discountKurus = toKurus(vendorFundedCampaignDiscount ?? "0") ?? 0n;
-  const base = totalKurus - discountKurus;
-  return formatKurus(base > 0n ? base : 0n);
 }
 
 export class OrderItemNotFoundError extends Error {}

@@ -83,6 +83,7 @@ export default function ProductCard({
             <span className="product-rating-count">({product.reviewCount})</span>
           </div>
         )}
+        {product.proof && <small className="product-proof">{product.proof}</small>}
         <div className="product-price">
           <span className="price-current">{formatPriceLabel(price)}</span>
           {price.oldPrice !== null && <span className="price-old">{formatTry(price.oldPrice)} ₺</span>}

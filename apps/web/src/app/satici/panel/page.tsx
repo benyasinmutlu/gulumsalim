@@ -74,6 +74,11 @@ export default async function VendorDashboardPage() {
             <Link href="/satici/panel/urunler/yeni" className="btn btn-pr">{individual ? "Ürün Sat" : "Ürün ekle"}</Link>
             {individual && profile && <ContinueListing vendorId={profile.id} draftId={drafts?.[0]?.id} />}
           </div>
+          {!individual && profile && <nav className="work-links" aria-label="Mağaza yönetimi">
+            <Link href="/satici/panel/toplu-yukleme"><strong>Toplu yükleme</strong><small>Dosyayla ürün ekle</small></Link>
+            <Link href="/satici/panel/raporlar"><strong>Raporlar</strong><small>Satış performansını incele</small></Link>
+            <Link href="/satici/panel/magaza-duzeni"><strong>Mağaza düzeni</strong><small>Vitrinini düzenle</small></Link>
+          </nav>}
           <div className="vendor-work-links">
             <Link href="/satici/panel/siparisler?status=processing">Gönderim bekleyen siparişler</Link>
             <Link href="/satici/panel/mesajlar">Mesajlar{unread && unread.messages > 0 ? ` · ${unread.messages} okunmamış` : ""}</Link>

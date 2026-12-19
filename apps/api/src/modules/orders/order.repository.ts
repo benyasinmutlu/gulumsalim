@@ -13,7 +13,7 @@ import { reserveCouponUse, releaseCouponUse } from "./coupon.repository";
 import { sortStockReservations, withTransactionRetry } from "./order-concurrency";
 import { CouponUsageLimitError } from "./coupon.service";
 import { createShipmentsForOrder } from "./shipment.repository";
-import { orderPaidEvent } from "../accounting/accounting-events";
+import { orderPaidEvent, paymentOrphanedEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 import { commissionRateSnapshot } from "../vendors/commission";
 
@@ -82,7 +82,7 @@ export class InsufficientStockError extends Error {
 // ürün aktif kalır (satıcı yeniden stok girip devam edebilir).
 // Dönüş: stoğu düşürülen bireysel satıcı ürünleri (otomatik pasife düşmüş
 // olabilirler) - bkz. syncProductsToIndexAfterCommit (PL-7).
-async function decrementOrderItemStock(tx: Tx, items: CreateOrderItemInput[]): Promise<number[]> {
+async function decrementOrderItemStock(tx: Tx, items: {productId:number; variantId?:number|null; quantity:number}[]): Promise<number[]> {
   const individualProductIds: number[] = [];
   for (const item of sortStockReservations(items)) {
     if (item.variantId) {
@@ -351,6 +351,7 @@ async function createOrderOnce(data: CreateOrderInput) {
       .insert(orders)
       .values({
         customerId: data.customerId,
+        deductStockOnPayment: true,
         orderNumber: data.orderNumber,
         subtotal: data.subtotal,
         shippingFee: data.shippingFee,
@@ -378,20 +379,27 @@ async function createOrderOnce(data: CreateOrderInput) {
       .values(data.items.map((item, index) => ({ ...item, orderId: order.id, commissionRate: commissionRates[index] })))
       .returning();
 
-    const individualProductIds = await decrementOrderItemStock(tx, data.items);
+    // Availability check only. No lock or stock change survives checkout.
+    for (const item of data.items) {
+      const [available] = await tx.select({ id: products.id }).from(products)
+        .where(and(eq(products.id,item.productId), eq(products.vendorId,item.vendorId),
+          eq(products.status,"active"), item.variantId
+            ? sql`exists (select 1 from product_variants pv where pv.id=${item.variantId} and pv.product_id=${products.id} and pv.stock>=${item.quantity})`
+            : gte(products.stock,item.quantity))).limit(1);
+      if (!available) throw new InsufficientStockError(item.productId);
+    }
 
     if (data.couponId && !(await reserveCouponUse(tx, data.couponId, data.customerId))) {
       throw new CouponUsageLimitError();
     }
 
-    return { order, items: insertedItems, individualProductIds };
+    return { order, items: insertedItems };
   });
 }
 
 export async function createOrder(data: CreateOrderInput) {
   const created = await withTransactionRetry(() => createOrderOnce(data));
   // bkz. PL-7: rezervasyonla pasife düşen bireysel ürün aramadan çıksın.
-  syncProductsToIndexAfterCommit([...created.individualProductIds, ...data.items.map((item) => item.productId)]);
   return { order: created.order, items: created.items };
 }
 
@@ -434,7 +442,7 @@ export async function findOwnPendingOrderLines(subject: { customerId?: number; o
     .select({ productId: orderItems.productId, variantId: orderItems.variantId })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
-    .where(and(eq(orders.paymentStatus, "pending"), or(...conditions)));
+    .where(and(eq(orders.paymentStatus, "pending"), eq(orders.deductStockOnPayment, false), or(...conditions)));
 }
 
 // bkz. satın alma denetimi PF-3: "Bekleyen bir ödemeniz var - devam et".
@@ -571,6 +579,7 @@ export async function markOrderPaid(
       .where(and(eq(orders.id, orderId), eq(orders.paymentStatus, "pending")))
       .returning({
         id: orders.id,
+        deductStockOnPayment: orders.deductStockOnPayment,
         shippingAddress: orders.shippingAddress,
         orderNumber: orders.orderNumber,
         customerId: orders.customerId,
@@ -598,6 +607,32 @@ export async function markOrderPaid(
     // yarıda bırakan/ödemesi başarısız olan denemeler için asla oluşmaz
     // (bkz. shipment.repository.ts createShipmentsForOrder yorumu).
     const paidOrder = transitioned[0]!;
+    if (paidOrder.deductStockOnPayment) {
+      const lines = await tx.select().from(orderItems).where(eq(orderItems.orderId,orderId));
+      try {
+        // Roll back every line and outbound inventory event together on a late sellout.
+        await tx.transaction(async savepoint => {
+          for (const line of sortStockReservations(lines)) {
+            const [active] = await savepoint.select({id:products.id}).from(products)
+              .where(and(eq(products.id,line.productId),eq(products.vendorId,line.vendorId),eq(products.status,"active")))
+              .for("update");
+            if (!active) throw new InsufficientStockError(line.productId);
+          }
+          await decrementOrderItemStock(savepoint, lines);
+        });
+      } catch (error) {
+        if (!(error instanceof InsufficientStockError)) throw error;
+        // Capture succeeded. Never ship or count a sale. Persist reconciliation in this transaction.
+        await tx.update(orders).set({status:"cancelled",paymentStatus:"failed",paidAt:null}).where(eq(orders.id,orderId));
+        await tx.update(orderItems).set({vendorStatus:"cancelled",cancelledAt:paidAt}).where(eq(orderItems.orderId,orderId));
+        if (paidOrder.couponId) await releaseCouponUse(tx,paidOrder.couponId);
+        await enqueueAccountingEventTx(tx,paymentOrphanedEvent({
+          orderId, orderNumber:paidOrder.orderNumber, paymentId, paidPrice:paidOrder.total,
+          price:paidOrder.total, orderPaymentStatus:"failed", detectedAt:paidAt, verified:true,
+        }));
+        return null;
+      }
+    }
     const recipient = paidOrder.shippingAddress as {
       fullName: string; phone: string; city: string; district: string; addressLine: string; zipCode?: string;
     };
@@ -663,12 +698,12 @@ export async function markOrderPaymentFailed(orderId: number) {
       .update(orders)
       .set({ paymentStatus: "failed", status: "cancelled" })
       .where(and(eq(orders.id, orderId), eq(orders.paymentStatus, "pending")))
-      .returning({ id: orders.id, couponId: orders.couponId });
+      .returning({ id: orders.id, couponId: orders.couponId, deferred:orders.deductStockOnPayment });
     // Yalnız 'pending' -> 'failed'. Zaten 'paid' bir sipariş asla failed
     // yapılmaz (ve stoğu ikinci kez geri yüklenmez); zaten 'failed' ise no-op.
     if (transitioned.length !== 1) return { changed: false, reindex: [] as number[] };
     await tx.update(orderItems).set({ vendorStatus: "cancelled", cancelledAt: new Date() }).where(eq(orderItems.orderId, orderId));
-    const reindex = await restoreOrderItemStock(tx, orderId);
+    const reindex = transitioned[0]!.deferred ? [] : await restoreOrderItemStock(tx, orderId);
     if (transitioned[0]!.couponId) await releaseCouponUse(tx, transitioned[0]!.couponId);
     return { changed: true, reindex };
   });
@@ -828,6 +863,9 @@ async function toCustomerOrderView(row: OrderRow) {
     id: row.id,
     orderNumber: row.orderNumber,
     status: row.status,
+    paymentUnderReview: row.paymentStatus==="failed" && (await db.select({id:accountingOutbox.id}).from(accountingOutbox)
+      .where(and(eq(accountingOutbox.orderId,row.id),eq(accountingOutbox.eventType,"payment.orphaned"),
+        eq(accountingOutbox.status,"needs_review"))).limit(1)).length>0,
     paymentStatus: row.paymentStatus,
     paymentProvider: row.paymentProvider,
     subtotal: row.subtotal,
@@ -893,6 +931,7 @@ export async function findOrdersByCustomer(customerId: number) {
       orderNumber: orders.orderNumber,
       status: orders.status,
       paymentStatus: orders.paymentStatus,
+      paymentUnderReview: sql<boolean>`exists (select 1 from accounting_outbox a where a.order_id=orders.id and a.event_type='payment.orphaned' and a.status='needs_review')`,
       total: orders.total,
       createdAt: orders.createdAt,
       itemCount: sql<number>`COUNT(${orderItems.id})`.mapWith(Number),

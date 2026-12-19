@@ -1,5 +1,7 @@
 "use client";
 
+import { AddressParts } from "./address-parts";
+import { validTurkishId, identityError } from "../../../lib/turkish-id";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ClientApiError, mutateJson } from "@/lib/client-api";
 import type { CustomerAddress, CustomerProfile } from "@/lib/types";
@@ -129,8 +131,8 @@ export default function CheckoutForm({
   const [notice, setNotice] = useState("");
   const [primary, setPrimary] = useState(defaultAddress?.isDefault ?? false);
   const [title,setTitle]=useState(defaultAddress?.title ?? "");
-  const [parts,setParts]=useState({neighborhood:"",street:"",building:"",unit:"",note:""});
-  const addressLine = [parts.neighborhood, parts.street, parts.building && "No "+parts.building, parts.unit && "Daire "+parts.unit,line,parts.note].filter(Boolean).join(", ");
+  const [parts,setParts]=useState({neighborhood:"",street:"",building:"",floor:"",unit:"",note:""});
+  const addressLine = [parts.neighborhood, parts.street, parts.building && "No "+parts.building, parts.floor && "Kat "+parts.floor, parts.unit && "Daire "+parts.unit,line,parts.note].filter(Boolean).join(", ");
   const [books,setBooks]=useState(profiles??[]);
   const initial=profiles?.find(row=>row.isDefault);
   const [bookTitle,setBookTitle]=useState(initial?.title??"");
@@ -168,7 +170,7 @@ export default function CheckoutForm({
 
   function choose(id: number) {
     const a = saved.find(row => row.id === id);
-    setTitle(a?.title??"");setParts({neighborhood:"",street:"",building:"",unit:"",note:""});
+    setTitle(a?.title??"");setParts({neighborhood:"",street:"",building:"",floor:"",unit:"",note:""});
     setSelected(id); setPrimary(!!a?.isDefault); setNotice("");
     setFullName(a?.fullName || profile?.fullName || ""); setPhone(a?.phone || profile?.phone || "");
     setCity(a?.city ?? ""); setDistrict(a?.district ?? ""); setAddressLine(a?.addressLine ?? ""); setZipCode(a?.zipCode ?? "");
@@ -204,7 +206,15 @@ export default function CheckoutForm({
   const [contractError, setContractError] = useState<string | null>(null);
   const [contractAccepted, setContractAccepted] = useState(false);
 
+  const [identityTouched, setIdentityTouched] = useState(false);
+  function checkIdentity() {
+    if (validTurkishId(identityNumber)) return true;
+    setIdentityTouched(true);
+    document.getElementById("checkout-identity")?.focus();
+    return false;
+  }
   async function handlePreviewContract() {
+    if (!checkIdentity()) return;
     setContractLoading(true);
     setContractError(null);
     try {
@@ -271,6 +281,7 @@ export default function CheckoutForm({
   // açılmaz). Sözleşme önizlemesi kendi rezervasyonumuz yüzünden artık
   // hesaplanamıyor olabilir; kabul zaten o siparişte kayıtlıdır.
   async function submitCheckout(resume: boolean) {
+    if (!checkIdentity()) return;
     setLoading(true);
     setError(null);
     let digest: string | null = null;
@@ -384,38 +395,42 @@ export default function CheckoutForm({
         />
       </div>
       <div className="form-group">
-        <label htmlFor="checkout-identity">T.C. Kimlik / Pasaport No</label>
+        <label htmlFor="checkout-identity">T.C. Kimlik No</label>
         <input
           id="checkout-identity"
           className="form-control"
           type="text"
           required
-          minLength={5}
-          maxLength={30}
+          inputMode="numeric"
+          maxLength={11}
+          aria-invalid={identityTouched && !validTurkishId(identityNumber)}
+          onBlur={() => setIdentityTouched(true)}
+          onInvalid={event => { event.preventDefault(); checkIdentity(); }}
           autoComplete="off"
           value={identityNumber}
-          onChange={(event) => setIdentityNumber(event.target.value.replace(/[^A-Za-z0-9]/g, ""))}
+          onChange={(event) => setIdentityNumber(event.target.value.replace(/[^0-9]/g, ""))}
           aria-describedby="checkout-identity-help"
         />
         <small id="checkout-identity-help" className="form-help">
-          Ödeme kuruluşunun zorunlu alıcı doğrulaması için kullanılır; hesabınızda veya sipariş kaydında saklanmaz.
+          {identityTouched && !validTurkishId(identityNumber) ? <span role="alert">{identityError}</span> :
+            "Ödeme için kullanılır. Hesap ve sipariş kaydında saklanmaz."}
         </small>
       </div>
       <div className="form-row">
         <div className="form-group">
-          <AddressSuggestions city={city} district={district}/><label htmlFor="del-city">İl</label>
-          <input className="form-control" required id="del-city" list="area-0" maxLength={FIELD_LIMITS.city} value={city} onChange={(e) => {setCity(e.target.value);setDistrict("");setParts({...parts,neighborhood:""})}} />
+          <AddressSuggestions city={city} district={district} neighborhood={parts.neighborhood}/><label htmlFor="del-city">İl</label>
+          <input className="form-control" required id="del-city" list="area-0" maxLength={FIELD_LIMITS.city} value={city} onChange={(e) => {setCity(e.target.value);setDistrict("");setParts({...parts,neighborhood:"",street:""})}} />
         </div>
         <div className="form-group">
           <label>İlçe</label>
-          <input className="form-control" required list="area-1" maxLength={FIELD_LIMITS.district} value={district} onChange={(e) => {setDistrict(e.target.value);setParts({...parts,neighborhood:""})}} />
+          <input className="form-control" required list="area-1" maxLength={FIELD_LIMITS.district} value={district} onChange={(e) => {setDistrict(e.target.value);setParts({...parts,neighborhood:"",street:""})}} />
         </div>
       </div>
       <div className="form-row">
         <div className="form-group">
           <details className="delivery-parts" open={!selected}>
             <summary>Mahalle, sokak ve bina bilgileri</summary>
-            {([["neighborhood","Mahalle"],["street","Cadde veya sokak"],["building","Bina no"],["unit","Daire no"],["note","Adres tarifi"]] as const).map(([k,name])=><label key={k}>{name}<input className="form-control" list={k==="neighborhood"?"area-2":undefined} maxLength={80} value={parts[k]} onChange={e=>setParts({...parts,[k]:e.target.value})}/></label>)}
+            <AddressParts parts={parts} setParts={setParts}/>
           </details>
           <label>Açık adres</label>
           {addressLine.length>300 && <span role="alert">Adres en fazla 300 karakter olabilir.</span>}

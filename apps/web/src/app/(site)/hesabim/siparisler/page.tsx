@@ -7,11 +7,11 @@ import AccountPageHeader from "@/components/account-page-header";
 
 export const metadata: Metadata = { title: "Siparişlerim | Gülüm Şalım" };
 
-async function getOrders(): Promise<CustomerOrderListItem[]> {
+async function getOrders(): Promise<CustomerOrderListItem[] | null> {
   try {
     return await apiFetchJson<CustomerOrderListItem[]>("/orders");
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -39,15 +39,21 @@ const STATUS_LABEL: Record<CustomerOrderListItem["status"], string> = {
 // biçimde "Ödeme Bekleniyor" gösterirdi. paymentStatus === "failed" burada
 // ayrı ve doğru bir etiketle işaretlenir.
 function statusBadge(order: CustomerOrderListItem) {
+  if (order.paymentUnderReview) return {label:"Ödeme inceleniyor",className:"status-pending"};
   if (order.paymentStatus === "failed") {
     return { label: "Ödeme Başarısız", className: "status-failed" };
   }
   return { label: STATUS_LABEL[order.status], className: `status-${order.status}` };
 }
 
-export default async function CustomerOrdersPage() {
-  const [orders, pendingReviews] = await Promise.all([getOrders(), getPendingReviews()]);
+export default async function CustomerOrdersPage({searchParams}:{searchParams:Promise<{durum?:string}>}) {
+  const [all, pendingReviews] = await Promise.all([getOrders(), getPendingReviews()]);
 
+  if (!all) return <section role="alert"><h1>Siparişlerim</h1><p>Siparişleriniz yüklenemedi.</p><Link href="/hesabim/siparisler?yenile=1">Tekrar dene</Link></section>;
+  const {durum}=await searchParams;
+  const filters=[["","Tümü"],...Object.entries(STATUS_LABEL),["review","Ödeme inceleniyor"],["failed","Ödeme başarısız"]] as const;
+  const active=filters.find(([key])=>key===durum)?.[0]??"";
+  const orders=active?all.filter(row=>(row.paymentUnderReview?"review":row.paymentStatus==="failed"?"failed":row.status)===active):all;
   return (
     <>
       <PendingReviewsPrompt items={pendingReviews} />
@@ -57,7 +63,11 @@ export default async function CustomerOrdersPage() {
         subtitle={orders.length > 0 ? `${orders.length} sipariş` : "Sipariş geçmişiniz"}
       />
 
-      {orders.length === 0 ? (
+      <nav className="order-tabs" aria-label="Sipariş durumu">
+        {filters.map(([key,label])=><Link key={key} href={"/hesabim/siparisler"+(key?"?durum="+key:"")}
+          aria-current={active===key?"page":undefined}>{label}</Link>)}
+      </nav>
+      {orders.length===0 && active ? <p role="status">Bu durumda siparişiniz yok.</p> : orders.length === 0 ? (
         <div className="form-card account-empty-state">
           <i className="fas fa-box-open" />
           <p>Henüz hiç siparişiniz yok.</p>

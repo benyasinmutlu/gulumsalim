@@ -104,7 +104,7 @@ describe.runIf(Boolean(integrationDatabaseUrl))("purchase tail integration", () 
     await pool?.end();
   });
 
-  it("snapshots pack contents while reserving and restoring stock in packs", async () => {
+  it("snapshots pack contents without reserving unpaid stock", async () => {
     const [packageProduct] = await db.insert(schema.products).values({
       vendorId, categoryId: (await db.select({ categoryId: schema.products.categoryId })
         .from(schema.products).where(eq(schema.products.id, productId)))[0]!.categoryId,
@@ -121,10 +121,37 @@ describe.runIf(Boolean(integrationDatabaseUrl))("purchase tail integration", () 
     expect(created.items[0]).toMatchObject({ packageUnits: 3, quantity: 2, total: "600.00" });
     const stock = async () => (await db.select({ stock: schema.products.stock })
       .from(schema.products).where(eq(schema.products.id, id)))[0]?.stock;
-    expect(await stock()).toBe(3);
+    expect(await stock()).toBe(5);
     await expect(db.update(schema.products).set({ packageUnits: 4 }).where(eq(schema.products.id, id))).rejects.toThrow();
     await orderRepo.markOrderPaymentFailed(created.order.id);
     expect(await stock()).toBe(5);
+  });
+
+  it("deducts only one last item after concurrent captures and queues the other for review", async () => {
+    const [single] = await db.insert(schema.products).values({
+      vendorId, categoryId: (await db.select().from(schema.products).where(eq(schema.products.id,productId)))[0]!.categoryId,
+      name:"Son ürün",slug:"last-"+suffix,basePrice:"100.00",stock:1,status:"active",isSecondHand:true,
+    }).returning();
+    const id=single!.id;
+    const pending=await Promise.all([1,2,3].map(n=>makeOrder({items:[{
+      productId:id,vendorId,unitPrice:"100.00",quantity:1,total:"100.00",
+      paymentItemRef:"last-"+suffix+"-"+n,productNameSnapshot:"Son ürün",
+    }]})));
+    const stock=async()=>(await db.select().from(schema.products).where(eq(schema.products.id,id)))[0]!.stock;
+    expect(await stock()).toBe(1);
+    await orderRepo.markOrderPaymentFailed(pending[2]!.order.id);
+    expect(await stock()).toBe(1);
+    const pay=(n:number)=>orderRepo.markOrderPaid(pending[n]!.order.id,"p-"+suffix+"-"+n,[
+      {orderItemId:pending[n]!.items[0]!.id,paymentTransactionId:"t-"+suffix+"-"+n,paidPrice:"100.00"}]);
+    const results=await Promise.all([pay(0),pay(1)]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await pay(0)).toBe(false);
+    expect(await pay(1)).toBe(false);
+    expect(await stock()).toBe(0);
+    const loser=pending[results.indexOf(false)]!.order.id;
+    expect(await db.select().from(schema.shipments).where(eq(schema.shipments.orderId,loser))).toHaveLength(0);
+    const events=await db.select().from(schema.accountingOutbox).where(eq(schema.accountingOutbox.orderId,loser));
+    expect(events).toMatchObject([{eventType:"payment.orphaned",status:"needs_review"}]);
   });
 
   it("PF-12: keeps the purchase-time variant label after the variant is renamed", async () => {

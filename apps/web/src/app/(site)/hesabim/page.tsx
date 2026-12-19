@@ -11,12 +11,14 @@ const statusLabels: Record<CustomerOrderListItem["status"], string> = {
 };
 
 const quickLinks = [
+  { href:"/hesabim/koleksiyonlarim", label:"Koleksiyonlarım", icon:"fa-layer-group" },
   { href: "/hesabim/adresler", label: "Adreslerim", icon: "fa-location-dot" },
   { href: "/hesabim/favoriler", label: "Favorilerim", icon: "fa-heart" },
   { href: "/hesabim/magazalarim", label: "Takip Ettiğim Mağazalar", icon: "fa-store" },
 ];
 
 const utilityLinks = [
+  {href:"/sepet",label:"Sepetim",icon:"fa-bag-shopping"},
   { href: "/hesabim/kuponlarim", label: "Kuponlarım", icon: "fa-ticket" },
   { href: "/kampanyalar", label: "Kampanyalar", icon: "fa-tag" },
   { href: "/hesabim/degerlendirmelerim", label: "Değerlendirmelerim", icon: "fa-star" },
@@ -62,7 +64,7 @@ export default async function AccountPage() {
               <strong>#{latest.orderNumber}</strong>
               <time dateTime={latest.createdAt}>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "medium" }).format(new Date(latest.createdAt))}</time>
             </div>
-            <span className="account-order-status">{latest.paymentStatus === "failed" ? "Ödeme Başarısız" : statusLabels[latest.status]}</span>
+            <span className="account-order-status">{latest.paymentUnderReview?"Ödeme inceleniyor":latest.paymentStatus === "failed" ? "Ödeme Başarısız" : statusLabels[latest.status]}</span>
             <div className="account-order-actions">
               <Link className="btn btn-primary btn-sm" href={detailPath!}>Sipariş Detayı</Link>
               {shipment && <Link className="btn btn-secondary btn-sm" href={`${detailPath}#kargo-${shipment.id}`}>Kargo Takibi</Link>}

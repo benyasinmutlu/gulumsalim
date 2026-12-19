@@ -16,6 +16,7 @@ export interface CustomerOrderListItem {
   id: number;
   orderNumber: string;
   status: "pending" | "processing" | "shipped" | "delivered" | "cancelled" | "refunded";
+  paymentUnderReview?: boolean;
   paymentStatus: "pending" | "paid" | "failed" | "refunded";
   total: string;
   createdAt: string;
@@ -36,6 +37,7 @@ export interface CustomerOrderDetail {
   id: number;
   orderNumber: string;
   status: "pending" | "processing" | "shipped" | "delivered" | "cancelled" | "refunded";
+  paymentUnderReview?: boolean;
   paymentStatus: "pending" | "paid" | "failed" | "refunded";
   paymentProvider: string;
   subtotal: string;
@@ -176,6 +178,7 @@ export type ProductBadge = { kind: "new" | "bestseller" | "low_stock"; rank?: nu
 
 export interface ProductListItem {
   packageUnits?: number;
+  proof?: string | null;
   badge?: ProductBadge | null;
   id: number;
   name: string;
@@ -248,6 +251,7 @@ export interface ProductVariant {
 
 export interface ProductDetail {
   packageUnits?: number;
+  proof?: string | null;
   badge?: ProductBadge | null;
   variantBadges?: Record<number, ProductBadge | null>;
   id: number;

@@ -269,6 +269,8 @@ export async function deleteCustomerAccountData(id: number): Promise<DeleteCusto
     ];
     const hasDurableFootprint = durableChecks.some((rows) => rows.length > 0);
 
+    await tx.execute(sql`DELETE FROM member_collection_saves WHERE customer_id=${id}`);
+    await tx.execute(sql`DELETE FROM member_collections WHERE customer_id=${id}`);
     await tx.delete(billingProfiles).where(eq(billingProfiles.customerId, id));
     await tx.delete(customerAddresses).where(eq(customerAddresses.customerId, id));
     await tx.delete(productFavorites).where(eq(productFavorites.customerId, id));

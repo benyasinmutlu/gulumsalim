@@ -38,6 +38,7 @@
     "fastify-plugin": "^5.0.1",
     "fastify-type-provider-zod": "^5.1.0",
     "google-auth-library": "^11.0.0",
+    "html-to-text": "9",
     "ioredis": "^5.4.1",
     "iyzipay": "^2.0.71",
     "meilisearch": "^0.59.0",
@@ -53,6 +54,7 @@
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
+    "@types/html-to-text": "9",
     "@types/node": "^22.10.1",
     "@types/node-cron": "^3.0.11",
     "@types/nodemailer": "^8.0.1",

@@ -28,7 +28,11 @@ export function getCookieConsent(): CookieConsent | null {
 
 export function setCookieConsent(consent: Omit<CookieConsent, "zorunlu" | "decidedAt">): CookieConsent {
   const full: CookieConsent = { zorunlu: true, ...consent, decidedAt: new Date().toISOString() };
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(full));
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(full));
+    if(!full.islevsellik) window.localStorage.removeItem("gs-recent-searches");
+  } catch { /* Storage can be unavailable in private browsing. */ }
+  window.dispatchEvent(new Event("gs-consent-updated"));
 
   // localStorage sadece "bandoyu bir daha gösterme" içindir - KVKK/denetim
   // açısından kanıt sayılmaz, bu yüzden aynı tercih sunucuya da kaydedilir

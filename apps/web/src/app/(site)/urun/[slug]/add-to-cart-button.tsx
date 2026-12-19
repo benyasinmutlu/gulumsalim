@@ -104,8 +104,9 @@ export default function AddToCartButton({ productId, packageUnits = 1, badge, va
   const sizes = useMemo(() => [...new Set(variants.map((v) => v.size).filter((s): s is string => !!s))], [variants]);
   const colors = useMemo(() => [...new Set(variants.map((v) => v.color).filter((c): c is string => !!c))], [variants]);
 
-  const [selectedSize, setSelectedSize] = useState<string | null>(sizes[0] ?? null);
-  const [selectedColor, setSelectedColor] = useState<string | null>(colors[0] ?? null);
+  const firstAvailable = variants.find(v=>v.stock>0) ?? variants[0];
+  const [selectedSize, setSelectedSize] = useState<string | null>(firstAvailable?.size ?? null);
+  const [selectedColor, setSelectedColor] = useState<string | null>(firstAvailable?.color ?? null);
   const [quantity, setQuantity] = useState(1);
   const [loading, setLoading] = useState(false);
   const [buyNowLoading, setBuyNowLoading] = useState(false);
@@ -210,7 +211,12 @@ export default function AddToCartButton({ productId, packageUnits = 1, badge, va
                 type="button"
                 className={`size-btn${selectedSize === size ? " active" : ""}`}
                 aria-pressed={selectedSize === size}
-                onClick={() => setSelectedSize(size)}
+                disabled={loading || buyNowLoading || !variants.some(v=>v.size===size && v.stock>0)}
+                onClick={() => {
+                  const matching=variants.filter(v=>v.size===size && v.stock>0);
+                  const next=matching.find(v=>v.color===selectedColor)??matching[0];
+                  if(next){ setSelectedSize(size);setSelectedColor(next.color??null);setMessage(null);setJustAdded(false); }
+                }}
               >
                 {size}
               </button>
@@ -231,7 +237,12 @@ export default function AddToCartButton({ productId, packageUnits = 1, badge, va
                 type="button"
                 className={`size-btn${selectedColor === color ? " active" : ""}`}
                 aria-pressed={selectedColor === color}
-                onClick={() => setSelectedColor(color)}
+                disabled={loading || buyNowLoading || !variants.some(v=>v.color===color && v.stock>0)}
+                onClick={() => {
+                  const matching=variants.filter(v=>v.color===color && v.stock>0);
+                  const next=matching.find(v=>v.size===selectedSize)??matching[0];
+                  if(next){setSelectedColor(color);setSelectedSize(next.size??null);setMessage(null);setJustAdded(false);}
+                }}
               >
                 {color}
               </button>
@@ -240,6 +251,9 @@ export default function AddToCartButton({ productId, packageUnits = 1, badge, va
         </div>
       )}
 
+      {matchedVariant && <p role="status" className="variant-label">
+        {[matchedVariant.size,matchedVariant.color,matchedVariant.stock>0?"Stokta":"Tükendi"].filter(Boolean).join(" · ")}
+      </p>}
       {matchedVariant && (priceVaries || matchedVariant.priceOverride !== null) && (
         <p style={{ fontSize: "0.85rem", color: "var(--color-text-light)", marginBottom: "0.75rem" }}>
           Bu seçenek için fiyat: {selectedPriceLabel}

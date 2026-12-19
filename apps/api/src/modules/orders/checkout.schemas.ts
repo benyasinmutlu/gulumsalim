@@ -1,3 +1,4 @@
+import { validTurkishId, identityError } from "../../lib/turkish-id";
 import { z } from "zod";
 
 // bkz. satın alma denetimi PF-16: adres/telefon alanlarında üst sınır ve
@@ -73,9 +74,8 @@ export const checkoutSchema = z.object({
   billingAddress: billingSchema.optional(),
   shippingAddress: shippingAddressSchema,
   // iyzico buyer alanında zorunlu. Yalnız ödeme sağlayıcısına iletilir;
-  // sipariş veya müşteri tablosunda saklanmaz. Yabancı alıcılar pasaport
-  // numarası kullanabildiği için yalnız 11 haneli TCKN ile sınırlandırılmaz.
-  identityNumber: z.string().trim().min(5).max(30).regex(/^[A-Za-z0-9]+$/, "Geçerli bir kimlik veya pasaport numarası girin"),
+  // Kimlik numarası hesap veya sipariş tablosunda saklanmaz.
+  identityNumber: z.string({ error: identityError }).refine(validTurkishId, identityError),
   // Üye olmayan (misafir) checkout için gerekli - oturum açmış müşteride
   // zaten var olan e-posta kullanılır, bu alan yalnızca misafir akışında
   // zorunlu tutulur (bkz. checkout.service.ts startCheckout).
@@ -96,7 +96,7 @@ export const checkoutSchema = z.object({
 export const contractPreviewSchema = z.object({
   billingAddress: billingSchema.optional(),
   shippingAddress: shippingAddressSchema,
-  identityNumber: z.string().trim().min(5).max(30).regex(/^[A-Za-z0-9]+$/, "Geçerli bir kimlik veya pasaport numarası girin"),
+  identityNumber: z.string({ error: identityError }).refine(validTurkishId, identityError),
   email: checkoutEmailSchema.optional(),
   selectedLines: z.array(selectedLineSchema).min(1).optional(),
 });

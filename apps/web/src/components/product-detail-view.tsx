@@ -1,3 +1,5 @@
+import Community from "@/components/community";
+import MemberActions from "./member-actions";
 import ReviewPhoto from "./review-photo";
 import Link from "next/link";
 import { headers } from "next/headers";
@@ -296,6 +298,7 @@ export default async function ProductDetailView({
                 {discountText && <span className="badge badge-sale">{discountText}</span>}
               </div>
 
+        {product.proof && <small className="product-proof">{product.proof}</small>}
               <ProductCampaignBadge
                 productId={product.id}
                 categorySlug={category?.slug ?? ""}
@@ -316,7 +319,13 @@ export default async function ProductDetailView({
                 sizeChart={product.sizeChart}
               />
 
-              <div className="detail-vendor-card">
+              {customer&&<MemberActions productId={product.id}/>}
+              <nav className="order-tabs" aria-label="Ürün bölümleri">
+                <a href="#urun-yorum">Değerlendirmeler</a>
+                <a href="#urun-satici">Satıcı</a>
+                {relatedProducts.length>0&&<a href="#urun-benzer">Benzer ürünler</a>}
+              </nav>
+              <div id="urun-satici" className="detail-vendor-card">
                 <Link href={`/${product.vendorSlug}`} className="detail-vendor-link">
                   <span className="detail-vendor-logo">
                     {vendorSummary?.logo ? (
@@ -437,7 +446,7 @@ export default async function ProductDetailView({
           <div className="reviews-qna-grid">
             <div id="degerlendirmeler">
               <div className="section-header" style={{ textAlign: "left", marginBottom: 20 }}>
-                <h2 className="section-title">Değerlendirmeler {reviews.length > 0 && `(${reviews.length})`}</h2>
+                <h2 className="section-title" id="urun-yorum">Değerlendirmeler {reviews.length > 0 && `(${reviews.length})`}</h2>
               </div>
 
               {reviews.some(r=>r.hasPhoto) && <label className="photo-only"><input type="checkbox"/> Fotoğraflı Yorumlar</label>}
@@ -527,11 +536,12 @@ export default async function ProductDetailView({
         </div>
       </section>
 
+      <Community product={product.id}/>
       {relatedProducts.length > 0 && (
         <section className="products-section">
           <div className="container-hero">
             <div className="section-header" style={{ marginBottom: 20 }}>
-              <h2 className="section-title">Benzer Ürünler</h2>
+              <h2 className="section-title" id="urun-benzer">Benzer Ürünler</h2>
             </div>
             <div className="product-grid">
               {relatedProducts.map((p) => (

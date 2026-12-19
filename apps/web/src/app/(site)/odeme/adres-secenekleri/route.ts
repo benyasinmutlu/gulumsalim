@@ -4,7 +4,7 @@ export async function GET(request: Request) {
   const province = query.get("province");
   const district = query.get("district");
   if ([province,district].some(id => id !== null && !/^\d{1,5}$/.test(id))) return new Response(null,{status:400});
-  const path = district ? "neighborhoods?fields=name&districtId="+district :
+  const path = district ? "neighborhoods?fields=id,name&districtId="+district :
     province ? "districts?fields=id,name&provinceId="+province : "provinces?fields=id,name";
   try {
     const r = await fetch("https://api.turkiyeapi.dev/v1/"+path, { next:{revalidate:86400},signal:AbortSignal.timeout(3500) });

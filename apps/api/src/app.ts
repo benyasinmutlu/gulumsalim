@@ -1,3 +1,4 @@
+import { memberCollections } from "./modules/catalog/member-collections";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import formbody from "@fastify/formbody";
@@ -177,6 +178,7 @@ export function buildApp() {
   app.register(vendorDashboardRoutes);
   app.register(vendorReportsRoutes);
   app.register(customerAddressesRoutes);
+  app.register(memberCollections);
   app.register(adminSettingsRoutes);
   app.register(adminHomepageCollectionsRoutes);
   app.register(vendorPromoBannersRoutes);

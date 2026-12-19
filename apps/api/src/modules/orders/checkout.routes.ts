@@ -1,3 +1,4 @@
+import { verifiedNotification } from "./iyzico-webhook";
 import { readPresentation } from "./checkout-presentation";
 import { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
@@ -269,6 +270,20 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
     orderNumber
       ? `${siteOrigin}/siparis-sonucu?order=${encodeURIComponent(orderNumber)}&success=${state}&access=${createOrderAccessToken(orderNumber)}`
       : `${siteOrigin}/siparis-sonucu?success=${state}`;
+
+  app.post("/payment-webhook", {bodyLimit:16_384}, async(request,reply)=>{
+    const event=verifiedNotification(request.body,request.headers["x-iyz-signature-v3"],env.IYZICO_SECRET_KEY);
+    if(!event)return reply.code(401).send({error:{message:"Ödeme bildirimi doğrulanamadı."}});
+    try {
+      const result=await handlePaymentCallback(app,event.token,{
+        expectedPaymentId:event.iyziPaymentId,closeOnDefinitiveFailure:false,
+      });
+      return reply.code(result?.pending?503:200).send({ok:!result?.pending});
+    } catch {
+      request.log.warn("Ödeme bildirimi işlenemedi. Mutabakat bekleniyor.");
+      return reply.code(503).send({ok:false});
+    }
+  });
 
   app.post("/payment-callback", async (request, reply) => {
     const body = (request.body ?? {}) as { token?: unknown };

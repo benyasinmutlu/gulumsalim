@@ -1,3 +1,4 @@
+import { sandboxShares } from "./sandbox-shares";
 import { hostedUrl, readPresentation } from "./checkout-presentation";
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
@@ -580,6 +581,8 @@ export async function startCheckout(
   const bill = options.billingAddress ?? shippingAddress;
   let iyzicoResult;
   try {
+    const shares=env.IYZICO_SANDBOX_SELLERS
+      ? sandboxShares(env.IYZICO_SANDBOX_SELLERS,createdOrder.items,total.toFixed(2)) : null;
     iyzicoResult = await initializeCheckoutForm({
       locale: "tr",
       conversationId: randomUUID(),
@@ -615,6 +618,7 @@ export async function startCheckout(
         address: `${bill.district}, ${bill.addressLine}`,
       },
       basketItems: items.map((item) => ({
+        ...(shares?.get(item.paymentItemRef)??{}),
         id: item.paymentItemRef,
         name: item.productNameSnapshot,
         category1: "Giyim",
@@ -683,6 +687,7 @@ export interface PaymentCallbackResult {
 }
 
 export interface PaymentCallbackOptions {
+  expectedPaymentId?: string;
   // Tarayıcı dönüşünde (callback) kesin FAILURE siparişi hemen kapatır.
   // Mutabakat false geçer: alıcı açık formda yeniden deneyebileceği için
   // kapatma kararı PAYMENT_ABANDON_MS sonrasına bırakılır.
@@ -812,6 +817,7 @@ export async function handlePaymentCallback(
   }
 
   const result = await retrieveCheckoutForm(token);
+  if (options.expectedPaymentId && result.paymentStatus==="SUCCESS" && String(result.paymentId)!==options.expectedPaymentId) return pendingResult();
   const classification = classifyCheckoutFormResult(result, { token, basketId: order.orderNumber });
 
   if (classification === "success") {

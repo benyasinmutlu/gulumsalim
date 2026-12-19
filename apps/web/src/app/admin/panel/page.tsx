@@ -47,6 +47,17 @@ export default async function AdminPanelIndexPage() {
 
       <LiveAnalyticsPanel />
 
+      <nav className="work-links" aria-label="Günlük işlemler">
+        {[
+          ["siparisler","box","Siparişler","Hazırlık ve gönderimleri izle"],
+          ["muhasebe","receipt","Mutabakat","İnceleme bekleyen işlemleri kontrol et"],
+          ["iadeler","rotate-left","İadeler","Talepleri ve geri ödemeleri incele"],
+          ["saticilar","store","Satıcılar","Başvuruları ve mağazaları yönet"],
+          ["anasayfa-bolumleri","layer-group","Vitrin","Raf ve kategori sırasını düzenle"],
+          ["entegrasyonlar","plug","Entegrasyonlar","Bağlantı durumlarını incele"],
+        ].map(([path,icon,name,note])=><Link key={path} href={"/admin/panel/"+path}>
+          <i className={"fas fa-"+icon} aria-hidden="true"/> <strong>{name}</strong><small>{note}</small></Link>)}
+      </nav>
       <div className="admin-fin-stats">
         <div className="admin-fin-stat">
           <div className="admin-fin-stat-icon" style={{ background: "var(--admin-primary-light)", color: "var(--admin-primary)" }}>

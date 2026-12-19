@@ -40,6 +40,7 @@ const envSchema = z.object({
   IYZICO_API_KEY: z.string().min(1),
   IYZICO_SECRET_KEY: z.string().min(1),
   IYZICO_BASE_URL: z.string().url(),
+  IYZICO_SANDBOX_SELLERS: optionalEnv(z.string().max(50000)),
 
   // iyzico'nun ödeme sonucu POST-back yapacağı, dışarıdan erişilebilir tam
   // origin (örn. https://www.gulumsalim.com). Callback URL'i bunu kullanır.
@@ -177,6 +178,16 @@ const envSchema = z.object({
   AI_VENDOR_MAX_ACTIVE_JOBS: z.coerce.number().int().min(1).max(10).default(2),
   AI_PLATFORM_DAILY_JOB_CAP: z.coerce.number().int().min(0).max(100_000).default(100),
 }).superRefine((value, ctx) => {
+  const sandbox = value.IYZICO_BASE_URL.replace(/\/$/,"")==="https://sandbox-api.iyzipay.com";
+  if(value.IYZICO_SANDBOX_SELLERS && (!sandbox || value.NODE_ENV==="production")){
+    ctx.addIssue({code:"custom",path:["IYZICO_SANDBOX_SELLERS"],message:"Test satıcıları yalnız izole iyzico sandbox ortamında kullanılabilir."});
+  }
+  if(value.NODE_ENV==="production" && !/^https:\/\/api\.iyzipay\.com\/?$/.test(value.IYZICO_BASE_URL)){
+    ctx.addIssue({code:"custom",path:["IYZICO_BASE_URL"],message:"Canlı iyzico adresi geçersiz."});
+  }
+  if(Boolean(value.PTT_PASSWORD)!==Boolean(value.PTT_CUSTOMER_ID)){
+    ctx.addIssue({code:"custom",path:["PTT_CUSTOMER_ID"],message:"PTT müşteri bilgileri birlikte tanımlanmalıdır."});
+  }
   if (value.NODE_ENV === "production" && !value.MFA_ENC_KEY) {
     ctx.addIssue({
       code: "custom",

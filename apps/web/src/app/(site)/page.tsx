@@ -1,3 +1,4 @@
+import Community from "@/components/community";
 import ProductListingGrid from "@/components/product-listing-grid";
 import HomeProductShelf from "@/components/home-product-shelf";
 import StorefrontProductImage from "@/components/storefront-product-image";
@@ -359,6 +360,7 @@ export default async function Home() {
           {vendors.length > 0 && <ScrollReveal anim="fade-up"><PopularVendorsSection vendors={vendors} settings={discovery?.stores} /></ScrollReveal>}
         </section>
       )}
+      <Community/>
       {catalogue && <section className="container-hero all-catalog">
         <h2 className="section-title">Tüm Ürünler</h2>
         <ProductListingGrid initialItems={catalogue.items} initialCursor={catalogue.nextCursor} params={{}} home />

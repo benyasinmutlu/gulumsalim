@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/client";
 import { billingProfiles } from "../../db/schema/index";
@@ -8,6 +8,13 @@ import { createAddress, CustomerRecordLimitError, deleteAddress, listAddressesBy
 import { addressBodySchema, addressIdParamsSchema } from "./customer-addresses.schemas";
 
 const customerAddressesRoutes: FastifyPluginAsync = async (app) => {
+  // Public geographic directory. No session or address records are used.
+  app.get("/address-streets", async (request,reply) => {
+    const { neighborhood } = z.object({ neighborhood: z.coerce.number().int().positive().max(2147483647) }).strict().parse(request.query);
+    const rows = await db.execute(sql`SELECT name FROM address_streets
+      WHERE neighborhood_id = ${neighborhood} ORDER BY name LIMIT 1000`);
+    return reply.header("Cache-Control","public, max-age=3600").send(rows.rows);
+  });
   app.get("/billing-profiles", {preHandler:app.requireCustomer}, async (request, reply) => {
     const rows = await db.select().from(billingProfiles).where(eq(billingProfiles.customerId,request.session.customerId!));
     return reply.header("Cache-Control","private, no-store").send(rows);

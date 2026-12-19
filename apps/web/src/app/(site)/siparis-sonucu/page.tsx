@@ -24,6 +24,7 @@ interface OrderSummary {
   orderNumber: string;
   total: string;
   status: string;
+  paymentUnderReview?: boolean;
   paymentStatus?: "pending" | "paid" | "failed" | "refunded";
   rewardCoupon?: { code: string; value: string; usable: boolean } | null;
 }
@@ -70,7 +71,7 @@ async function getSupportContact(): Promise<SiteSettings> {
 // gerçek durum gösterilir. Erişim anahtarı adresten silindikten sonra
 // yenilenen sayfada da aynı uyarı kalır (sipariş bilgisi gösterilmez).
 function resolveView(lookup: OrderLookup, hasAccess: boolean, hasOrder: boolean, underReview: boolean): ResultView {
-  if (underReview) {
+  if (underReview || (lookup.state==="found" && lookup.order.paymentUnderReview)) {
     const paymentStatus = lookup.state === "found" ? lookup.order.paymentStatus : undefined;
     if (paymentStatus === "paid" || paymentStatus === "refunded") return "paid";
     if (paymentStatus === "pending") return "pending";

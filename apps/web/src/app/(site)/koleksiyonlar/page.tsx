@@ -1,3 +1,4 @@
+import Community from "@/components/community";
 import Link from "next/link";
 import type { Metadata } from "next";
 import { apiFetchJson } from "@/lib/api";
@@ -35,6 +36,7 @@ export default async function CollectionsPage() {
           </ul>
         )}
       </div>
+      <Community/>
     </main>
   );
 }
