@@ -76,6 +76,7 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
     .join(", ");
 
   const badge =
+    order.paymentStatus === "refunded" ? {label:"Ödemeniz iade edildi",className:"status-refunded"} :
     order.paymentUnderReview ? {label:"Ödeme inceleniyor. Yeniden ödeme yapmayın.",className:"status-pending"} : order.paymentStatus === "failed"
       ? { label: "Ödeme Başarısız", className: "status-failed" }
       : { label: STATUS_LABEL[order.status] ?? order.status, className: `status-${order.status}` };

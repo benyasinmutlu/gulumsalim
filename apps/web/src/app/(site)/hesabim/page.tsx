@@ -64,7 +64,7 @@ export default async function AccountPage() {
               <strong>#{latest.orderNumber}</strong>
               <time dateTime={latest.createdAt}>{new Intl.DateTimeFormat("tr-TR", { dateStyle: "medium" }).format(new Date(latest.createdAt))}</time>
             </div>
-            <span className="account-order-status">{latest.paymentUnderReview?"Ödeme inceleniyor":latest.paymentStatus === "failed" ? "Ödeme Başarısız" : statusLabels[latest.status]}</span>
+            <span className="account-order-status">{latest.paymentStatus==="refunded"?"Ödemeniz iade edildi":latest.paymentUnderReview?"Ödeme inceleniyor":latest.paymentStatus === "failed" ? "Ödeme Başarısız" : statusLabels[latest.status]}</span>
             <div className="account-order-actions">
               <Link className="btn btn-primary btn-sm" href={detailPath!}>Sipariş Detayı</Link>
               {shipment && <Link className="btn btn-secondary btn-sm" href={`${detailPath}#kargo-${shipment.id}`}>Kargo Takibi</Link>}

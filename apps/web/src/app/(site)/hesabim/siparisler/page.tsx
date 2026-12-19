@@ -39,6 +39,7 @@ const STATUS_LABEL: Record<CustomerOrderListItem["status"], string> = {
 // biçimde "Ödeme Bekleniyor" gösterirdi. paymentStatus === "failed" burada
 // ayrı ve doğru bir etiketle işaretlenir.
 function statusBadge(order: CustomerOrderListItem) {
+  if (order.paymentStatus === "refunded") return {label:"Ödemeniz iade edildi",className:"status-refunded"};
   if (order.paymentUnderReview) return {label:"Ödeme inceleniyor",className:"status-pending"};
   if (order.paymentStatus === "failed") {
     return { label: "Ödeme Başarısız", className: "status-failed" };
@@ -53,7 +54,7 @@ export default async function CustomerOrdersPage({searchParams}:{searchParams:Pr
   const {durum}=await searchParams;
   const filters=[["","Tümü"],...Object.entries(STATUS_LABEL),["review","Ödeme inceleniyor"],["failed","Ödeme başarısız"]] as const;
   const active=filters.find(([key])=>key===durum)?.[0]??"";
-  const orders=active?all.filter(row=>(row.paymentUnderReview?"review":row.paymentStatus==="failed"?"failed":row.status)===active):all;
+  const orders=active?all.filter(row=>(row.paymentStatus==="refunded"?"refunded":row.paymentUnderReview?"review":row.paymentStatus==="failed"?"failed":row.status)===active):all;
   return (
     <>
       <PendingReviewsPrompt items={pendingReviews} />

@@ -127,22 +127,22 @@ describe.runIf(Boolean(integrationDatabaseUrl))("purchase tail integration", () 
     expect(await stock()).toBe(5);
   });
 
-  it("deducts only one last item after concurrent captures and queues the other for review", async () => {
+  it.each(["success","timeout","retry"])("concurrent last item captures and compensation %s", async mode => {
     const [single] = await db.insert(schema.products).values({
       vendorId, categoryId: (await db.select().from(schema.products).where(eq(schema.products.id,productId)))[0]!.categoryId,
-      name:"Son ürün",slug:"last-"+suffix,basePrice:"100.00",stock:1,status:"active",isSecondHand:true,
+      name:"Son ürün",slug:"last-"+mode+suffix,basePrice:"100.00",stock:1,status:"active",isSecondHand:true,
     }).returning();
     const id=single!.id;
     const pending=await Promise.all([1,2,3].map(n=>makeOrder({items:[{
       productId:id,vendorId,unitPrice:"100.00",quantity:1,total:"100.00",
-      paymentItemRef:"last-"+suffix+"-"+n,productNameSnapshot:"Son ürün",
+      paymentItemRef:"last-"+mode+suffix+"-"+n,productNameSnapshot:"Son ürün",
     }]})));
     const stock=async()=>(await db.select().from(schema.products).where(eq(schema.products.id,id)))[0]!.stock;
     expect(await stock()).toBe(1);
     await orderRepo.markOrderPaymentFailed(pending[2]!.order.id);
     expect(await stock()).toBe(1);
-    const pay=(n:number)=>orderRepo.markOrderPaid(pending[n]!.order.id,"p-"+suffix+"-"+n,[
-      {orderItemId:pending[n]!.items[0]!.id,paymentTransactionId:"t-"+suffix+"-"+n,paidPrice:"100.00"}]);
+    const pay=(n:number)=>orderRepo.markOrderPaid(pending[n]!.order.id,"p-"+mode+suffix+"-"+n,[
+      {orderItemId:pending[n]!.items[0]!.id,paymentTransactionId:"t-"+mode+suffix+"-"+n,paidPrice:"100.00"}]);
     const results=await Promise.all([pay(0),pay(1)]);
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await pay(0)).toBe(false);
@@ -152,6 +152,33 @@ describe.runIf(Boolean(integrationDatabaseUrl))("purchase tail integration", () 
     expect(await db.select().from(schema.shipments).where(eq(schema.shipments.orderId,loser))).toHaveLength(0);
     const events=await db.select().from(schema.accountingOutbox).where(eq(schema.accountingOutbox.orderId,loser));
     expect(events).toMatchObject([{eventType:"payment.orphaned",status:"needs_review"}]);
+    const {compensateStockConflict} = await import("./stock-refund");
+    const {createHmac} = await import("node:crypto");
+    const {env} = await import("../../config/env");
+    let calls = 0;
+    const run = () => compensateStockConflict("127.0.0.1",async ({paymentId,price,conversationId})=>{
+      calls++;
+      if(mode==="timeout") throw new Error("timeout");
+      const signature=createHmac("sha256",env.IYZICO_SECRET_KEY)
+        .update([paymentId,"100","TRY",conversationId].join(":")).digest("hex");
+      return {paymentId,price,currency:"TRY",conversationId,signature,
+        status:mode==="retry" && calls===1?"failure":"success",retryable:true};
+    },loser);
+    const attempts=await Promise.all([run(),run(),run()]);
+    expect(attempts.filter(r=>r==="idle")).toHaveLength(2);
+    expect(calls).toBe(1);
+    expect(await run()).toBe("idle");
+    if(mode==="retry"){
+      await db.update(schema.accountingOutbox).set({nextAttemptAt:new Date(0)})
+        .where(eq(schema.accountingOutbox.orderId,loser));
+      expect(await run()).toBe("confirmed");
+      expect(calls).toBe(2);
+    }
+    expect(await run()).toBe("idle");
+    const [after]=await db.select().from(schema.orders).where(eq(schema.orders.id,loser));
+    expect(after?.paymentStatus).toBe(mode==="timeout"?"failed":"refunded");
+    expect(await stock()).toBe(0);
+
   });
 
   it("PF-12: keeps the purchase-time variant label after the variant is renamed", async () => {

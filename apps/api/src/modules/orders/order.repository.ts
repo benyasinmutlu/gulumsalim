@@ -626,10 +626,11 @@ export async function markOrderPaid(
         await tx.update(orders).set({status:"cancelled",paymentStatus:"failed",paidAt:null}).where(eq(orders.id,orderId));
         await tx.update(orderItems).set({vendorStatus:"cancelled",cancelledAt:paidAt}).where(eq(orderItems.orderId,orderId));
         if (paidOrder.couponId) await releaseCouponUse(tx,paidOrder.couponId);
-        await enqueueAccountingEventTx(tx,paymentOrphanedEvent({
+        const conflict = paymentOrphanedEvent({
           orderId, orderNumber:paidOrder.orderNumber, paymentId, paidPrice:paidOrder.total,
           price:paidOrder.total, orderPaymentStatus:"failed", detectedAt:paidAt, verified:true,
-        }));
+        });
+        await enqueueAccountingEventTx(tx,{...conflict,payload:{...conflict.payload,reason:"stock_conflict"}});
         return null;
       }
     }

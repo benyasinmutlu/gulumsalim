@@ -40,6 +40,7 @@ const host = process.env.API_HOST ?? "127.0.0.1";
 
 let orderReconcileJob: { stop: () => void } | null = null;
 let paymentPostmortemJob: { stop: () => void } | null = null;
+let stockRefundTimer: ReturnType<typeof setInterval> | undefined;
 let vendorMoneyJob: { stop: () => void } | null = null;
 let aiMediaJob: { stop: () => void } | null = null;
 
@@ -50,6 +51,14 @@ app
     // bkz. satın alma denetimi PF-1 takibi: "failed" kapanmış ama sonradan
     // tahsil edilmiş ödemeleri bulur (yalnız tespit; sipariş/iade değişmez).
     paymentPostmortemJob = startPaymentPostmortemJob(app);
+    const refundIp = env.IYZICO_SANDBOX_REFUND_IP;
+    if (refundIp && env.NODE_ENV !== "production" && new URL(env.IYZICO_BASE_URL).origin === "https://sandbox-api.iyzipay.com") {
+      stockRefundTimer = setInterval(() => {
+        void import("./modules/orders/stock-refund").then(m => m.compensateStockConflict(refundIp))
+          .catch(() => app.log.error("Stok iadesi için mutabakat gerekiyor."));
+      }, 30000);
+      stockRefundTimer.unref();
+    }
     // Hakediş: cayma süresi dolan kazançları serbest bırakır, geç kargo
     // cezalarını yazar, 15 günlük dönem ödeme taleplerini hazırlar.
     vendorMoneyJob = startVendorMoneyJob(app);
@@ -81,6 +90,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
     stopPttTrackingScheduler();
     stopAccountingDrainer();
     orderReconcileJob?.stop();
+    clearInterval(stockRefundTimer);
     paymentPostmortemJob?.stop();
     vendorMoneyJob?.stop();
     aiMediaJob?.stop();
