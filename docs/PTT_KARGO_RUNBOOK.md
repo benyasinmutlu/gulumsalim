@@ -65,8 +65,7 @@ Secret'lar shell ortamında tanımlıyken:
 pnpm --filter @gulumsalim/api ptt:verify:test
 ```
 
-Script yalnız test ortamında çalışır ve çıktı olarak PTT'ye iletilecek referans
-ile barkodu verir. Şifreyi veya tam SOAP gövdesini loglamaz.
+PTT_ENV=test açıkça tanımlanmalı. Varsayılan kontrol yalnız PTT_VERIFY_REFERENCE ile mevcut kaydı sorgular. Takip bulunamazsa çıkış kodu 2 olur. Barkodun kendisi yazdırılmaz. Referans yoksa yeni kayıt açılmaz. Yetkili test kaydı için ayrıca --register-test gerekir. Üretim kimliklerini kullanmayın.
 
 ## Operasyonel durumlar
 

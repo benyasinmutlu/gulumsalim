@@ -34,7 +34,10 @@ export default function PendingPaymentResume({
   const [dismissed, setDismissed] = useState(false);
 
   const started = useRef(false);
+  const inFlight = useRef(false);
   const resume = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setLoading(true);
     setError(null);
     try {
@@ -42,10 +45,11 @@ export default function PendingPaymentResume({
     } catch (err) {
       setError(
         err instanceof ClientApiError && err.code === "payment_unavailable" ? err.message : err instanceof ClientApiError && err.status === 404
-          ? "Bu ödemenin süresi dolmuş olabilir. Ödeme tamamlanmadıysa sipariş en geç bir saat içinde kendiliğinden iptal edilir ve ürünler yeniden satın alınabilir."
+          ? "Ödeme oturumuna ulaşılamadı. Yeniden ödeme yapmadan önce sipariş durumunu kontrol edin."
           : "Bekleyen ödemeye şu anda dönülemedi, lütfen biraz sonra tekrar deneyin.",
       );
     } finally {
+      inFlight.current = false;
       setLoading(false);
     }
   }, [pending.orderNumber]);
@@ -77,7 +81,10 @@ export default function PendingPaymentResume({
           </button>
         )}
       </div>
-      {error && <p className="error-text">{error}</p>}
+      {error && <div role="alert">
+        <p className="error-text">{error}</p>
+        <a href={"/siparis-sonucu?success=pending&order="+encodeURIComponent(pending.orderNumber)}>Sipariş durumunu kontrol et</a>
+      </div>}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { PttClient } from "../modules/shipping/ptt.client";
 
 // Bu script yalnız PTT'nin TEST servisinde kontrollü kabul kaydı üretir.
 // Kimlik bilgilerini yazdırmaz ve production ortamında çalışmayı reddeder.
-if ((process.env.PTT_ENV ?? "test") !== "test") {
+if (process.env.PTT_ENV !== "test" || process.env.NODE_ENV === "production") {
   throw new Error("Doğrulama scripti yalnız PTT_ENV=test ile çalışır");
 }
 const customerId = process.env.PTT_CUSTOMER_ID;
@@ -13,18 +13,21 @@ if (!customerId || !password) throw new Error("PTT_CUSTOMER_ID ve PTT_PASSWORD g
 const client = new PttClient({ environment: "test", customerId, password, timeoutMs: 30_000 });
 const existingReference = process.env.PTT_VERIFY_REFERENCE;
 if (existingReference) {
+  if (!/^[A-Za-z0-9]{1,100}$/.test(existingReference)) throw new Error("Geçersiz test referansı");
   const tracking = await client.trackByReference(existingReference);
   process.stdout.write(JSON.stringify({
     environment: "test",
-    reference: existingReference,
-    barcode: tracking.barcode,
+    barcodeAssigned: Boolean(tracking.barcode),
     trackingVisible: tracking.found,
     resultCode: tracking.resultCode,
-    description: tracking.description,
+
   }, null, 2));
-  process.exit(0);
+  process.exit(tracking.found ? 0 : 2);
 }
 
+if (!process.argv.includes("--register-test")) {
+  throw new Error("Salt okunur kontrol için PTT_VERIFY_REFERENCE gerekli. Kayıt oluşturulmadı.");
+}
 const now = new Date();
 const compactTimestamp = now.toISOString().replace(/\D/g, "").slice(0, 14);
 const reference = `GSVERIFY${compactTimestamp}`;
@@ -68,7 +71,7 @@ try {
 process.stdout.write(JSON.stringify({
   environment: "test",
   reference,
-  barcode: resolvedBarcode,
+  barcodeAssigned: Boolean(resolvedBarcode),
   registrationCode: result.code,
   trackingVisible,
 }, null, 2));

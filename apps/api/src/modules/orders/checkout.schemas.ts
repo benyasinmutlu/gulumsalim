@@ -10,7 +10,7 @@ export const ADDRESS_LIMITS = { fullName: 100, city: 50, district: 50, addressLi
 // nokta ve parantez toleranslı. "05XXXXXXXXX" biçimine normalize edilir
 // (sözleşme, iyzico ve kargo etiketi aynı değeri görür).
 export const turkishMobilePhoneSchema = z
-  .string()
+  .string({error: "Telefon numaranızı girin."})
   .trim()
   .max(25, "Geçerli bir cep telefonu numarası girin (ör. 0532 123 45 67)")
   .transform((value) => value.replace(/[\s\-().]/g, ""))
@@ -23,7 +23,7 @@ export const turkishMobilePhoneSchema = z
 // adresi yalnız cep telefonu kabul etmeye devam eder.
 const turkishPhoneMessage = "Geçerli bir telefon numarası girin (ör. 0212 123 45 67 veya 0532 123 45 67)";
 export const turkishPhoneSchema = z
-  .string()
+  .string({error: "Telefon numaranızı girin."})
   .trim()
   .max(25, turkishPhoneMessage)
   .transform((value) => value.replace(/[\s\-().]/g, ""))
@@ -33,14 +33,20 @@ export const turkishPhoneSchema = z
 // bkz. satın alma denetimi PF-14: misafir e-postası boşluktan arındırılıp
 // küçük harfe çevrilir; "Ayse@x.com" ile "ayse@x.com" aynı müşteri sayılır
 // (üye hesabı kontrolü, misafir kaydı ve kupon limiti bu değerle çalışır).
-export const checkoutEmailSchema = z.string().trim().toLowerCase().max(254).email("Geçerli bir e-posta adresi girin");
+export const checkoutEmailSchema = z.string({ error: "E-posta adresinizi girin." }).trim().toLowerCase().max(254, "E-posta en fazla 254 karakter olabilir.").email("Geçerli bir e-posta adresi girin");
+
+function addressField(label: string, min: number, max: number) {
+  return z.string({error: label + " alanını doldurun."}).trim()
+    .min(min, label + " en az " + min + " karakter olmalıdır.")
+    .max(max, label + " en fazla " + max + " karakter olabilir.");
+}
 
 export const shippingAddressSchema = z.object({
-  fullName: z.string().trim().min(2).max(ADDRESS_LIMITS.fullName),
+  fullName: addressField("Ad ve soyad", 2, ADDRESS_LIMITS.fullName),
   phone: turkishMobilePhoneSchema,
-  city: z.string().trim().min(2).max(ADDRESS_LIMITS.city),
-  district: z.string().trim().min(2).max(ADDRESS_LIMITS.district),
-  addressLine: z.string().trim().min(5).max(ADDRESS_LIMITS.addressLine),
+  city: addressField("İl", 2, ADDRESS_LIMITS.city),
+  district: addressField("İlçe", 2, ADDRESS_LIMITS.district),
+  addressLine: addressField("Açık adres", 5, ADDRESS_LIMITS.addressLine),
   zipCode: z
     .string()
     .trim()
@@ -63,9 +69,9 @@ export const billingSchema = shippingAddressSchema.extend({
   email: checkoutEmailSchema.optional(),
   company: z.object({
     kind: z.enum(["sole","company"]).optional(),
-    name: z.string().trim().min(2).max(100),
-    taxOffice: z.string().trim().min(2).max(80),
-    taxNumber: z.string().regex(/^\d{10,11}$/, "Vergi numarası 10 veya 11 haneli olmalıdır"),
+    name: addressField("Ticari unvan", 2, 100),
+    taxOffice: addressField("Vergi dairesi", 2, 80),
+    taxNumber: z.string({ error: "Vergi numaranızı girin." }).regex(/^\d{10,11}$/, "Vergi numarası 10 veya 11 haneli olmalıdır"),
   }).optional(),
 });
 export type BillingAddress = z.infer<typeof billingSchema>;
@@ -80,14 +86,14 @@ export const checkoutSchema = z.object({
   // zaten var olan e-posta kullanılır, bu alan yalnızca misafir akışında
   // zorunlu tutulur (bkz. checkout.service.ts startCheckout).
   email: checkoutEmailSchema.optional(),
-  orderNote: z.string().max(500).optional(),
+  orderNote: z.string().max(500, "Sipariş notu en fazla 500 karakter olabilir.").optional(),
   // Ödeme öncesi gerçek bilgilerle doldurulmuş Mesafeli Satış Sözleşmesi +
   // Ön Bilgilendirme Formu önizlemesinin görülüp onaylandığının kanıtı -
   // bkz. contract-template.ts, order.contractSnapshot.
   contractAccepted: z.literal(true, {
     error: "Mesafeli Satış Sözleşmesi'ni onaylamalısınız",
   }),
-  contractAcceptanceToken: z.string().min(1, "Sözleşmeyi yeniden görüntüleyin").max(1024),
+  contractAcceptanceToken: z.string({error:"Sözleşmeyi yeniden görüntüleyin"}).min(1, "Sözleşmeyi yeniden görüntüleyin").max(1024, "Sözleşmeyi yeniden görüntüleyin"),
   selectedLines: z.array(selectedLineSchema).min(1).optional(),
 });
 

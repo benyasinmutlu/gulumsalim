@@ -139,3 +139,17 @@ describe("hasPgErrorCode", () => {
     expect(hasPgErrorCode(null, "23505")).toBe(false);
   });
 });
+
+describe("Ödeme alanı hataları", () => {
+  it("teslimat ve fatura alanlarını Türkçe açıklar", () => {
+    const result = billingSchema.safeParse({
+      ...address, addressLine: "x", city: "", district: "", fullName: "",
+      company: { name: "", taxOffice: "", taxNumber: "x" },
+    });
+    const messages = result.error?.issues.map(issue => issue.message).join(" ");
+    for (const field of ["Açık adres", "İlçe", "İl ", "Ad ve soyad", "Ticari unvan", "Vergi dairesi", "Vergi numarası"]) {
+      expect(messages).toContain(field);
+    }
+    expect(messages).not.toMatch(/Too small|Invalid input|expected/i);
+  });
+});

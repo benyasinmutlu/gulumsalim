@@ -277,8 +277,10 @@ export default function CheckoutForm({
   // devam (sunucu aynı siparişin kayıtlı formunu döndürür, yeni sipariş
   // açılmaz). Sözleşme önizlemesi kendi rezervasyonumuz yüzünden artık
   // hesaplanamıyor olabilir; kabul zaten o siparişte kayıtlıdır.
+  const submitting = useRef(false);
   async function submitCheckout(resume: boolean) {
-    if (!checkIdentity()) return;
+    if (submitting.current || !checkIdentity()) return;
+    submitting.current = true;
     setLoading(true);
     setError(null);
     let digest: string | null = null;
@@ -311,6 +313,7 @@ export default function CheckoutForm({
         setStoredAttempt(null);
       }
     } finally {
+      submitting.current = false;
       setLoading(false);
     }
   }
