@@ -1,3 +1,4 @@
+import ExcelJS from "exceljs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -23,8 +24,9 @@ vi.mock("./bulk-import-ai-budget", async (importOriginal) => ({
   bulkAiBudgetRedis: vi.fn(),
 }));
 
+import { insertVendorProductWithVariants } from "./vendor-products.repository";
 import { AI_BUDGET_FALLBACK_WARNING } from "./bulk-import-ai-budget";
-import { importProductsFromCsv, setBulkAiBudgetReserverForTests } from "./vendor-bulk-import.service";
+import { detectImportColumns, importProductsFromFile, importRows, parseFileToRows, importProductsFromCsv, setBulkAiBudgetReserverForTests } from "./vendor-bulk-import.service";
 
 function csvOf(count: number) {
   const rows = Array.from({ length: count }, (_, index) => `Ürün Numara ${index},10.00,elbise`).join("\n");
@@ -67,4 +69,40 @@ describe("bulk import AI budget", () => {
     await expect(importProductsFromCsv(7, csvOf(120), false, undefined, true)).resolves.toHaveLength(120);
     setBulkAiBudgetReserverForTests(null);
   });
+});
+
+it("imports Trendyol model rows together in preview and the queued import", async () => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet("Termin Süresi Bilgileri").addRow(["Kategori Adı"]);
+  const sheet = workbook.addWorksheet("Ürünler");
+  sheet.addRows([
+    ["Barkod", "Model Kodu", "Ürün Rengi", "Beden", "Ürün Adı", "Kategori İsmi", "Ürün Açıklaması", "Fiyat"],
+    ["001", "M-1", "Bej", "S", "Kruvaze Kadın Ceket", "Ceket", "Ürün açıklaması", 1199.99],
+    ["002", "M-1", "Vizon", "S", "Kruvaze Kadın Ceket", "Ceket", "Ürün açıklaması", 1299.99],
+    ["003", "M-1", "Bej", "M", "Kruvaze Kadın Ceket", "Ceket", "Ürün açıklaması", 1199.99],
+  ]);
+  const file = Buffer.from(await workbook.xlsx.writeBuffer());
+  const filename = "Ürünleriniz (3).xlsx";
+  const detected = await detectImportColumns(file, filename);
+  expect(detected).toMatchObject({
+    rowCount: 3,
+    autoMap: { categorySlug: "Kategori İsmi", description: "Ürün Açıklaması" },
+  });
+  const preview = await importProductsFromFile(7, file, filename, true, detected.autoMap);
+  expect(preview).toMatchObject([{ status: "valid", changes: { sizes: ["S", "M"], stock: 0 } }]);
+  expect(insertVendorProductWithVariants).not.toHaveBeenCalled();
+
+  const rows = await parseFileToRows(file, filename, detected.autoMap);
+  await expect(importRows(7, JSON.parse(JSON.stringify(rows)))).resolves.toMatchObject([{ status: "created" }]);
+  expect(insertVendorProductWithVariants).toHaveBeenCalledTimes(1);
+  expect(insertVendorProductWithVariants).toHaveBeenCalledWith(
+    7,
+    expect.objectContaining({ description: "Ürün açıklaması", stock: 0, basePrice: "1199.99" }),
+    [
+      { size: "S", color: "Bej", stock: 0, priceOverride: undefined },
+      { size: "S", color: "Vizon", stock: 0, priceOverride: "1299.99" },
+      { size: "M", color: "Bej", stock: 0, priceOverride: undefined },
+    ],
+    true,
+  );
 });

@@ -1,7 +1,7 @@
 import { Worker, type Job } from "bullmq";
 import { createQueueConnection } from "../connection";
 import { QUEUE_BULK_IMPORT, type BulkImportJobData } from "../queues";
-import { importRows, type CanonicalField } from "../../../modules/vendors/vendor-bulk-import.service";
+import { importRows } from "../../../modules/vendors/vendor-bulk-import.service";
 
 // Toplu içe-aktarma worker'ı (in-process, app boot'ta başlatılır). Kuyruğa
 // düşen işleri sırayla işler; DB insert'leri burada olur, HTTP isteği beklemez.
@@ -14,7 +14,7 @@ export function startBulkImportWorker(): Worker<BulkImportJobData> {
     QUEUE_BULK_IMPORT,
     async (job: Job<BulkImportJobData>) => {
       const { vendorId, rows, enrichMissing } = job.data;
-      const results = await importRows(vendorId, rows as Record<CanonicalField, string>[], enrichMissing === true);
+      const results = await importRows(vendorId, rows, enrichMissing === true);
       const created = results.filter((r) => r.status === "created").length;
       const skipped = results.filter((r) => r.status === "skipped").length;
       return { total: results.length, created, skipped, results };

@@ -458,8 +458,15 @@ export async function insertVendorProductWithVariants(
   vendorId: number,
   data: ProductCreateInput,
   variants: VariantWriteInput[],
+  deduplicate = false,
 ) {
   return db.transaction(async (tx) => {
+    if (deduplicate && data.fingerprint) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${data.fingerprint}, 0))`);
+      const [existing] = await tx.select({ id: products.id }).from(products)
+        .where(and(eq(products.vendorId, vendorId), eq(products.fingerprint, data.fingerprint))).limit(1);
+      if (existing) return null;
+    }
     const [product] = await tx.insert(products).values({ ...data, vendorId }).returning();
     if (!product) throw new Error("Ürün oluşturulamadı");
     for (const variant of variants) {

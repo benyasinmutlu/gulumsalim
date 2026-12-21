@@ -3,12 +3,13 @@ import { findProductBySlugAnyVendor, findVendorProductFingerprints, insertVendor
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
 import { slugify } from "../../lib/slugify";
 import { normalizeProductInput } from "../product-intelligence/normalize/index";
+import { normalizePrice, normalizeStock } from "../product-intelligence/normalize/price";
 import type { RawProductInput } from "../product-intelligence/types";
 import { defaultProviders, enrichProduct } from "../product-intelligence/enrichment/pipeline";
 import type { EnrichmentProvider } from "../product-intelligence/enrichment/providers/provider";
 import { AI_BUDGET_FALLBACK_WARNING, bulkAiBudgetRedis, reserveBulkAiBudget } from "./bulk-import-ai-budget";
 import { bulkProductNameProblem, resolveBulkPricing } from "./vendor-bulk-import.pricing";
-import { productSlugBase, withSlugSuffix } from "./vendor-products.rules";
+import { productSlugBase, variantIdentityKey, withSlugSuffix } from "./vendor-products.rules";
 
 // Tek seferde işlenecek azami satır (timeout/aşırı yük koruması).
 const MAX_IMPORT_ROWS = 5000;
@@ -85,6 +86,11 @@ export type CanonicalField =
 // Kullanıcı eşlemesi: kanonik alan -> dosyadaki HAM başlık adı.
 export type ColumnMapping = Partial<Record<CanonicalField, string>>;
 
+type ImportVariant = { size?: string; color?: string; stock: number; priceOverride?: string };
+export type ImportRow = Record<CanonicalField, string> & {
+  trendyol?: { model: string; row: number; variants: ImportVariant[]; problem?: string };
+};
+
 export const CANON_FIELDS: CanonicalField[] = [
   "name",
   "basePrice",
@@ -113,8 +119,8 @@ export interface BulkImportRowResult {
 const COLUMN_ALIASES: Record<CanonicalField, string[]> = {
   name: ["name", "ad", "isim", "urun", "ürün", "urun adi", "ürün adı", "ürün ismi", "title", "product", "product name", "baslik", "başlık"],
   basePrice: ["baseprice", "base_price", "price", "fiyat", "satis fiyati", "satış fiyatı", "tutar", "amount", "unit price"],
-  categorySlug: ["categoryslug", "category_slug", "category", "kategori", "categoryname", "category name", "kategori adi", "kategori adı"],
-  description: ["description", "aciklama", "açıklama", "desc", "detay", "detail"],
+  categorySlug: ["categoryslug", "category_slug", "category", "kategori", "categoryname", "category name", "kategori adi", "kategori adı", "kategori ismi"],
+  description: ["description", "aciklama", "açıklama", "ürün açıklaması", "desc", "detay", "detail"],
   brand: ["brand", "marka", "manufacturer"],
   // bkz. listeleme denetimi PL-12: "indirimli fiyat" buradan çıkarıldı (o
   // satış fiyatıdır, aşağıdaki salePrice'a eşlenir).
@@ -238,7 +244,10 @@ async function parseXlsxRaw(buffer: Buffer): Promise<RawParsed> {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
-  const ws = wb.worksheets[0];
+  const ws = wb.worksheets.find((sheet) => {
+    const values = sheet.getRow(1).values;
+    return Array.isArray(values) && isTrendyolExport(values.map(cellToString));
+  }) ?? wb.worksheets[0];
   if (!ws) return { headers: [], rows: [] };
   const rows: Record<string, string>[] = [];
   let headers: string[] = [];
@@ -400,9 +409,84 @@ async function resolveCategoryId(value: string): Promise<number | null> {
 }
 
 // Kanonik satırları içe aktarır (dryRun=true -> yalnızca doğrulama).
+function isTrendyolExport(headers: string[]): boolean {
+  const keys = new Set(headers.map(normKey).filter(Boolean));
+  return ["barkod", "model kodu", "ürün rengi", "ürün adı", "kategori ismi", "fiyat"]
+    .every((header) => keys.has(normKey(header)));
+}
+
+const TRENDYOL_CATEGORY_FALLBACK: Readonly<Record<string, string>> = {
+  "alt-ust-takim": "giyim",
+  bluz: "ust-giyim",
+  gomlek: "ust-giyim",
+  hirka: "ust-giyim",
+  kazak: "ust-giyim",
+  suveter: "ust-giyim",
+  etek: "alt-giyim",
+  jeans: "alt-giyim",
+  pantolon: "alt-giyim",
+  "sort-bermuda": "alt-giyim",
+  ceket: "dis-giyim",
+  mont: "dis-giyim",
+  parka: "dis-giyim",
+  yelek: "dis-giyim",
+};
+
+function mapFileRows(raw: RawParsed, map: ColumnMapping, filename: string): ImportRow[] {
+  if (!filename.toLowerCase().trim().endsWith(".xlsx") || !isTrendyolExport(raw.headers)) {
+    return raw.rows.map((row) => mapRow(row, map));
+  }
+
+  const headers = new Map(raw.headers.map((header) => [normKey(header), header]));
+  const modelHeader = headers.get(normKey("Model Kodu"))!;
+  const colorHeader = headers.get(normKey("Ürün Rengi"))!;
+  const alternativeSizeHeader = headers.get(normKey("Boyut/Ebat")) ?? "";
+  const groups = new Map<string, { row: ImportRow; variantKeys: Map<string, ImportVariant> }>();
+  for (const [index, source] of raw.rows.entries()) {
+    const row = mapRow(source, map);
+    const model = source[modelHeader] ?? "";
+    const position = index + 2;
+    const key = model ? `model:${model}` : `row:${position}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { row: { ...row, trendyol: { model, row: position, variants: [] } }, variantKeys: new Map() };
+      groups.set(key, group);
+    }
+    const product = group.row;
+    const meta = product.trendyol!;
+    if (!model || row.name !== product.name || row.categorySlug !== product.categorySlug) {
+      meta.problem ??= `Satır ${position}: model kodu eksik veya modelin ürün adı/kategorisi tutarsız.`;
+      continue;
+    }
+
+    const stock = normalizeStock(row.stock).value;
+    const price = normalizePrice(resolveBulkPricing({ price: row.basePrice, salePrice: row.salePrice, compareAtPrice: row.compareAtPrice }).basePrice).value;
+    if ((row.stock && stock === null) || !price || Number(price) <= 0 || Number(price) >= 100_000_000) {
+      meta.problem ??= `Satır ${position}: Trendyol fiyatı veya stok adedi geçersiz.`;
+      continue;
+    }
+    const size = row.sizes || (source[alternativeSizeHeader] ?? "");
+    const color = source[colorHeader] ?? "";
+    if (!size && !color) continue;
+    const variant = { size: size || undefined, color: color || undefined, stock: stock ?? 0, priceOverride: price };
+    const variantKey = variantIdentityKey(size, color);
+    const previous = group.variantKeys.get(variantKey);
+    if (previous) {
+      if (previous.stock !== variant.stock || previous.priceOverride !== variant.priceOverride) {
+        meta.problem ??= `Satır ${position}: aynı beden ve rengin fiyatı veya stoğu tutarsız.`;
+      }
+      continue;
+    }
+    group.variantKeys.set(variantKey, variant);
+    meta.variants.push(variant);
+  }
+
+  return [...groups.values()].map(({ row }) => row);
+}
+
 async function importNormalizedRows(
   vendorId: number,
-  rows: Record<CanonicalField, string>[],
+  rows: ImportRow[],
   dryRun: boolean,
   enrichMissing: boolean,
 ): Promise<BulkImportRowResult[]> {
@@ -432,8 +516,13 @@ async function importNormalizedRows(
   const seenFingerprints = new Set<string>();
 
   for (let i = 0; i < rows.length; i++) {
-    const rowNum = i + 2;
     const r = rows[i]!;
+    const trendyol = r.trendyol;
+    const rowNum = trendyol?.row ?? i + 2;
+    if (trendyol?.problem) {
+      results.push({ row: rowNum, name: r.name, status: "skipped", reason: trendyol.problem });
+      continue;
+    }
     // bkz. listeleme denetimi PL-12: "indirimli fiyat" sütunu satış fiyatıdır;
     // Fiyat sütunuyla birlikte yorumlanıp satış/eski fiyata çevrilir. Kuyrukta
     // bekleyen eski async işlerin satırlarında salePrice alanı olmayabilir.
@@ -448,9 +537,16 @@ async function importNormalizedRows(
       description: r.description,
       brand: r.brand,
       stock: r.stock,
-      sizes: r.sizes,
+      sizes: trendyol ? undefined : r.sizes,
     };
-    const norm = await normalizeProductInput(raw, { resolveCategory: resolveCategoryCached, defaultStock: 0 });
+    const norm = await normalizeProductInput(raw, {
+      resolveCategory: async (value) => {
+        const exact = await resolveCategoryCached(value);
+        const fallback = trendyol && TRENDYOL_CATEGORY_FALLBACK[slugify(value)];
+        return exact ?? (fallback ? await resolveCategoryCached(fallback) : null);
+      },
+      defaultStock: 0,
+    });
     const aiAllowedForRow = i < aiGranted;
     const aiCapped = enrichMissing && aiConfigured && !dryRun && !aiAllowedForRow;
     const enrichment = enrichMissing
@@ -491,16 +587,25 @@ async function importNormalizedRows(
     const rowWarnings = warnings.length > 0 ? { warnings } : {};
     const basePrice = norm.basePrice.value!;
     const stock = norm.stock.value ?? 0;
-    const sizes = norm.sizes;
+    const sizes = trendyol
+      ? [...new Set(trendyol.variants.flatMap((variant) => variant.size ? [variant.size] : []))]
+      : norm.sizes;
+    const variants = trendyol
+      ? trendyol.variants.map((variant) => ({
+        ...variant, priceOverride: variant.priceOverride === basePrice ? undefined : variant.priceOverride,
+      }))
+      : sizes.map((size) => ({ size, stock }));
 
     // Kopya tespiti (satıcı-içi): aynı ad + kategori zaten varsa ya da bu
     // dosyada tekrar geçtiyse satırı atla (kaza eseri çift yüklemeyi önler).
     const fingerprint = productFingerprint(vendorId, name, { category: String(categoryId) });
-    if (existingFingerprints.has(fingerprint) || seenFingerprints.has(fingerprint)) {
+    const modelFingerprint = trendyol ? productFingerprint(vendorId, "Trendyol", { model: trendyol.model }) : null;
+    const importFingerprint = modelFingerprint ?? fingerprint;
+    if (existingFingerprints.has(fingerprint) || existingFingerprints.has(importFingerprint) || seenFingerprints.has(importFingerprint)) {
       results.push({ row: rowNum, name, status: "skipped", reason: "olası kopya (aynı ürün zaten var)" });
       continue;
     }
-    seenFingerprints.add(fingerprint);
+    seenFingerprints.add(importFingerprint);
 
     if (dryRun) {
       results.push({
@@ -533,7 +638,7 @@ async function importNormalizedRows(
         brand,
         basePrice,
         compareAtPrice,
-        fingerprint,
+        fingerprint: importFingerprint,
         // bkz. listeleme denetimi PL-15: tekli girişte ürün durumu zorunlu;
         // toplu yükleme yalnız kurumsal satıcılara açık (yeni ürün satışı),
         // bu yüzden varsayılan "Yeni / Etiketli" - satıcı düzenlemede değiştirebilir.
@@ -542,11 +647,12 @@ async function importNormalizedRows(
         // Beden varyantı varsa ürün stoğu varyant toplamından gelir (0 bırakılır);
         // beden yoksa varyantsız ürün doğrudan products.stock kullanır -> stok>0
         // ise ürün satılabilir olur (önceden hep 0'dı, hiç satılamıyordu).
-        stock: sizes.length > 0 ? 0 : stock,
-      }, sizes.map((size) => ({ size, stock })));
+        stock: variants.length > 0 ? 0 : stock,
+      }, variants, Boolean(trendyol));
+      if (!created && trendyol) break;
     }
     if (!created) {
-      results.push({ row: rowNum, name, status: "skipped", reason: "benzersiz adres üretilemedi, tekrar deneyin" });
+      results.push({ row: rowNum, name, status: "skipped", reason: trendyol ? "Ürün zaten var veya benzersiz adres üretilemedi." : "benzersiz adres üretilemedi, tekrar deneyin" });
       continue;
     }
 
@@ -573,7 +679,7 @@ export async function importProductsFromFile(
   if (raw.rows.length > MAX_IMPORT_ROWS)
     throw new Error(`Tek seferde en fazla ${MAX_IMPORT_ROWS} satır yüklenebilir (dosyada ${raw.rows.length}). Lütfen dosyayı parçalara bölün.`);
   const map = resolveMapping(raw.headers, mapping);
-  return importNormalizedRows(vendorId, raw.rows.map((r) => mapRow(r, map)), dryRun, enrichMissing);
+  return importNormalizedRows(vendorId, mapFileRows(raw, map, filename), dryRun, enrichMissing);
 }
 
 // Yapıştırma (ham CSV/TSV metni) - opsiyonel kullanıcı eşlemesiyle.
@@ -601,16 +707,17 @@ export async function parseFileToRows(
   buffer: Buffer,
   filename: string,
   mapping?: ColumnMapping,
-): Promise<Record<CanonicalField, string>[]> {
+): Promise<ImportRow[]> {
   const raw = await parseRawImport(buffer, filename);
-  const map = resolveMapping(raw.headers, mapping);
-  return raw.rows.map((r) => mapRow(r, map));
+  if (raw.rows.length > MAX_ASYNC_IMPORT_ROWS)
+    throw new Error(`En fazla ${MAX_ASYNC_IMPORT_ROWS} satır yüklenebilir (dosyada ${raw.rows.length}).`);
+  return mapFileRows(raw, resolveMapping(raw.headers, mapping), filename);
 }
 
 // Worker giriş noktası: kanonik satırları içe aktarır (dryRun=false).
 export async function importRows(
   vendorId: number,
-  rows: Record<CanonicalField, string>[],
+  rows: ImportRow[],
   enrichMissing = false,
 ): Promise<BulkImportRowResult[]> {
   return importNormalizedRows(vendorId, rows, false, enrichMissing);
