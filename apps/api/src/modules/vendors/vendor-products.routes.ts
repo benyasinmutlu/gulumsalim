@@ -1,5 +1,6 @@
 import { FastifyPluginAsync } from "fastify";
 import { removeProductFromIndex, syncProductToIndex, syncProductToIndexInBackground } from "../catalog/search-index.service";
+import { MAX_TRENDYOL_IMAGE_SLOTS } from "./trendyol-import-media";
 import { InvalidImageError, saveProductImage } from "./image-upload.service";
 import { InvalidVideoError, saveVideo } from "../../lib/video-upload";
 import { deleteObject } from "../../lib/storage";
@@ -594,7 +595,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch("/vendor/products/:id/images/order", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const { id } = productIdParamsSchema.parse(request.params);
-    const { imageIds } = z.object({ imageIds: z.array(z.number().int().positive()).min(1).max(8) }).parse(request.body);
+    const { imageIds } = z.object({ imageIds: z.array(z.number().int().positive()).min(1).max(MAX_TRENDYOL_IMAGE_SLOTS) }).parse(request.body);
     const result = await reorderVendorProductImages(request.session.vendorId!, id, imageIds);
     if (result === "not_found") return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     if (result === "changed") return reply.status(409).send({ error: { message: "Fotoğraf listesi değişti. Sayfayı yenileyip tekrar deneyin." } });

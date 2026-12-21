@@ -113,6 +113,7 @@ export const products = pgTable("products", {
   // Aynı satıcının aynı ürünü 2. kez girmesini yakalamak için. Nullable:
   // mevcut ürünlerde boş kalır, dup-kontrolü sadece dolu olanları karşılaştırır.
   fingerprint: text("fingerprint"),
+  trendyolModelCode: text("trendyol_model_code"),
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10): "Ürün/varyant weight:
   // YOK" tespitinin karşılığı - PTT (veya herhangi bir taşıyıcı) fiyat
   // sorması için mutlaka bu veri gerekir. Nullable ve BİLİNÇLİ OLARAK boş
@@ -167,6 +168,8 @@ export const productVariants = pgTable("product_variants", {
   id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
   productId: bigint("product_id", { mode: "number" }).notNull().references(() => products.id),
   sku: text("sku").notNull().unique(),
+  barcode: text("barcode"),
+  supplierStockCode: text("supplier_stock_code"),
   size: text("size"),
   color: text("color"),
   priceOverride: numeric("price_override", { precision: 10, scale: 2 }),
@@ -194,6 +197,7 @@ export const productImages = pgTable("product_images", {
   productId: bigint("product_id", { mode: "number" }).notNull().references(() => products.id),
   url: text("url").notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
+  variantColor: text("variant_color"),
   isPrimary: boolean("is_primary").notNull().default(false),
   // bkz. denetim raporu madde 6: kusur/deformasyon fotoğrafını genel ürün
   // görsellerinden ayırt eder - ürün detay sayfasındaki kusur uyarısı bu

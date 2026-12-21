@@ -14,7 +14,15 @@ export function startBulkImportWorker(): Worker<BulkImportJobData> {
     QUEUE_BULK_IMPORT,
     async (job: Job<BulkImportJobData>) => {
       const { vendorId, rows, enrichMissing } = job.data;
-      const results = await importRows(vendorId, rows, enrichMissing === true);
+      await job.updateProgress(0);
+      let lastProgress = 0;
+      const results = await importRows(vendorId, rows, enrichMissing === true, async (processed) => {
+        const progress = Math.floor(processed * 100 / rows.length);
+        if (progress > lastProgress) {
+          await job.updateProgress(progress);
+          lastProgress = progress;
+        }
+      });
       const created = results.filter((r) => r.status === "created").length;
       const skipped = results.filter((r) => r.status === "skipped").length;
       return { total: results.length, created, skipped, results };

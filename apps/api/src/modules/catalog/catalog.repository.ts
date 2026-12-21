@@ -427,7 +427,7 @@ export async function findProductBySlug(slug: string) {
   if (!product) return null;
 
   const images = await db
-    .select({ url: productImages.url, isPrimary: productImages.isPrimary, sortOrder: productImages.sortOrder, isDefectPhoto: productImages.isDefectPhoto })
+    .select({ url: productImages.url, isPrimary: productImages.isPrimary, sortOrder: productImages.sortOrder, isDefectPhoto: productImages.isDefectPhoto, variantColor: productImages.variantColor })
     .from(productImages)
     .where(eq(productImages.productId, product.id))
     // bkz. listeleme denetimi PL-22: "Vitrin Görseli Yap" yalnız kartları

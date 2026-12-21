@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { BulkImportRowResult } from "@/lib/types";
 
@@ -30,21 +30,88 @@ interface DetectResult {
   autoMap: Mapping;
   sample: Record<string, string>[];
   rowCount: number;
+  trendyol?: boolean;
 }
 
 interface AsyncImportStatus {
+  progress?: number;
   state: "waiting" | "active" | "completed" | "failed" | string;
   result: { results: BulkImportRowResult[] } | null;
 }
 
-function downloadTemplate() {
-  const blob = new Blob([TEMPLATE_CSV], { type: "text/csv;charset=utf-8" });
+type StockMode = "draft" | "bulk" | "variant";
+const QUEUED_JOB_KEY = "vendor-bulk-import-job";
+
+function downloadFile(content: string, filename: string, type: string) {
+  const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "urun-sablonu.csv";
+  a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+function downloadTemplate() {
+  downloadFile(TEMPLATE_CSV, "urun-sablonu.csv", "text/csv;charset=utf-8");
+}
+
+function TrendyolPreview({ data, stockMode, bulkQuantity, quantities, onStock }: {
+  data: NonNullable<BulkImportRowResult["trendyolPreview"]>;
+  stockMode: StockMode;
+  bulkQuantity: number;
+  quantities: Record<string, number>;
+  onStock: (row: number, value: number) => void;
+}) {
+  const colors = [...new Set(data.variants.map((variant) => variant.color ?? null))];
+  return (
+    <div>
+      {data.images[0] && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={data.images[0].source} alt={`${data.images[0].color ?? "Ürün"} · Kapak önizleme`}
+          loading="lazy" referrerPolicy="no-referrer" width={54} height={68}
+          style={{ objectFit: "cover", borderRadius: 4, marginTop: 6 }} />
+      )}
+      {colors.map((color) => {
+        const images = data.images.filter((image) => image.color === color);
+        return (
+          <details key={color ?? ""} style={{ marginTop: 6 }}>
+            <summary>{color ?? "Renksiz"} · {images.length} görsel</summary>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
+              {images.map((image) => (
+                // The API returns only validated Trendyol CDN URLs.
+                // eslint-disable-next-line @next/next/no-img-element
+                <img key={image.slot} src={image.source} alt={`${color ?? "Ürün"} · Görsel ${image.slot}`}
+                  loading="lazy" referrerPolicy="no-referrer" width={54} height={68}
+                  style={{ objectFit: "cover", borderRadius: 4 }} />
+              ))}
+            </div>
+          </details>
+        );
+      })}
+      <details style={{ marginTop: 8 }} open={stockMode === "variant" ? true : undefined}>
+        <summary>{data.variants.length} varyant</summary>
+        <ul style={{ marginTop: 8, paddingInlineStart: 16 }}>
+          {data.variants.map((variant) => (
+            <li key={variant.sourceRow} style={{ marginBottom: 6 }}>
+              {[variant.color, variant.size, variant.barcode, variant.supplierStockCode].filter(Boolean).join(" · ")}
+              {variant.priceOverride && ` · ${variant.priceOverride} ₺`}
+              {stockMode === "variant" && variant.stockMissing ? (
+                <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
+                  Stok
+                  <input className="fi" type="number" min={0} max={1_000_000} step={1}
+                    aria-label={`Excel satır ${variant.sourceRow} stok adedi`}
+                    value={quantities[String(variant.sourceRow)] ?? ""}
+                    onChange={(event) => onStock(variant.sourceRow, Number(event.target.value))}
+                    style={{ width: 96 }} />
+                </label>
+              ) : ` · Stok ${variant.stockMissing && stockMode === "bulk" ? bulkQuantity : variant.stock}`}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
 }
 
 function statusMeta(s: BulkImportRowResult["status"]): { cls: string; label: string } {
@@ -53,9 +120,19 @@ function statusMeta(s: BulkImportRowResult["status"]): { cls: string; label: str
   return { cls: "st-warn", label: "Atlandı" };
 }
 
-function ResultsTable({ results, preview }: { results: BulkImportRowResult[]; preview: boolean }) {
+function ResultsTable({ results, preview, stockMode, bulkQuantity, quantities, onStock }: {
+  results: BulkImportRowResult[];
+  preview: boolean;
+  stockMode: StockMode;
+  bulkQuantity: number;
+  quantities: Record<string, number>;
+  onStock: (row: number, value: number) => void;
+}) {
   const ok = results.filter((r) => r.status === "created" || r.status === "valid").length;
   const skipped = results.length - ok;
+  const issues = results.filter((row) => row.reason || row.warnings?.length || row.imageErrors?.length)
+    .map(({ row, name, modelCode, status, reason, warnings, imageErrors }) =>
+      ({ row, name, modelCode, status, reason, warnings, imageErrors }));
   return (
     <div className="card">
       <div className="ch">
@@ -63,6 +140,12 @@ function ResultsTable({ results, preview }: { results: BulkImportRowResult[]; pr
           {preview ? "Önizleme" : "Sonuçlar"} — {ok} {preview ? "geçerli" : "eklendi"}
           {skipped > 0 && `, ${skipped} atlandı`}
         </h3>
+        {issues.length > 0 && (
+          <button className="btn btn-sec btn-sm" type="button" onClick={() =>
+            downloadFile(JSON.stringify(issues, null, 2), "ice-aktarma-raporu.json", "application/json;charset=utf-8")}>
+            Hata ve uyarı raporunu indir
+          </button>
+        )}
       </div>
       <div className="table-wrap">
         <table className="panel-records">
@@ -80,12 +163,21 @@ function ResultsTable({ results, preview }: { results: BulkImportRowResult[]; pr
               return (
                 <tr key={`${r.row}-${r.name}`}>
                   <td data-label="Satır">{r.row}</td>
-                  <td data-label="Ad">{r.name}</td>
+                  <td data-label="Ad">
+                    {r.name}
+                    {r.modelCode && <div style={{ fontSize: "0.8rem" }}>Model {r.modelCode}</div>}
+                  </td>
                   <td data-label="Durum">
                     <span className={`st ${m.cls}`}>{m.label}</span>
                   </td>
                   <td style={{ fontSize: "0.8rem", color: "var(--tx3)" }}>
-                    {r.reason ?? (r.warnings?.length ? null : "—")}
+                    {r.changes && <div>{r.changes.category} · {r.changes.basePrice} ₺</div>}
+                    {r.trendyolPreview && <TrendyolPreview data={r.trendyolPreview} stockMode={stockMode} bulkQuantity={bulkQuantity}
+                      quantities={quantities} onStock={onStock} />}
+                    {r.reason ?? (r.warnings?.length || r.changes ? null : "—")}
+                    {r.imageErrors?.map(({ color, slot, message }) => (
+                      <div key={JSON.stringify([color, slot])}>{color ?? "Renksiz"} · Görsel {slot} · {message}</div>
+                    ))}
                     {/* bkz. listeleme denetimi PL-12: satırı atlatmayan fiyat
                         düzeltmeleri önizlemede de görünür. */}
                     {r.warnings?.map((w) => (
@@ -116,6 +208,32 @@ export default function BulkImportForm() {
   const [error, setError] = useState<string | null>(null);
   const [enrichMissing, setEnrichMissing] = useState(false);
   const [rowCount, setRowCount] = useState(0);
+  const [trendyol, setTrendyol] = useState(false);
+  const [stockMode, setStockMode] = useState<StockMode>("draft");
+  const [bulkStock, setBulkStock] = useState("0");
+  const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [progress, setProgress] = useState<number | null>(null);
+  const [queuedJob, setQueuedJob] = useState<string | null>(null);
+
+  useEffect(() => {
+    setQueuedJob(window.sessionStorage.getItem(QUEUED_JOB_KEY));
+  }, []);
+
+  function rememberJob(jobId: string | null) {
+    setQueuedJob(jobId);
+    if (jobId) window.sessionStorage.setItem(QUEUED_JOB_KEY, jobId);
+    else window.sessionStorage.removeItem(QUEUED_JOB_KEY);
+  }
+
+  function setVariantStock(row: number, value: number) {
+    setQuantities((current) => ({ ...current, [String(row)]: value }));
+  }
+
+  const bulkQuantity = Number(bulkStock);
+  const validStock = (quantity: number) => Number.isInteger(quantity) && quantity >= 0 && quantity <= 1_000_000;
+  const stockReady = stockMode === "draft" ||
+    (stockMode === "bulk" ? bulkStock.trim() !== "" && validStock(bulkQuantity) : Object.values(quantities).every(validStock));
+  const hasMissingStock = results?.some((row) => row.trendyolPreview?.variants.some((variant) => variant.stockMissing)) ?? false;
 
   function resetResults() {
     setResults(null);
@@ -129,6 +247,10 @@ export default function BulkImportForm() {
     setColumns(null);
     setMapping({});
     setRowCount(0);
+    setTrendyol(false);
+    setStockMode("draft");
+    setBulkStock("0");
+    setQuantities({});
     resetResults();
     if (!f) return;
     if (f.size > 10 * 1024 * 1024) {
@@ -141,6 +263,7 @@ export default function BulkImportForm() {
       setColumns(d.columns ?? []);
       setMapping(d.autoMap ?? {});
       setRowCount(d.rowCount ?? 0);
+      setTrendyol(d.trendyol === true);
     } catch (err) {
       setError(err instanceof ClientApiError ? err.message : "Dosya okunamadı");
     } finally {
@@ -155,19 +278,44 @@ export default function BulkImportForm() {
       else delete n[field];
       return n;
     });
+    setQuantities({});
     resetResults();
   }
 
   const mappingReady = !!(mapping.name && mapping.basePrice && mapping.categorySlug);
 
   async function waitForAsyncImport(jobId: string): Promise<BulkImportRowResult[]> {
-    for (let attempt = 0; attempt < 400; attempt++) {
+    rememberJob(jobId);
+    setProgress(0);
+    for (let attempt = 0; attempt < 1200; attempt++) {
       const status = await fetchJson<AsyncImportStatus>(`/vendor/products/bulk-import/status/${encodeURIComponent(jobId)}`);
-      if (status.state === "completed" && status.result) return status.result.results;
-      if (status.state === "failed") throw new Error("Arka plan içe aktarma işi başarısız oldu.");
-      await new Promise((resolve) => window.setTimeout(resolve, 1500));
+      setProgress(status.progress ?? 0);
+      if (status.state === "completed" && status.result) {
+        rememberJob(null);
+        return status.result.results;
+      }
+      if (status.state === "failed") {
+        rememberJob(null);
+        throw new Error("Arka plan işi tamamlanamadı. Dosyayı yeniden yükleyebilirsiniz.");
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 3000));
     }
-    throw new Error("İçe aktarma beklenenden uzun sürdü. Durumu daha sonra tekrar kontrol edin.");
+    throw new Error("Kuyruk beklemesi sürüyor. İlerlemeyi tekrar kontrol edebilirsiniz.");
+  }
+
+  async function resumeQueue() {
+    if (!queuedJob) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setResults(await waitForAsyncImport(queuedJob));
+      setIsPreview(false);
+    } catch (err) {
+      if (err instanceof ClientApiError && err.status === 404) rememberJob(null);
+      setError(err instanceof Error ? err.message : "Kuyruk durumu alınamadı");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function runFile(dryRun: boolean) {
@@ -179,14 +327,24 @@ export default function BulkImportForm() {
       setError("Ürün Adı, Fiyat ve Kategori sütunlarını eşlemelisiniz.");
       return;
     }
+    if (!dryRun && trendyol && !stockReady) {
+      setError("Stok adedi 0 ile 1.000.000 arasında bir tam sayı olmalı.");
+      return;
+    }
     setBusy(true);
+    setProgress(null);
     setError(null);
     try {
       const mq = encodeURIComponent(JSON.stringify(mapping));
       // AI işlemleri birkaç saniye sürebilir; HTTP isteğini açık tutmak yerine
       // küçük dosyalarda da güvenilir arka plan kuyruğuna bırakılır.
-      if (!dryRun && (enrichMissing || rowCount > 1000)) {
-        const queued = await uploadFile<{ jobId: string }>(`/vendor/products/bulk-import/async?mapping=${mq}${enrichMissing ? "&enrichMissing=1" : ""}`, file);
+      if (!dryRun && (trendyol || enrichMissing || rowCount > 1000)) {
+        const stockOptions = stockMode === "bulk" ? { mode: stockMode, quantity: bulkQuantity }
+          : stockMode === "variant" ? { mode: stockMode, quantities } : { mode: stockMode };
+        const queued = await uploadFile<{ jobId: string }>(
+          `/vendor/products/bulk-import/async?mapping=${mq}${enrichMissing ? "&enrichMissing=1" : ""}`,
+          file, trendyol ? { stockOptions: JSON.stringify(stockOptions) } : undefined,
+        );
         const asyncResults = await waitForAsyncImport(queued.jobId);
         setResults(asyncResults);
         setIsPreview(false);
@@ -282,6 +440,7 @@ export default function BulkImportForm() {
               <div className="file-drop">
                 <input
                   type="file"
+                  disabled={busy}
                   accept=".csv,.tsv,.xlsx,.json,.jsonl,.ndjson,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   onChange={(e) => handleFile(e.target.files?.[0] ?? null)}
                 />
@@ -302,7 +461,7 @@ export default function BulkImportForm() {
                         {label}
                         {req && <span style={{ color: "var(--er)" }}> *</span>}
                       </label>
-                      <select className="fi" value={mapping[field] ?? ""} onChange={(e) => setField(field, e.target.value)}>
+                      <select className="fi" disabled={busy} value={mapping[field] ?? ""} onChange={(e) => setField(field, e.target.value)}>
                         <option value="">— seçilmedi —</option>
                         {columns.map((c) => (
                           <option key={c} value={c}>
@@ -315,12 +474,35 @@ export default function BulkImportForm() {
                 </div>
               )}
 
+              {trendyol && isPreview && hasMissingStock && (
+                <fieldset disabled={busy} style={{ marginTop: 16, padding: 12, border: "1px solid var(--br)" }}>
+                  <legend>Stok bilgisi eksik varyantlar</legend>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+                    {([
+                      ["draft", "Sıfır stoklu taslak"],
+                      ["bulk", "Her eksik varyanta aynı stok"],
+                      ["variant", "Varyant bazlı stok girişi"],
+                    ] as const).map(([mode, label]) => (
+                      <label key={mode}>
+                        <input type="radio" name="trendyol-stock" checked={stockMode === mode}
+                          onChange={() => setStockMode(mode)} /> {label}
+                      </label>
+                    ))}
+                  </div>
+                  {stockMode === "bulk" && <label>
+                    Varyant başına stok
+                    <input className="fi" type="number" min={0} max={1_000_000} step={1}
+                      value={bulkStock} onChange={(event) => setBulkStock(event.target.value)} />
+                  </label>}
+                  {stockMode === "variant" && <p>Stokları aşağıdaki varyant listelerine girin. Boş alanlar sıfır stokla kaydedilir.</p>}
+                </fieldset>
+              )}
               <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
                 <button className="btn btn-sec" onClick={() => runFile(true)} disabled={busy || !file || !mappingReady}>
                   {busy ? "İşleniyor..." : "Önizle"}
                 </button>
                 {isPreview && validCount > 0 && (
-                  <button className="btn btn-pr" onClick={() => runFile(false)} disabled={busy}>
+                  <button className="btn btn-pr" onClick={() => runFile(false)} disabled={busy || (trendyol && !stockReady)}>
                     <i className="fas fa-check" /> Onayla ve Yükle ({validCount})
                   </button>
                 )}
@@ -351,11 +533,18 @@ export default function BulkImportForm() {
             </>
           )}
 
+          {progress !== null && (busy || queuedJob) && (
+            <div role="status" style={{ marginTop: 12 }}>
+              <progress max={100} value={progress} aria-label="İçe aktarma ilerlemesi" /> %{progress}
+            </div>
+          )}
+          {queuedJob && !busy && <button type="button" className="btn btn-sec" onClick={resumeQueue}>İlerlemeyi tekrar kontrol et</button>}
           {error && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: 8 }}>{error}</p>}
         </div>
       </div>
 
-      {results && <ResultsTable results={results} preview={isPreview} />}
+      {results && <ResultsTable results={results} preview={isPreview} stockMode={stockMode} bulkQuantity={bulkQuantity}
+        quantities={quantities} onStock={setVariantStock} />}
     </div>
   );
 }

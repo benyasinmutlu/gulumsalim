@@ -233,6 +233,7 @@ export interface ProductImage {
   isPrimary: boolean;
   sortOrder: number;
   isDefectPhoto?: boolean;
+  variantColor?: string | null;
 }
 
 export type ProductCondition = "new_with_tags" | "new_without_tags" | "very_good" | "good" | "used";
@@ -435,6 +436,7 @@ export interface VendorProfile {
 }
 
 export interface VendorProduct {
+  trendyolModelCode?: string | null;
   rejectionReason?: string | null;
   packageUnits?: number;
   firstPublishedAt?: string | null;
@@ -490,6 +492,7 @@ export interface ProductReReviewFields {
 }
 
 export interface VendorProductImage {
+  variantColor?: string | null;
   id: number;
   productId: number;
   url: string;
@@ -499,6 +502,8 @@ export interface VendorProductImage {
 }
 
 export interface VendorProductVariant {
+  barcode?: string | null;
+  supplierStockCode?: string | null;
   id: number;
   sku: string;
   size: string | null;
@@ -1718,4 +1723,19 @@ export interface BulkImportRowResult {
   // sayılan eski fiyat).
   warnings?: string[];
   changes?: { basePrice: string; stock: number; sizes: string[]; category: string };
+  modelCode?: string;
+  imageErrors?: { color: string | null; slot: number; message: string }[];
+  trendyolPreview?: {
+    variants: {
+      size?: string;
+      color?: string;
+      barcode?: string;
+      supplierStockCode?: string;
+      stock: number;
+      priceOverride?: string;
+      sourceRow: number;
+      stockMissing: boolean;
+    }[];
+    images: { color: string | null; slot: number; source: string }[];
+  };
 }

@@ -739,6 +739,7 @@ export default function EditProduct({
               <div key={img.id} className="product-photo">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={img.url} alt={`Ürün fotoğrafı ${index + 1}`} loading="lazy" />
+                {img.variantColor && <span className="st st-muted">{img.variantColor}</span>}
                 {img.isPrimary ? (
                   <span className="st st-info">Kapak fotoğrafı</span>
                 ) : (
@@ -821,6 +822,7 @@ export default function EditProduct({
       <div className="card">
         <div className="ch">
           <h3>Beden / Renk Varyantları</h3>
+          {product.trendyolModelCode && <span>Trendyol model {product.trendyolModelCode}</span>}
         </div>
         {variants.length === 0 ? (
           <div className="empty">
@@ -844,7 +846,11 @@ export default function EditProduct({
               <tbody>
                 {variants.map((v) => (
                   <tr key={v.id}>
-                    <td data-label="SKU">{v.sku}</td>
+                    <td data-label="SKU">
+                      {v.sku}
+                      {v.barcode && <div>Barkod {v.barcode}</div>}
+                      {v.supplierStockCode && <div>Tedarikçi kodu {v.supplierStockCode}</div>}
+                    </td>
                     <td data-label="Beden">{v.size ?? "—"}</td>
                     <td data-label="Renk">{v.color ?? "—"}</td>
                     <td data-label="Varyant Fiyatı (₺)">

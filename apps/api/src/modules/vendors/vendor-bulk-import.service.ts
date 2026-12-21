@@ -10,6 +10,10 @@ import type { EnrichmentProvider } from "../product-intelligence/enrichment/prov
 import { AI_BUDGET_FALLBACK_WARNING, bulkAiBudgetRedis, reserveBulkAiBudget } from "./bulk-import-ai-budget";
 import { bulkProductNameProblem, resolveBulkPricing } from "./vendor-bulk-import.pricing";
 import { productSlugBase, variantIdentityKey, withSlugSuffix } from "./vendor-products.rules";
+import {
+  MAX_TRENDYOL_IMAGE_SLOTS, discardTrendyolImages, discardUncommittedTrendyolImages, stageTrendyolImages, trendyolImageUrl,
+  type TrendyolImage, type TrendyolImageError,
+} from "./trendyol-import-media";
 
 // Tek seferde işlenecek azami satır (timeout/aşırı yük koruması).
 const MAX_IMPORT_ROWS = 5000;
@@ -86,9 +90,24 @@ export type CanonicalField =
 // Kullanıcı eşlemesi: kanonik alan -> dosyadaki HAM başlık adı.
 export type ColumnMapping = Partial<Record<CanonicalField, string>>;
 
-type ImportVariant = { size?: string; color?: string; stock: number; priceOverride?: string };
+type ImportVariant = {
+  size?: string;
+  color?: string;
+  barcode?: string;
+  supplierStockCode?: string;
+  stock: number;
+  priceOverride?: string;
+  sourceRow: number;
+  stockMissing: boolean;
+};
+
+export type TrendyolStockOptions =
+  | { mode: "draft" }
+  | { mode: "bulk"; quantity: number }
+  | { mode: "variant"; quantities: Record<string, number> };
+
 export type ImportRow = Record<CanonicalField, string> & {
-  trendyol?: { model: string; row: number; variants: ImportVariant[]; problem?: string };
+  trendyol?: { model: string; row: number; variants: ImportVariant[]; images?: TrendyolImage[]; problem?: string };
 };
 
 export const CANON_FIELDS: CanonicalField[] = [
@@ -112,7 +131,10 @@ export interface BulkImportRowResult {
   // düzeltmeler (ör. yok sayılan eski fiyat) - önceden sadece motor içinde
   // kalıyor, satıcı indiriminin neden düştüğünü göremiyordu.
   warnings?: string[];
-  changes?: { basePrice: string; stock: number; sizes: string[]; category: string };
+  changes?: { basePrice: string; stock: number; sizes: string[]; category: string; categoryId?: number };
+  modelCode?: string;
+  imageErrors?: TrendyolImageError[];
+  trendyolPreview?: { variants: ImportVariant[]; images: TrendyolImage[] };
 }
 
 // TR/EN takma-ad listesi - otomatik tahmin için (kullanıcı elle değiştirebilir).
@@ -178,6 +200,8 @@ function normKey(k: string): string {
 export interface RawParsed {
   headers: string[];
   rows: Record<string, string>[];
+  rowNumbers?: number[];
+  unsafeIdentifierRows?: Set<number>;
 }
 
 function rawFromObjects(objs: Record<string, unknown>[]): RawParsed {
@@ -244,17 +268,38 @@ async function parseXlsxRaw(buffer: Buffer): Promise<RawParsed> {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
-  const ws = wb.worksheets.find((sheet) => {
+  const trendyolSheet = wb.worksheets.find((sheet) => {
     const values = sheet.getRow(1).values;
     return Array.isArray(values) && isTrendyolExport(values.map(cellToString));
-  }) ?? wb.worksheets[0];
+  });
+  const ws = trendyolSheet ?? wb.worksheets[0];
   if (!ws) return { headers: [], rows: [] };
   const rows: Record<string, string>[] = [];
   let headers: string[] = [];
+  const rowNumbers: number[] = [];
+  const unsafeIdentifierRows = new Set<number>();
+  const identifierHeaders = new Set(["barkod", "model kodu", "tedarikci stok kodu"]);
   ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     const values: string[] = [];
-    row.eachCell({ includeEmpty: true }, (cell) => {
-      values.push(cellToString(cell.value));
+    row.eachCell({ includeEmpty: true }, (cell, column) => {
+      const header = trendyolSheet ? normKey(headers[column - 1] ?? "") : "";
+      const cellValue = cell.value;
+      let value = cellToString(cellValue);
+      if (/^gorsel [1-8]$/.test(header) && cell.hyperlink) value = cell.hyperlink.trim();
+      if (identifierHeaders.has(header)) {
+        const identifier = cellValue && typeof cellValue === "object" && "result" in cellValue
+          ? cellValue.result : cellValue;
+        if (typeof identifier === "number") {
+          // Excel sayısal hücrelerde 15 anlamlı rakam saklar. Kayıplı kimlikleri
+          // kullanmak yerine satırı raporla ve metin biçiminde tekrar iste.
+          if (!Number.isSafeInteger(identifier) || identifier < 0 || identifier > 999_999_999_999_999) {
+            unsafeIdentifierRows.add(rowNumber);
+          } else if (/^0+$/.test(cell.numFmt ?? "")) {
+            value = value.padStart(cell.numFmt.length, "0");
+          }
+        }
+      }
+      values.push(value);
     });
     if (rowNumber === 1) {
       headers = values;
@@ -264,9 +309,12 @@ async function parseXlsxRaw(buffer: Buffer): Promise<RawParsed> {
     headers.forEach((h, idx) => {
       r[h] = values[idx] ?? "";
     });
-    rows.push(r);
+    if (values.some(Boolean)) {
+      rows.push(r);
+      rowNumbers.push(rowNumber);
+    }
   });
-  return { headers, rows };
+  return { headers, rows, rowNumbers, unsafeIdentifierRows };
 }
 
 const MAX_XLSX_ENTRIES = 2_000;
@@ -396,9 +444,12 @@ function mapRow(raw: Record<string, string>, mapping: ColumnMapping): Record<Can
 export async function detectImportColumns(
   buffer: Buffer,
   filename: string,
-): Promise<{ columns: string[]; autoMap: ColumnMapping; sample: Record<string, string>[]; rowCount: number }> {
+): Promise<{ columns: string[]; autoMap: ColumnMapping; sample: Record<string, string>[]; rowCount: number; trendyol: boolean }> {
   const { headers, rows } = await parseRawImport(buffer, filename);
-  return { columns: headers, autoMap: autoMapHeaders(headers), sample: rows.slice(0, 3), rowCount: rows.length };
+  return {
+    columns: headers, autoMap: autoMapHeaders(headers), sample: rows.slice(0, 3), rowCount: rows.length,
+    trendyol: isTrendyolFile(filename, headers),
+  };
 }
 
 // bkz. listeleme denetimi PL-8: yalnız aktif kategoriler + 0076 eski
@@ -432,56 +483,122 @@ const TRENDYOL_CATEGORY_FALLBACK: Readonly<Record<string, string>> = {
   yelek: "dis-giyim",
 };
 
+function isTrendyolFile(filename: string, headers: string[]): boolean {
+  return filename.toLowerCase().trim().endsWith(".xlsx") && isTrendyolExport(headers);
+}
+
 function mapFileRows(raw: RawParsed, map: ColumnMapping, filename: string): ImportRow[] {
-  if (!filename.toLowerCase().trim().endsWith(".xlsx") || !isTrendyolExport(raw.headers)) {
+  if (!isTrendyolFile(filename, raw.headers)) {
     return raw.rows.map((row) => mapRow(row, map));
   }
 
   const headers = new Map(raw.headers.map((header) => [normKey(header), header]));
-  const modelHeader = headers.get(normKey("Model Kodu"))!;
-  const colorHeader = headers.get(normKey("Ürün Rengi"))!;
-  const alternativeSizeHeader = headers.get(normKey("Boyut/Ebat")) ?? "";
-  const groups = new Map<string, { row: ImportRow; variantKeys: Map<string, ImportVariant> }>();
+  const groups = new Map<string, {
+    row: ImportRow;
+    variantKeys: Map<string, ImportVariant>;
+    galleries: Map<string, Map<number, TrendyolImage>>;
+  }>();
   for (const [index, source] of raw.rows.entries()) {
+    const cell = (key: string) => source[headers.get(key) ?? ""] ?? "";
     const row = mapRow(source, map);
-    const model = source[modelHeader] ?? "";
-    const position = index + 2;
+    const model = cell("model kodu");
+    const position = raw.rowNumbers?.[index] ?? index + 2;
     const key = model ? `model:${model}` : `row:${position}`;
     let group = groups.get(key);
     if (!group) {
-      group = { row: { ...row, trendyol: { model, row: position, variants: [] } }, variantKeys: new Map() };
+      group = {
+        row: { ...row, trendyol: { model, row: position, variants: [] } },
+        variantKeys: new Map(),
+        galleries: new Map(),
+      };
       groups.set(key, group);
     }
     const product = group.row;
     const meta = product.trendyol!;
+    if (raw.unsafeIdentifierRows?.has(position)) {
+      meta.problem ??= `Satır ${position}: barkod, model veya tedarikçi stok kodunu Excel'de metin olarak girin.`;
+      continue;
+    }
     if (!model || row.name !== product.name || row.categorySlug !== product.categorySlug) {
       meta.problem ??= `Satır ${position}: model kodu eksik veya modelin ürün adı/kategorisi tutarsız.`;
       continue;
     }
 
     const stock = normalizeStock(row.stock).value;
-    const price = normalizePrice(resolveBulkPricing({ price: row.basePrice, salePrice: row.salePrice, compareAtPrice: row.compareAtPrice }).basePrice).value;
+    const price = normalizePrice(resolveBulkPricing({
+      price: row.basePrice, salePrice: row.salePrice, compareAtPrice: row.compareAtPrice,
+    }).basePrice).value;
     if ((row.stock && stock === null) || !price || Number(price) <= 0 || Number(price) >= 100_000_000) {
       meta.problem ??= `Satır ${position}: Trendyol fiyatı veya stok adedi geçersiz.`;
       continue;
     }
-    const size = row.sizes || (source[alternativeSizeHeader] ?? "");
-    const color = source[colorHeader] ?? "";
-    if (!size && !color) continue;
-    const variant = { size: size || undefined, color: color || undefined, stock: stock ?? 0, priceOverride: price };
-    const variantKey = variantIdentityKey(size, color);
-    const previous = group.variantKeys.get(variantKey);
-    if (previous) {
-      if (previous.stock !== variant.stock || previous.priceOverride !== variant.priceOverride) {
-        meta.problem ??= `Satır ${position}: aynı beden ve rengin fiyatı veya stoğu tutarsız.`;
-      }
+    const size = row.sizes || cell("boyut ebat");
+    const color = cell("urun rengi");
+    const barcode = cell("barkod");
+    const supplierStockCode = cell("tedarikci stok kodu");
+    if (headers.has("barkod") && !barcode) {
+      meta.problem ??= `Satır ${position}: barkod boş veya Excel'de sayısal hassasiyet kaybına uğramış.`;
       continue;
     }
-    group.variantKeys.set(variantKey, variant);
-    meta.variants.push(variant);
+    const variant: ImportVariant = {
+      size: size || undefined, color: color || undefined,
+      ...(barcode ? { barcode } : {}), ...(supplierStockCode ? { supplierStockCode } : {}),
+      stock: stock ?? 0, priceOverride: price, sourceRow: position, stockMissing: stock === null,
+    };
+    const variantKey = variantIdentityKey(size, color);
+    const previous = group.variantKeys.get(variantKey);
+    if (!previous) {
+      group.variantKeys.set(variantKey, variant);
+      meta.variants.push(variant);
+    } else if (previous.stock !== variant.stock || previous.stockMissing !== variant.stockMissing ||
+               previous.priceOverride !== variant.priceOverride || previous.barcode !== barcode ||
+               previous.supplierStockCode !== variant.supplierStockCode) {
+      meta.problem ??= `Satır ${position}: aynı beden ve renge ait varyant bilgileri tutarsız.`;
+    }
+
+    let gallery = group.galleries.get(color);
+    if (!gallery) {
+      gallery = new Map();
+      group.galleries.set(color, gallery);
+    }
+    for (let slot = 1; slot <= 8; slot++) {
+      const sourceUrl = cell(`gorsel ${slot}`);
+      if (!sourceUrl) continue;
+      const previous = gallery.get(slot);
+      if (previous && previous.source !== sourceUrl) {
+        meta.problem ??= `Satır ${position}: ${color || "Renksiz"} için Görsel ${slot} bağlantısı tutarsız.`;
+      } else {
+        gallery.set(slot, { slot, color: color || null, source: sourceUrl });
+      }
+    }
   }
 
-  return [...groups.values()].map(({ row }) => row);
+  let imageCount = 0;
+  const products = [...groups.values()].map(({ row, galleries }) => {
+    const images = [...galleries.values()].flatMap((gallery) =>
+      [...gallery.values()].sort((left, right) => left.slot - right.slot),
+    );
+    imageCount += images.length;
+    row.trendyol!.images = images;
+    return row;
+  });
+  if (imageCount > MAX_TRENDYOL_IMAGE_SLOTS) throw new Error("En fazla 2.500 Trendyol görseli tek seferde işlenebilir. Dosyayı model koduna göre bölün.");
+  return products;
+}
+
+export function applyTrendyolStock(rows: ImportRow[], options: TrendyolStockOptions): void {
+  const missing = rows.flatMap((row) => row.trendyol?.variants ?? []).filter((variant) => variant.stockMissing);
+  if (options.mode === "variant") {
+    const allowed = new Set(missing.map((variant) => String(variant.sourceRow)));
+    if (Object.keys(options.quantities).some((key) => !allowed.has(key))) {
+      throw new Error("Varyant stok satırları dosyayla eşleşmiyor. Önizlemeyi yenileyin.");
+    }
+  }
+  for (const variant of missing) {
+    variant.stock = options.mode === "bulk" ? options.quantity
+      : options.mode === "variant" ? options.quantities[String(variant.sourceRow)] ?? 0
+      : 0;
+  }
 }
 
 async function importNormalizedRows(
@@ -489,6 +606,7 @@ async function importNormalizedRows(
   rows: ImportRow[],
   dryRun: boolean,
   enrichMissing: boolean,
+  onProgress?: (processed: number) => Promise<void>,
 ): Promise<BulkImportRowResult[]> {
   // Akıllı tamamlama kotası: AI yalnız yapılandırılmışsa ve yalnız ilk
   // "granted" satır için çağrılır; kalan satırlar AI'sız (ML/kural) katmanlarla
@@ -516,12 +634,21 @@ async function importNormalizedRows(
   const seenFingerprints = new Set<string>();
 
   for (let i = 0; i < rows.length; i++) {
-    const r = rows[i]!;
+    try {
+      await importRow(rows[i]!, i);
+    } finally {
+      await onProgress?.(i + 1);
+    }
+  }
+  return results;
+
+  async function importRow(r: ImportRow, i: number): Promise<void> {
     const trendyol = r.trendyol;
+    const modelResult = trendyol ? { modelCode: trendyol.model } : {};
     const rowNum = trendyol?.row ?? i + 2;
     if (trendyol?.problem) {
-      results.push({ row: rowNum, name: r.name, status: "skipped", reason: trendyol.problem });
-      continue;
+      results.push({ ...modelResult, row: rowNum, name: r.name, status: "skipped", reason: trendyol.problem });
+      return;
     }
     // bkz. listeleme denetimi PL-12: "indirimli fiyat" sütunu satış fiyatıdır;
     // Fiyat sütunuyla birlikte yorumlanıp satış/eski fiyata çevrilir. Kuyrukta
@@ -539,11 +666,14 @@ async function importNormalizedRows(
       stock: r.stock,
       sizes: trendyol ? undefined : r.sizes,
     };
+    let categoryLabel = raw.category;
     const norm = await normalizeProductInput(raw, {
       resolveCategory: async (value) => {
         const exact = await resolveCategoryCached(value);
         const fallback = trendyol && TRENDYOL_CATEGORY_FALLBACK[slugify(value)];
-        return exact ?? (fallback ? await resolveCategoryCached(fallback) : null);
+        if (exact || !fallback) return exact;
+        categoryLabel = fallback;
+        return resolveCategoryCached(fallback);
       },
       defaultStock: 0,
     });
@@ -556,27 +686,27 @@ async function importNormalizedRows(
     // Bloklayan hata (ad/fiyat/kategori) -> satırı atla (ilk hata mesajıyla).
     const blocking = norm.issues.find((issue) => issue.level === "error" && !(issue.field === "category" && enrichment?.category?.value));
     if (blocking) {
-      results.push({ row: rowNum, name: norm.name.value ?? "?", status: "skipped", reason: blocking.message });
-      continue;
+      results.push({ ...modelResult, row: rowNum, name: norm.name.value ?? "?", status: "skipped", reason: blocking.message });
+      return;
     }
     // Parity: geçersiz stok metni girildiyse satırı atla (motor burada uyarı
     // üretip varsayılana çeker; toplu içe-aktarmada eski davranış "atla" idi).
     if (norm.issues.some((x) => x.field === "stock" && x.level === "warn")) {
-      results.push({ row: rowNum, name: norm.name.value ?? "?", status: "skipped", reason: `stok geçersiz: ${(r.stock ?? "").trim()}` });
-      continue;
+      results.push({ ...modelResult, row: rowNum, name: norm.name.value ?? "?", status: "skipped", reason: `stok geçersiz: ${(r.stock ?? "").trim()}` });
+      return;
     }
 
     const name = norm.name.value!;
     // bkz. listeleme denetimi PL-15: tekli girişle aynı ad kuralları.
     const nameProblem = bulkProductNameProblem(name);
     if (nameProblem) {
-      results.push({ row: rowNum, name, status: "skipped", reason: nameProblem });
-      continue;
+      results.push({ ...modelResult, row: rowNum, name, status: "skipped", reason: nameProblem });
+      return;
     }
     const categoryId = norm.categoryId.value ?? enrichment?.category?.value;
     if (!categoryId) {
-      results.push({ row: rowNum, name, status: "skipped", reason: "kategori önerilemedi" });
-      continue;
+      results.push({ ...modelResult, row: rowNum, name, status: "skipped", reason: "kategori önerilemedi" });
+      return;
     }
     // Satırı atlatmayan düzeltmeler önizlemede de görünsün (PL-12).
     const warnings = [
@@ -591,8 +721,9 @@ async function importNormalizedRows(
       ? [...new Set(trendyol.variants.flatMap((variant) => variant.size ? [variant.size] : []))]
       : norm.sizes;
     const variants = trendyol
-      ? trendyol.variants.map((variant) => ({
-        ...variant, priceOverride: variant.priceOverride === basePrice ? undefined : variant.priceOverride,
+      ? trendyol.variants.map(({ size, color, barcode, supplierStockCode, stock, priceOverride }) => ({
+        size, color, stock, priceOverride: priceOverride === basePrice ? undefined : priceOverride,
+        ...(barcode ? { barcode } : {}), ...(supplierStockCode ? { supplierStockCode } : {}),
       }))
       : sizes.map((size) => ({ size, stock }));
 
@@ -602,17 +733,37 @@ async function importNormalizedRows(
     const modelFingerprint = trendyol ? productFingerprint(vendorId, "Trendyol", { model: trendyol.model }) : null;
     const importFingerprint = modelFingerprint ?? fingerprint;
     if (existingFingerprints.has(fingerprint) || existingFingerprints.has(importFingerprint) || seenFingerprints.has(importFingerprint)) {
-      results.push({ row: rowNum, name, status: "skipped", reason: "olası kopya (aynı ürün zaten var)" });
-      continue;
+      results.push({ ...modelResult, row: rowNum, name, status: "skipped", reason: "olası kopya (aynı ürün zaten var)" });
+      return;
     }
     seenFingerprints.add(importFingerprint);
 
+    const invalidImages = (trendyol?.images ?? [])
+      .filter((image) => !trendyolImageUrl(image.source))
+      .map(({ color, slot }) => ({ color, slot, message: "Trendyol CDN görsel bağlantısı geçersiz." }));
+    if (invalidImages.length > 0) {
+      results.push({
+        ...modelResult, row: rowNum, name, status: "skipped",
+        reason: "Geçersiz görsel bağlantıları düzeltildikten sonra yeniden yükleyin.", imageErrors: invalidImages,
+      });
+      return;
+    }
+
     if (dryRun) {
       results.push({
-        row: rowNum, name, status: "valid", ...rowWarnings,
-        changes: { basePrice, stock, sizes, category: r.categorySlug?.trim() || String(categoryId) },
+        ...modelResult, row: rowNum, name, status: "valid", ...rowWarnings,
+        changes: {
+          basePrice, stock, sizes, category: categoryLabel || String(categoryId),
+          ...(trendyol ? { categoryId } : {}),
+        },
+        ...(trendyol ? {
+          trendyolPreview: {
+            variants: trendyol.variants,
+            images: trendyol.images ?? [],
+          },
+        } : {}),
       });
-      continue;
+      return;
     }
 
     // Sahte/geçersiz indirim (eski fiyat <= satış ya da 5x tavanın üstü, bkz.
@@ -625,40 +776,58 @@ async function importNormalizedRows(
 
     // Slug çakışmasında (nadir) atlamak yerine birkaç kez yeni son ek dene.
     // (Tekli girişle aynı son ek üreticisi - bkz. listeleme denetimi PL-10.)
-    let created: { id: number } | null = null;
-    for (let attempt = 0; attempt < 5 && !created; attempt++) {
-      const slug = withSlugSuffix(productSlugBase(null, name));
-      if (await findProductBySlugAnyVendor(slug)) continue;
-      created = await insertVendorProductWithVariants(vendorId, {
-        categoryId,
-        name,
-        slug,
-        description,
-        attributes,
-        brand,
-        basePrice,
-        compareAtPrice,
-        fingerprint: importFingerprint,
-        // bkz. listeleme denetimi PL-15: tekli girişte ürün durumu zorunlu;
-        // toplu yükleme yalnız kurumsal satıcılara açık (yeni ürün satışı),
-        // bu yüzden varsayılan "Yeni / Etiketli" - satıcı düzenlemede değiştirebilir.
-        // Önceden null kalıyor ve düzenleme formu durum seçilmeden kaydetmiyordu.
-        condition: "new_with_tags",
-        // Beden varyantı varsa ürün stoğu varyant toplamından gelir (0 bırakılır);
-        // beden yoksa varyantsız ürün doğrudan products.stock kullanır -> stok>0
-        // ise ürün satılabilir olur (önceden hep 0'dı, hiç satılamıyordu).
-        stock: variants.length > 0 ? 0 : stock,
-      }, variants, Boolean(trendyol));
-      if (!created && trendyol) break;
-    }
-    if (!created) {
-      results.push({ row: rowNum, name, status: "skipped", reason: trendyol ? "Ürün zaten var veya benzersiz adres üretilemedi." : "benzersiz adres üretilemedi, tekrar deneyin" });
-      continue;
+    const staged = trendyol?.images?.length ? await stageTrendyolImages(vendorId, trendyol.images) : null;
+    if (staged?.errors.length) {
+      await discardTrendyolImages(staged.images);
+      results.push({
+        ...modelResult, row: rowNum, name, status: "skipped",
+        reason: "Görseller tamamlanamadı. Model yeniden yüklenebilir.", imageErrors: staged.errors,
+      });
+      return;
     }
 
-    results.push({ row: rowNum, name, status: "created", ...rowWarnings });
+    let created: { id: number } | null = null;
+    try {
+      for (let attempt = 0; attempt < 5 && !created; attempt++) {
+        const slug = withSlugSuffix(productSlugBase(null, name));
+        if (await findProductBySlugAnyVendor(slug)) continue;
+        created = await insertVendorProductWithVariants(vendorId, {
+          categoryId,
+          name,
+          slug,
+          description,
+          attributes,
+          brand,
+          basePrice,
+          compareAtPrice,
+          fingerprint: importFingerprint,
+          ...(trendyol ? { trendyolModelCode: trendyol.model, status: "draft" as const } : {}),
+          // bkz. listeleme denetimi PL-15: tekli girişte ürün durumu zorunlu;
+          // toplu yükleme yalnız kurumsal satıcılara açık (yeni ürün satışı),
+          // bu yüzden varsayılan "Yeni / Etiketli" - satıcı düzenlemede değiştirebilir.
+          // Önceden null kalıyor ve düzenleme formu durum seçilmeden kaydetmiyordu.
+          condition: "new_with_tags",
+          // Beden varyantı varsa ürün stoğu varyant toplamından gelir (0 bırakılır);
+          // beden yoksa varyantsız ürün doğrudan products.stock kullanır -> stok>0
+          // ise ürün satılabilir olur (önceden hep 0'dı, hiç satılamıyordu).
+          stock: variants.length > 0 ? 0 : stock,
+        }, variants, Boolean(trendyol), ...(staged ? [staged.images] as const : []));
+        if (!created && trendyol) break;
+      }
+    } catch (error) {
+      // Bağlantı COMMIT yanıtı sırasında kesilmiş olabilir. Depoyu yalnız
+      // veritabanında referansı bulunmayan görseller için temizle.
+      if (staged) await discardUncommittedTrendyolImages(vendorId, staged.images).catch(() => undefined);
+      throw error;
+    }
+    if (!created) {
+      if (staged) await discardTrendyolImages(staged.images);
+      results.push({ ...modelResult, row: rowNum, name, status: "skipped", reason: trendyol ? "Ürün zaten var veya benzersiz adres üretilemedi." : "benzersiz adres üretilemedi, tekrar deneyin" });
+      return;
+    }
+
+    results.push({ ...modelResult, row: rowNum, name, status: "created", ...rowWarnings });
   }
-  return results;
 }
 
 // Ham ayrıştırılmış içeriği + eşlemeyi (verilmezse otomatik) içe aktar.
@@ -679,7 +848,11 @@ export async function importProductsFromFile(
   if (raw.rows.length > MAX_IMPORT_ROWS)
     throw new Error(`Tek seferde en fazla ${MAX_IMPORT_ROWS} satır yüklenebilir (dosyada ${raw.rows.length}). Lütfen dosyayı parçalara bölün.`);
   const map = resolveMapping(raw.headers, mapping);
-  return importNormalizedRows(vendorId, mapFileRows(raw, map, filename), dryRun, enrichMissing);
+  const rows = mapFileRows(raw, map, filename);
+  if (!dryRun && rows.some((row) => row.trendyol)) {
+    throw new Error("Trendyol dosyaları arka plan yükleme kuyruğuyla işlenir.");
+  }
+  return importNormalizedRows(vendorId, rows, dryRun, enrichMissing);
 }
 
 // Yapıştırma (ham CSV/TSV metni) - opsiyonel kullanıcı eşlemesiyle.
@@ -719,6 +892,7 @@ export async function importRows(
   vendorId: number,
   rows: ImportRow[],
   enrichMissing = false,
+  onProgress?: (processed: number) => Promise<void>,
 ): Promise<BulkImportRowResult[]> {
-  return importNormalizedRows(vendorId, rows, false, enrichMissing);
+  return importNormalizedRows(vendorId, rows, false, enrichMissing, onProgress);
 }

@@ -99,9 +99,9 @@ it("imports Trendyol model rows together in preview and the queued import", asyn
     7,
     expect.objectContaining({ description: "Ürün açıklaması", stock: 0, basePrice: "1199.99" }),
     [
-      { size: "S", color: "Bej", stock: 0, priceOverride: undefined },
-      { size: "S", color: "Vizon", stock: 0, priceOverride: "1299.99" },
-      { size: "M", color: "Bej", stock: 0, priceOverride: undefined },
+      { size: "S", color: "Bej", stock: 0, barcode: "001", priceOverride: undefined },
+      { size: "S", color: "Vizon", stock: 0, barcode: "002", priceOverride: "1299.99" },
+      { size: "M", color: "Bej", stock: 0, barcode: "003", priceOverride: undefined },
     ],
     true,
   );

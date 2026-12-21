@@ -48,6 +48,7 @@ export async function listVendorProducts(vendorId: number) {
       description: products.description,
       attributes: products.attributes,
       brand: products.brand,
+      trendyolModelCode: products.trendyolModelCode,
       basePrice: products.basePrice,
       compareAtPrice: products.compareAtPrice,
       videoUrl: products.videoUrl,
@@ -173,6 +174,7 @@ interface ProductCreateInput {
   // Ürün-zeka yakın-kopya parmak izi (product-intelligence/dedupe). Kopya
   // tespiti için insert'te saklanır; opsiyonel (eski akışlar boş bırakabilir).
   fingerprint?: string;
+  trendyolModelCode?: string;
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10) - bkz. catalog.ts yorumu.
   weightGrams?: number;
   widthCm?: string;
@@ -413,6 +415,8 @@ export async function listProductVariants(productId: number) {
 
 interface VariantWriteInput {
   sku?: string;
+  barcode?: string;
+  supplierStockCode?: string;
   size?: string;
   color?: string;
   priceOverride?: string;
@@ -459,6 +463,7 @@ export async function insertVendorProductWithVariants(
   data: ProductCreateInput,
   variants: VariantWriteInput[],
   deduplicate = false,
+  images: { url: string; variantColor: string | null; sortOrder: number }[] = [],
 ) {
   return db.transaction(async (tx) => {
     if (deduplicate && data.fingerprint) {
@@ -472,6 +477,11 @@ export async function insertVendorProductWithVariants(
     for (const variant of variants) {
       const sku = variant.sku?.trim() || generateVariantSku(product.id, variant.size, variant.color);
       await tx.insert(productVariants).values({ ...variant, sku, productId: product.id });
+    }
+    if (images.length > 0) {
+      await tx.insert(productImages).values(images.map((image, index) => ({
+        ...image, productId: product.id, isPrimary: index === 0,
+      })));
     }
     return product;
   });
