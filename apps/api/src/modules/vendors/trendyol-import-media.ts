@@ -42,7 +42,7 @@ async function fetchImage(url: URL) {
   throw new Error("Görsel indirilemedi.");
 }
 
-async function storeImage(vendorId: number, source: string): Promise<string> {
+async function storeImage(vendorId: number, source: string, objectKey?: string): Promise<string> {
   const url = trendyolImageUrl(source);
   if (!url) throw new Error("Trendyol CDN görsel bağlantısı geçersiz.");
   const response = await fetchImage(url);
@@ -53,7 +53,7 @@ async function storeImage(vendorId: number, source: string): Promise<string> {
     : null;
   if (!mime) throw new Error("İndirilen dosya JPEG, PNG veya WebP biçiminde değil.");
   try {
-    return await saveProductImage(vendorId, body, mime);
+    return await saveProductImage(vendorId, body, mime, objectKey);
   } catch {
     throw new Error("Görsel işlenemedi veya depoya yazılamadı.");
   }
@@ -67,7 +67,7 @@ export function discardUncommittedTrendyolImages(vendorId: number, images: reado
   return deleteUnreferencedMedia(images.map((image) => image.url), productMediaPrefixes(vendorId));
 }
 
-export async function stageTrendyolImages(vendorId: number, slots: readonly TrendyolImage[]) {
+export async function stageTrendyolImages(vendorId: number, slots: readonly TrendyolImage[], keys: ReadonlyMap<string, string>) {
   const cache = new Map<string, Promise<{ url: string } | { message: string }>>();
   const images: StoredImage[] = [];
   const errors: TrendyolImageError[] = [];
@@ -75,7 +75,7 @@ export async function stageTrendyolImages(vendorId: number, slots: readonly Tren
   function stage(source: string) {
     let pending = cache.get(source);
     if (!pending) {
-      pending = storeImage(vendorId, source).then(
+      pending = storeImage(vendorId, source, keys.get(source)).then(
         (url) => ({ url }),
         (error: unknown) => ({ message: error instanceof Error ? error.message : "Görsel aktarılamadı." }),
       );

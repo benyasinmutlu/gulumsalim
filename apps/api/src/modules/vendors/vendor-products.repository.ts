@@ -262,7 +262,8 @@ export async function deleteVendorProduct(
 }
 
 export async function listProductImages(productId: number) {
-  return db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder, productImages.id);
+  const rows = await db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder, productImages.id);
+  return rows.map(({ marketplaceVariantColor, ...image }) => ({ ...image, variantColor: marketplaceVariantColor }));
 }
 
 export async function reorderVendorProductImages(vendorId: number, productId: number, imageIds: number[]) {
@@ -479,8 +480,8 @@ export async function insertVendorProductWithVariants(
       await tx.insert(productVariants).values({ ...variant, sku, productId: product.id });
     }
     if (images.length > 0) {
-      await tx.insert(productImages).values(images.map((image, index) => ({
-        ...image, productId: product.id, isPrimary: index === 0,
+      await tx.insert(productImages).values(images.map(({ variantColor, ...image }, index) => ({
+        ...image, marketplaceVariantColor: variantColor, productId: product.id, isPrimary: index === 0,
       })));
     }
     return product;

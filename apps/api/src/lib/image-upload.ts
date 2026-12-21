@@ -18,7 +18,7 @@ const MAX_IMAGE_PIXELS = 40_000_000;
 // `subdir` çağırana göre değişir: satıcı ürünleri "products/{vendorId}",
 // site içeriği (slider/banner) "site/{kategori}" gibi - obje anahtarı bu
 // önekle oluşur, hangi görselin neye ait olduğunu isimden anlaşılır kılar.
-export async function saveImage(subdir: string, buffer: Buffer, mimetype: string): Promise<string> {
+export async function saveImage(subdir: string, buffer: Buffer, mimetype: string, objectKey?: string): Promise<string> {
   if (!ALLOWED_MIME.has(mimetype)) {
     throw new InvalidImageError("Desteklenmeyen dosya türü. İzin verilenler: JPEG, PNG, WebP, GIF");
   }
@@ -40,7 +40,5 @@ export async function saveImage(subdir: string, buffer: Buffer, mimetype: string
     throw new InvalidImageError("Geçersiz, bozuk veya çözünürlüğü çok yüksek görsel dosyası");
   }
 
-  const id = randomUUID();
-
-  return putObject(`${subdir}/${id}.webp`, webp, "image/webp");
+  return putObject(objectKey ?? `${subdir}/${randomUUID()}.webp`, webp, "image/webp");
 }

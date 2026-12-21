@@ -197,7 +197,7 @@ export const productImages = pgTable("product_images", {
   productId: bigint("product_id", { mode: "number" }).notNull().references(() => products.id),
   url: text("url").notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
-  variantColor: text("variant_color"),
+  marketplaceVariantColor: text("marketplace_variant_color"),
   isPrimary: boolean("is_primary").notNull().default(false),
   // bkz. denetim raporu madde 6: kusur/deformasyon fotoğrafını genel ürün
   // görsellerinden ayırt eder - ürün detay sayfasındaki kusur uyarısı bu
@@ -335,4 +335,14 @@ export const collectionProducts = pgTable("collection_products", {
   sortOrder: integer("sort_order").notNull().default(0),
 }, (table) => ({
   uniquePair: uniqueIndex("uniq_collection_product").on(table.collectionId, table.productId),
+}));
+
+
+export const marketplaceMediaBatches = pgTable("marketplace_media_batches", {
+  id: text("id").primaryKey(),
+  vendorId: bigint("vendor_id", { mode: "number" }).notNull(),
+  urls: jsonb("object_urls").$type<string[]>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  createdIdx: index("idx_marketplace_media_batches_created").on(table.createdAt),
 }));

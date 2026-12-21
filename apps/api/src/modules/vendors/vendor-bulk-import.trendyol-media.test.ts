@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   insert: vi.fn(),
 }));
 
+vi.mock("./marketplace-media-batches", () => ({
+  withMarketplaceMediaBatch: (_vendor: number, _sources: string[], run: (keys: Map<string, string>) => unknown) => run(new Map()),
+}));
 vi.mock("../integrations/safe-feed-http", () => ({ downloadPublicImage: mocks.download }));
 vi.mock("./image-upload.service", () => ({ saveProductImage: mocks.save }));
 vi.mock("../../lib/storage", () => ({ deleteObject: mocks.remove }));
@@ -133,5 +136,25 @@ it("retries a temporary CDN failure without changing gallery order", async () =>
     { variantColor: "Bej", sortOrder: 0, url: "/uploads/front.jpg.webp" },
     { variantColor: "Bej", sortOrder: 1, url: "/uploads/back.jpg.webp" },
     { variantColor: "Mavi", sortOrder: 2, url: "/uploads/blue.jpg.webp" },
+  ]);
+});
+
+
+it("matches variable columns and resolves categories outside the acceptance workbook", async () => {
+  const { findSelectableCategoryIdByValue } = await import("../catalog/category-guard");
+  vi.mocked(findSelectableCategoryIdByValue).mockResolvedValueOnce(12);
+  const book = new ExcelJS.Workbook();
+  book.addWorksheet("Export").addRows([
+    ["GTIN", "Model Code", "Color", "Size", "Product Title", "Category Name", "Brand", "Price", "Image URL 1"],
+    ["0075", "Shoe123", "White", "42", "Unisex Daily Sneakers", "Ayakkabılar", "Different brand", 840, first],
+  ]);
+  const file = Buffer.from(await book.xlsx.writeBuffer());
+  const rows = await parseFileToRows(file, "arbitrary-name.xlsx");
+  expect(rows[0]).toMatchObject({ brand: "Different brand", categorySlug: "Ayakkabılar", trendyol: {
+    model: "Shoe123", variants: [{ barcode: "0075", color: "White", size: "42" }],
+    images: [{ color: "White", slot: 1, source: first }],
+  } });
+  expect(await importProductsFromFile(7, file, "arbitrary-name.xlsx", true)).toMatchObject([
+    { status: "valid", changes: { categoryId: 12 } },
   ]);
 });

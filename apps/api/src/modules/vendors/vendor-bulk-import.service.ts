@@ -1,17 +1,19 @@
+import { matchMarketplaceExcel } from "./marketplace-excel-formats";
+import { trendyolExcelFormat } from "./trendyol-import-format";
+import { withMarketplaceMediaBatch } from "./marketplace-media-batches";
 import { findSelectableCategoryIdByValue } from "../catalog/category-guard";
 import { findProductBySlugAnyVendor, findVendorProductFingerprints, insertVendorProductWithVariants } from "./vendor-products.repository";
 import { productFingerprint } from "../product-intelligence/dedupe/fingerprint";
 import { slugify } from "../../lib/slugify";
 import { normalizeProductInput } from "../product-intelligence/normalize/index";
-import { normalizePrice, normalizeStock } from "../product-intelligence/normalize/price";
 import type { RawProductInput } from "../product-intelligence/types";
 import { defaultProviders, enrichProduct } from "../product-intelligence/enrichment/pipeline";
 import type { EnrichmentProvider } from "../product-intelligence/enrichment/providers/provider";
 import { AI_BUDGET_FALLBACK_WARNING, bulkAiBudgetRedis, reserveBulkAiBudget } from "./bulk-import-ai-budget";
 import { bulkProductNameProblem, resolveBulkPricing } from "./vendor-bulk-import.pricing";
-import { productSlugBase, variantIdentityKey, withSlugSuffix } from "./vendor-products.rules";
+import { productSlugBase, withSlugSuffix } from "./vendor-products.rules";
 import {
-  MAX_TRENDYOL_IMAGE_SLOTS, discardTrendyolImages, discardUncommittedTrendyolImages, stageTrendyolImages, trendyolImageUrl,
+  discardTrendyolImages, discardUncommittedTrendyolImages, stageTrendyolImages, trendyolImageUrl,
   type TrendyolImage, type TrendyolImageError,
 } from "./trendyol-import-media";
 
@@ -90,7 +92,7 @@ export type CanonicalField =
 // Kullanıcı eşlemesi: kanonik alan -> dosyadaki HAM başlık adı.
 export type ColumnMapping = Partial<Record<CanonicalField, string>>;
 
-type ImportVariant = {
+export type ImportVariant = {
   size?: string;
   color?: string;
   barcode?: string;
@@ -139,8 +141,8 @@ export interface BulkImportRowResult {
 
 // TR/EN takma-ad listesi - otomatik tahmin için (kullanıcı elle değiştirebilir).
 const COLUMN_ALIASES: Record<CanonicalField, string[]> = {
-  name: ["name", "ad", "isim", "urun", "ürün", "urun adi", "ürün adı", "ürün ismi", "title", "product", "product name", "baslik", "başlık"],
-  basePrice: ["baseprice", "base_price", "price", "fiyat", "satis fiyati", "satış fiyatı", "tutar", "amount", "unit price"],
+  name: ["name", "ad", "isim", "urun", "ürün", "urun adi", "ürün adı", "ürün ismi", "ürün başlığı", "product title", "title", "product", "product name", "baslik", "başlık"],
+  basePrice: ["baseprice", "base_price", "price", "fiyat", "satis fiyati", "satış fiyatı", "trendyol satış fiyatı", "tutar", "amount", "unit price"],
   categorySlug: ["categoryslug", "category_slug", "category", "kategori", "categoryname", "category name", "kategori adi", "kategori adı", "kategori ismi"],
   description: ["description", "aciklama", "açıklama", "ürün açıklaması", "desc", "detay", "detail"],
   brand: ["brand", "marka", "manufacturer"],
@@ -270,7 +272,7 @@ async function parseXlsxRaw(buffer: Buffer): Promise<RawParsed> {
   await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
   const trendyolSheet = wb.worksheets.find((sheet) => {
     const values = sheet.getRow(1).values;
-    return Array.isArray(values) && isTrendyolExport(values.map(cellToString));
+    return Array.isArray(values) && matchMarketplaceExcel(values.map(cellToString));
   });
   const ws = trendyolSheet ?? wb.worksheets[0];
   if (!ws) return { headers: [], rows: [] };
@@ -278,15 +280,15 @@ async function parseXlsxRaw(buffer: Buffer): Promise<RawParsed> {
   let headers: string[] = [];
   const rowNumbers: number[] = [];
   const unsafeIdentifierRows = new Set<number>();
-  const identifierHeaders = new Set(["barkod", "model kodu", "tedarikci stok kodu"]);
+  let format: ReturnType<typeof matchMarketplaceExcel>;
   ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     const values: string[] = [];
     row.eachCell({ includeEmpty: true }, (cell, column) => {
       const header = trendyolSheet ? normKey(headers[column - 1] ?? "") : "";
       const cellValue = cell.value;
       let value = cellToString(cellValue);
-      if (/^gorsel [1-8]$/.test(header) && cell.hyperlink) value = cell.hyperlink.trim();
-      if (identifierHeaders.has(header)) {
+      if (format?.imageSlot(header) && cell.hyperlink) value = cell.hyperlink.trim();
+      if (format?.isIdentifierHeader(header)) {
         const identifier = cellValue && typeof cellValue === "object" && "result" in cellValue
           ? cellValue.result : cellValue;
         if (typeof identifier === "number") {
@@ -303,6 +305,7 @@ async function parseXlsxRaw(buffer: Buffer): Promise<RawParsed> {
     });
     if (rowNumber === 1) {
       headers = values;
+      format = matchMarketplaceExcel(values);
       return;
     }
     const r: Record<string, string> = {};
@@ -448,7 +451,7 @@ export async function detectImportColumns(
   const { headers, rows } = await parseRawImport(buffer, filename);
   return {
     columns: headers, autoMap: autoMapHeaders(headers), sample: rows.slice(0, 3), rowCount: rows.length,
-    trendyol: isTrendyolFile(filename, headers),
+    trendyol: filename.toLowerCase().trim().endsWith(".xlsx") && matchMarketplaceExcel(headers)?.id === "trendyol",
   };
 }
 
@@ -460,130 +463,10 @@ async function resolveCategoryId(value: string): Promise<number | null> {
 }
 
 // Kanonik satırları içe aktarır (dryRun=true -> yalnızca doğrulama).
-function isTrendyolExport(headers: string[]): boolean {
-  const keys = new Set(headers.map(normKey).filter(Boolean));
-  return ["barkod", "model kodu", "ürün rengi", "ürün adı", "kategori ismi", "fiyat"]
-    .every((header) => keys.has(normKey(header)));
-}
-
-const TRENDYOL_CATEGORY_FALLBACK: Readonly<Record<string, string>> = {
-  "alt-ust-takim": "giyim",
-  bluz: "ust-giyim",
-  gomlek: "ust-giyim",
-  hirka: "ust-giyim",
-  kazak: "ust-giyim",
-  suveter: "ust-giyim",
-  etek: "alt-giyim",
-  jeans: "alt-giyim",
-  pantolon: "alt-giyim",
-  "sort-bermuda": "alt-giyim",
-  ceket: "dis-giyim",
-  mont: "dis-giyim",
-  parka: "dis-giyim",
-  yelek: "dis-giyim",
-};
-
-function isTrendyolFile(filename: string, headers: string[]): boolean {
-  return filename.toLowerCase().trim().endsWith(".xlsx") && isTrendyolExport(headers);
-}
-
 function mapFileRows(raw: RawParsed, map: ColumnMapping, filename: string): ImportRow[] {
-  if (!isTrendyolFile(filename, raw.headers)) {
-    return raw.rows.map((row) => mapRow(row, map));
-  }
-
-  const headers = new Map(raw.headers.map((header) => [normKey(header), header]));
-  const groups = new Map<string, {
-    row: ImportRow;
-    variantKeys: Map<string, ImportVariant>;
-    galleries: Map<string, Map<number, TrendyolImage>>;
-  }>();
-  for (const [index, source] of raw.rows.entries()) {
-    const cell = (key: string) => source[headers.get(key) ?? ""] ?? "";
-    const row = mapRow(source, map);
-    const model = cell("model kodu");
-    const position = raw.rowNumbers?.[index] ?? index + 2;
-    const key = model ? `model:${model}` : `row:${position}`;
-    let group = groups.get(key);
-    if (!group) {
-      group = {
-        row: { ...row, trendyol: { model, row: position, variants: [] } },
-        variantKeys: new Map(),
-        galleries: new Map(),
-      };
-      groups.set(key, group);
-    }
-    const product = group.row;
-    const meta = product.trendyol!;
-    if (raw.unsafeIdentifierRows?.has(position)) {
-      meta.problem ??= `Satır ${position}: barkod, model veya tedarikçi stok kodunu Excel'de metin olarak girin.`;
-      continue;
-    }
-    if (!model || row.name !== product.name || row.categorySlug !== product.categorySlug) {
-      meta.problem ??= `Satır ${position}: model kodu eksik veya modelin ürün adı/kategorisi tutarsız.`;
-      continue;
-    }
-
-    const stock = normalizeStock(row.stock).value;
-    const price = normalizePrice(resolveBulkPricing({
-      price: row.basePrice, salePrice: row.salePrice, compareAtPrice: row.compareAtPrice,
-    }).basePrice).value;
-    if ((row.stock && stock === null) || !price || Number(price) <= 0 || Number(price) >= 100_000_000) {
-      meta.problem ??= `Satır ${position}: Trendyol fiyatı veya stok adedi geçersiz.`;
-      continue;
-    }
-    const size = row.sizes || cell("boyut ebat");
-    const color = cell("urun rengi");
-    const barcode = cell("barkod");
-    const supplierStockCode = cell("tedarikci stok kodu");
-    if (headers.has("barkod") && !barcode) {
-      meta.problem ??= `Satır ${position}: barkod boş veya Excel'de sayısal hassasiyet kaybına uğramış.`;
-      continue;
-    }
-    const variant: ImportVariant = {
-      size: size || undefined, color: color || undefined,
-      ...(barcode ? { barcode } : {}), ...(supplierStockCode ? { supplierStockCode } : {}),
-      stock: stock ?? 0, priceOverride: price, sourceRow: position, stockMissing: stock === null,
-    };
-    const variantKey = variantIdentityKey(size, color);
-    const previous = group.variantKeys.get(variantKey);
-    if (!previous) {
-      group.variantKeys.set(variantKey, variant);
-      meta.variants.push(variant);
-    } else if (previous.stock !== variant.stock || previous.stockMissing !== variant.stockMissing ||
-               previous.priceOverride !== variant.priceOverride || previous.barcode !== barcode ||
-               previous.supplierStockCode !== variant.supplierStockCode) {
-      meta.problem ??= `Satır ${position}: aynı beden ve renge ait varyant bilgileri tutarsız.`;
-    }
-
-    let gallery = group.galleries.get(color);
-    if (!gallery) {
-      gallery = new Map();
-      group.galleries.set(color, gallery);
-    }
-    for (let slot = 1; slot <= 8; slot++) {
-      const sourceUrl = cell(`gorsel ${slot}`);
-      if (!sourceUrl) continue;
-      const previous = gallery.get(slot);
-      if (previous && previous.source !== sourceUrl) {
-        meta.problem ??= `Satır ${position}: ${color || "Renksiz"} için Görsel ${slot} bağlantısı tutarsız.`;
-      } else {
-        gallery.set(slot, { slot, color: color || null, source: sourceUrl });
-      }
-    }
-  }
-
-  let imageCount = 0;
-  const products = [...groups.values()].map(({ row, galleries }) => {
-    const images = [...galleries.values()].flatMap((gallery) =>
-      [...gallery.values()].sort((left, right) => left.slot - right.slot),
-    );
-    imageCount += images.length;
-    row.trendyol!.images = images;
-    return row;
-  });
-  if (imageCount > MAX_TRENDYOL_IMAGE_SLOTS) throw new Error("En fazla 2.500 Trendyol görseli tek seferde işlenebilir. Dosyayı model koduna göre bölün.");
-  return products;
+  const format = filename.toLowerCase().trim().endsWith(".xlsx") ? matchMarketplaceExcel(raw.headers) : undefined;
+  const mapColumns = (source: Record<string, string>) => mapRow(source, map);
+  return format ? format.readRows(raw, mapColumns) : raw.rows.map(mapColumns);
 }
 
 export function applyTrendyolStock(rows: ImportRow[], options: TrendyolStockOptions): void {
@@ -670,7 +553,7 @@ async function importNormalizedRows(
     const norm = await normalizeProductInput(raw, {
       resolveCategory: async (value) => {
         const exact = await resolveCategoryCached(value);
-        const fallback = trendyol && TRENDYOL_CATEGORY_FALLBACK[slugify(value)];
+        const fallback = trendyol && trendyolExcelFormat.categoryFallback(value);
         if (exact || !fallback) return exact;
         categoryLabel = fallback;
         return resolveCategoryCached(fallback);
@@ -776,57 +659,66 @@ async function importNormalizedRows(
 
     // Slug çakışmasında (nadir) atlamak yerine birkaç kez yeni son ek dene.
     // (Tekli girişle aynı son ek üreticisi - bkz. listeleme denetimi PL-10.)
-    const staged = trendyol?.images?.length ? await stageTrendyolImages(vendorId, trendyol.images) : null;
-    if (staged?.errors.length) {
-      await discardTrendyolImages(staged.images);
-      results.push({
-        ...modelResult, row: rowNum, name, status: "skipped",
-        reason: "Görseller tamamlanamadı. Model yeniden yüklenebilir.", imageErrors: staged.errors,
-      });
-      return;
+    const images = trendyol?.images ?? [];
+    if (images.length > 0) {
+      await withMarketplaceMediaBatch(vendorId, images.map((image) => image.source), (keys) => writeProduct(keys, categoryId));
+    } else {
+      await writeProduct(new Map(), categoryId);
     }
 
-    let created: { id: number } | null = null;
-    try {
-      for (let attempt = 0; attempt < 5 && !created; attempt++) {
-        const slug = withSlugSuffix(productSlugBase(null, name));
-        if (await findProductBySlugAnyVendor(slug)) continue;
-        created = await insertVendorProductWithVariants(vendorId, {
-          categoryId,
-          name,
-          slug,
-          description,
-          attributes,
-          brand,
-          basePrice,
-          compareAtPrice,
-          fingerprint: importFingerprint,
-          ...(trendyol ? { trendyolModelCode: trendyol.model, status: "draft" as const } : {}),
-          // bkz. listeleme denetimi PL-15: tekli girişte ürün durumu zorunlu;
-          // toplu yükleme yalnız kurumsal satıcılara açık (yeni ürün satışı),
-          // bu yüzden varsayılan "Yeni / Etiketli" - satıcı düzenlemede değiştirebilir.
-          // Önceden null kalıyor ve düzenleme formu durum seçilmeden kaydetmiyordu.
-          condition: "new_with_tags",
-          // Beden varyantı varsa ürün stoğu varyant toplamından gelir (0 bırakılır);
-          // beden yoksa varyantsız ürün doğrudan products.stock kullanır -> stok>0
-          // ise ürün satılabilir olur (önceden hep 0'dı, hiç satılamıyordu).
-          stock: variants.length > 0 ? 0 : stock,
-        }, variants, Boolean(trendyol), ...(staged ? [staged.images] as const : []));
-        if (!created && trendyol) break;
+    async function writeProduct(keys: ReadonlyMap<string, string>, categoryId: number) {
+      const staged = images.length > 0 ? await stageTrendyolImages(vendorId, images, keys) : null;
+      if (staged?.errors.length) {
+        await discardTrendyolImages(staged.images);
+        results.push({
+          ...modelResult, row: rowNum, name, status: "skipped",
+          reason: "Görseller tamamlanamadı. Model yeniden yüklenebilir.", imageErrors: staged.errors,
+        });
+        return;
       }
-    } catch (error) {
-      // Bağlantı COMMIT yanıtı sırasında kesilmiş olabilir. Depoyu yalnız
-      // veritabanında referansı bulunmayan görseller için temizle.
-      if (staged) await discardUncommittedTrendyolImages(vendorId, staged.images).catch(() => undefined);
-      throw error;
-    }
-    if (!created) {
-      if (staged) await discardTrendyolImages(staged.images);
-      results.push({ ...modelResult, row: rowNum, name, status: "skipped", reason: trendyol ? "Ürün zaten var veya benzersiz adres üretilemedi." : "benzersiz adres üretilemedi, tekrar deneyin" });
-      return;
-    }
 
-    results.push({ ...modelResult, row: rowNum, name, status: "created", ...rowWarnings });
+      let created: { id: number } | null = null;
+      try {
+        for (let attempt = 0; attempt < 5 && !created; attempt++) {
+          const slug = withSlugSuffix(productSlugBase(null, name));
+          if (await findProductBySlugAnyVendor(slug)) continue;
+          created = await insertVendorProductWithVariants(vendorId, {
+            categoryId,
+            name,
+            slug,
+            description,
+            attributes,
+            brand,
+            basePrice,
+            compareAtPrice,
+            fingerprint: importFingerprint,
+            ...(trendyol ? { trendyolModelCode: trendyol.model, status: "draft" as const } : {}),
+            // bkz. listeleme denetimi PL-15: tekli girişte ürün durumu zorunlu;
+            // toplu yükleme yalnız kurumsal satıcılara açık (yeni ürün satışı),
+            // bu yüzden varsayılan "Yeni / Etiketli" - satıcı düzenlemede değiştirebilir.
+            // Önceden null kalıyor ve düzenleme formu durum seçilmeden kaydetmiyordu.
+            condition: "new_with_tags",
+            // Beden varyantı varsa ürün stoğu varyant toplamından gelir (0 bırakılır);
+            // beden yoksa varyantsız ürün doğrudan products.stock kullanır -> stok>0
+            // ise ürün satılabilir olur (önceden hep 0'dı, hiç satılamıyordu).
+            stock: variants.length > 0 ? 0 : stock,
+          }, variants, Boolean(trendyol), ...(staged ? [staged.images] as const : []));
+          if (!created && trendyol) break;
+        }
+      } catch (error) {
+        // Bağlantı COMMIT yanıtı sırasında kesilmiş olabilir. Depoyu yalnız
+        // veritabanında referansı bulunmayan görseller için temizle.
+        if (staged) await discardUncommittedTrendyolImages(vendorId, staged.images).catch(() => undefined);
+        throw error;
+      }
+      if (!created) {
+        if (staged) await discardTrendyolImages(staged.images);
+        results.push({ ...modelResult, row: rowNum, name, status: "skipped", reason: trendyol ? "Ürün zaten var veya benzersiz adres üretilemedi." : "benzersiz adres üretilemedi, tekrar deneyin" });
+        return;
+      }
+
+      results.push({ ...modelResult, row: rowNum, name, status: "created", ...rowWarnings });
+    }
   }
 }
 

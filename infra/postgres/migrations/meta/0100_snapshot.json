@@ -1,5 +1,5 @@
 {
-  "id": "3b72014b-3094-4568-b108-4c7c1676d1d4",
+  "id": "507b5a96-5ed5-45c8-8a1f-2dc5e7d9c81b",
   "prevId": "4265e9c5-392e-44de-acdb-5609e1fa6d74",
   "version": "7",
   "dialect": "postgresql",
@@ -2178,6 +2178,60 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.marketplace_media_batches": {
+      "name": "marketplace_media_batches",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "vendor_id": {
+          "name": "vendor_id",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "object_urls": {
+          "name": "object_urls",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_marketplace_media_batches_created": {
+          "name": "idx_marketplace_media_batches_created",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.product_favorites": {
       "name": "product_favorites",
       "schema": "",
@@ -2301,8 +2355,8 @@
           "notNull": true,
           "default": 0
         },
-        "variant_color": {
-          "name": "variant_color",
+        "marketplace_variant_color": {
+          "name": "marketplace_variant_color",
           "type": "text",
           "primaryKey": false,
           "notNull": false
