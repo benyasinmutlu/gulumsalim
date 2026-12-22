@@ -4,7 +4,7 @@ import { isVendorSessionAllowed } from "../../../plugins/vendor-access";
 import { Worker, type Job } from "bullmq";
 import { createQueueConnection } from "../connection";
 import { QUEUE_BULK_IMPORT, type BulkImportJobData } from "../queues";
-import { importRows } from "../../../modules/vendors/vendor-bulk-import.service";
+import { BULK_IMPORT_VENDOR_NOT_ALLOWED, importRows } from "../../../modules/vendors/vendor-bulk-import.service";
 
 // Toplu içe-aktarma worker'ı (in-process, app boot'ta başlatılır). Kuyruğa
 // düşen işleri sırayla işler; DB insert'leri burada olur, HTTP isteği beklemez.
@@ -30,7 +30,7 @@ export function startBulkImportWorker(): Worker<BulkImportJobData> {
       const { vendorId, rows, enrichMissing } = job.data;
       const vendor = await findVendorById(vendorId);
       if (vendor?.vendorType !== "business" || !isVendorSessionAllowed(vendor.status) || vendor.status === "suspended") {
-        throw new Error("Satıcı hesabının içe aktarma yetkisi bulunmuyor.");
+        throw new Error(BULK_IMPORT_VENDOR_NOT_ALLOWED);
       }
       await job.updateProgress(0);
       let lastProgress = 0;

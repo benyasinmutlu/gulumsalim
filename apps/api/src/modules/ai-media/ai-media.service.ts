@@ -5,6 +5,7 @@ import { isSupportedVideoContent, saveVideo } from "../../lib/video-upload";
 import { aiUsageChargedEvent } from "../accounting/accounting-events";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 import { recordVendorAdjustmentTx } from "../vendors/vendor-adjustments";
+import { reReviewResponseFields } from "../vendors/vendor-products.review";
 import {
   attachJobVideoTx,
   countActiveJobsTx,
@@ -380,5 +381,5 @@ export async function attachJobVideo(vendorId: number, jobId: number) {
   if (previous && previous !== outputUrl && !(await isAiJobOutput(previous))) {
     deleteObject(previous).catch(() => undefined);
   }
-  return { productId, videoUrl: outputUrl, videoAiGenerated: true };
+  return { productId, videoUrl: outputUrl, videoAiGenerated: true, ...reReviewResponseFields(result.reReviewStatus) };
 }

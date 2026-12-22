@@ -2,7 +2,10 @@ import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import type { SalesChannel } from "./inventory-sync";
 import {
+  assignChannelListingVariant,
+  getVendorChannelListing,
   insertChannelListing,
+  insertVariantListingsByBarcode,
   listVendorChannelListings,
   setListingEnabled,
 } from "./inventory-sync.repository";
@@ -46,10 +49,10 @@ function extractOrderLines(body: unknown): ChannelOrderLine[] {
 }
 
 const newListingSchema = z.object({
-  channel: z.enum(["trendyol", "ikas", "ticimax"]),
-  productId: z.number().int().positive(),
+  channel: z.enum(["trendyol", "ikas", "ticimax"], { message: "Geçersiz kanal" }),
+  productId: z.number({ message: "Ürün seçin" }).int().positive("Ürün seçin"),
   variantId: z.number().int().positive().optional(),
-  externalBarcode: z.string().min(1),
+  externalBarcode: z.string().trim().min(1, "Barkod / SKU girin").max(200, "Barkod en fazla 200 karakter olabilir"),
   externalProductId: z.string().trim().optional(),
 }).superRefine((value, ctx) => {
   if (value.channel === "ticimax" && !/^[1-9]\d*$/.test(value.externalProductId ?? "")) {
@@ -117,19 +120,74 @@ const integrationsRoutes: FastifyPluginAsync = async (app) => {
     return reply.send(await listVendorChannelListings(request.session.vendorId!));
   });
 
+  // bkz. satıcı paneli denetimi C1: varyantlı ürün yalnız varyant seçilerek
+  // eşlenir; variantId ürüne ait olmalı (sunucu tarafında doğrulanır).
   app.post("/vendor/channel-listings", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const input = newListingSchema.parse(request.body);
-    const row = await insertChannelListing(input, request.session.vendorId!);
-    if (!row) return reply.status(409).send({ error: { message: "Bu ürün bu kanalda zaten listeli (ya da barkod çakışması)" } });
-    return reply.status(201).send(row);
+    const result = await insertChannelListing(input, request.session.vendorId!);
+    switch (result.status) {
+      case "created":
+        return reply.status(201).send(result.listing);
+      case "product_not_found":
+        return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+      case "variant_required":
+        return reply.status(400).send({
+          error: {
+            code: "variant_required",
+            message: "Bu ürünün beden/renk seçenekleri var. Kanal barkodu bir seçeneğe aittir: eşlenecek seçeneği seçin ya da 'Tüm seçenekleri barkoduyla eşle'yi kullanın.",
+          },
+        });
+      case "variant_not_found":
+        return reply.status(400).send({ error: { code: "variant_not_found", message: "Seçilen beden/renk bu ürüne ait değil." } });
+      default:
+        return reply.status(409).send({ error: { message: "Bu ürün/seçenek bu kanalda zaten eşli ya da barkod başka bir eşlemede kullanılıyor." } });
+    }
+  });
+
+  // bkz. satıcı paneli denetimi C1: varyantlı ürünün tüm seçeneklerini kendi
+  // barkodlarıyla tek seferde eşle (Trendyol/İkas; Ticimax varyasyon ID ister).
+  app.post("/vendor/channel-listings/map-variants", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
+    const input = z.object({
+      channel: z.enum(["trendyol", "ikas"], { message: "Toplu eşleme yalnız Trendyol ve İkas için kullanılabilir (Ticimax varyasyon ID ister)." }),
+      productId: z.number({ message: "Ürün seçin" }).int().positive("Ürün seçin"),
+    }).parse(request.body);
+    const result = await insertVariantListingsByBarcode(request.session.vendorId!, input.productId, input.channel);
+    if (!result) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    if (result.created.length === 0 && result.skipped.length === 0) {
+      return reply.status(400).send({ error: { code: "no_variants", message: "Bu ürünün beden/renk seçeneği yok; ürünü doğrudan barkoduyla eşleyin." } });
+    }
+    return reply.status(result.created.length > 0 ? 201 : 200).send(result);
   });
 
   app.patch("/vendor/channel-listings/:id", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const { enabled } = z.object({ enabled: z.boolean() }).parse(request.body);
-    const row = await setListingEnabled(Number(id), request.session.vendorId!, enabled);
-    if (!row) return reply.status(404).send({ error: { message: "Listing bulunamadı" } });
-    return reply.send(row);
+    const { id } = z.object({ id: z.coerce.number().int().positive() }).parse(request.params);
+    const input = z
+      .object({ enabled: z.boolean().optional(), variantId: z.number().int().positive().optional() })
+      .refine((value) => value.enabled !== undefined || value.variantId !== undefined, "Değişiklik bulunamadı")
+      .parse(request.body);
+    const vendorId = request.session.vendorId!;
+    // bkz. satıcı paneli denetimi C1: hatalı eşlemenin onarımı - varyant seçimi.
+    if (input.variantId !== undefined) {
+      const assigned = await assignChannelListingVariant(id, vendorId, input.variantId);
+      if (assigned === "not_found") return reply.status(404).send({ error: { message: "Eşleme bulunamadı" } });
+      if (assigned === "variant_not_found") return reply.status(400).send({ error: { code: "variant_not_found", message: "Seçilen beden/renk bu ürüne ait değil." } });
+      if (assigned === "conflict") return reply.status(409).send({ error: { message: "Bu seçenek bu kanalda zaten başka bir barkodla eşli." } });
+    }
+    if (input.enabled === true) {
+      const listing = await getVendorChannelListing(id, vendorId);
+      if (!listing) return reply.status(404).send({ error: { message: "Eşleme bulunamadı" } });
+      if (listing.needsVariant || listing.foreignVariant) {
+        return reply.status(409).send({
+          error: { code: "variant_required", message: "Bu eşleme için önce doğru beden/renk seçeneğini seçin; varyant seçilmeden stok gönderilmez." },
+        });
+      }
+    }
+    if (input.enabled !== undefined) {
+      const row = await setListingEnabled(id, vendorId, input.enabled);
+      if (!row) return reply.status(404).send({ error: { message: "Eşleme bulunamadı" } });
+      return reply.send(row);
+    }
+    return reply.send({ ok: true });
   });
 
   // ---- Kanal webhook'ları (gelen sipariş -> merkez stok düş) ----

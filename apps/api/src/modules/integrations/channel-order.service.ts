@@ -57,6 +57,26 @@ export async function processChannelOrderOnce(input: {
         if (!updated) continue;
         await enqueueVariantStockSyncTx(tx, listing.variantId, updated.stock, input.channel);
       } else {
+        // bkz. satıcı paneli denetimi C1: varyantlı ürünün varyant seçilmeden
+        // yapılmış eşlemesi hangi bedenin satıldığını bilemez - stok düşülemez.
+        // Sessizce atlamak yerine listing hata durumuna alınır ki satıcı panelde
+        // görsün ve varyantı seçsin.
+        const [variantRow] = await tx
+          .select({ id: productVariants.id })
+          .from(productVariants)
+          .where(eq(productVariants.productId, listing.productId))
+          .limit(1);
+        if (variantRow) {
+          await tx
+            .update(channelListings)
+            .set({
+              syncStatus: "error",
+              syncError: "Kanal siparişi stoktan düşülemedi: bu eşleme için varyant (beden/renk) seçilmemiş.",
+              updatedAt: new Date(),
+            })
+            .where(and(eq(channelListings.channel, input.channel), eq(channelListings.externalBarcode, line.barcode)));
+          continue;
+        }
         const [updated] = await tx
           .update(products)
           .set({ stock: sql`${products.stock} - ${line.quantity}`, updatedAt: new Date() })

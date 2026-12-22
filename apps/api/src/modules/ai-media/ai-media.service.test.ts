@@ -208,10 +208,22 @@ describe("attachJobVideo", () => {
     await expect(attachJobVideo(7, 11)).rejects.toThrow("Video henüz hazır değil");
 
     vi.mocked(repo.findVendorJob).mockResolvedValueOnce({ ...baseJob, status: "succeeded", chargeTry: "75.00", outputUrl: "/uploads/videos/7/ai/new.mp4" } as never);
-    vi.mocked(repo.attachJobVideoTx).mockResolvedValueOnce({ previousVideoUrl: "/uploads/videos/7/ai/old.mp4" });
+    vi.mocked(repo.attachJobVideoTx).mockResolvedValueOnce({ previousVideoUrl: "/uploads/videos/7/ai/old.mp4", reReviewStatus: null });
     vi.mocked(repo.isAiJobOutput).mockResolvedValueOnce(true);
-    await expect(attachJobVideo(7, 11)).resolves.toEqual({ productId: 5, videoUrl: "/uploads/videos/7/ai/new.mp4", videoAiGenerated: true });
+    await expect(attachJobVideo(7, 11)).resolves.toEqual({
+      productId: 5, videoUrl: "/uploads/videos/7/ai/new.mp4", videoAiGenerated: true, reReviewRequired: false,
+    });
     expect(deleteObject).not.toHaveBeenCalled();
+  });
+
+  // bkz. satıcı paneli denetimi M7: bireysel satıcının onaylı ürününe AI
+  // videosu eklemek de yeniden incelemeye düşürür ve panel bunu bildirir.
+  it("reports the individual-seller re-review decided in the attach transaction", async () => {
+    vi.mocked(repo.findVendorJob).mockResolvedValueOnce({ ...baseJob, status: "succeeded", chargeTry: "75.00", outputUrl: "/uploads/videos/7/ai/new.mp4" } as never);
+    vi.mocked(repo.attachJobVideoTx).mockResolvedValueOnce({ previousVideoUrl: null, reReviewStatus: "pending" });
+    await expect(attachJobVideo(7, 11)).resolves.toMatchObject({
+      productId: 5, videoAiGenerated: true, reReviewRequired: true, reReviewStatus: "pending",
+    });
   });
 });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { fetchJson, mutateJson } from "@/lib/client-api";
 import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 import styles from "./feed-sources-panel.module.css";
@@ -25,6 +25,40 @@ interface FeedSource {
 }
 
 interface Category { id: number; name: string; }
+interface FeedRun {
+  id: number;
+  status: "running" | "success" | "unchanged" | "error" | "rejected";
+  itemCount: number | null;
+  createdCount: number | null;
+  updatedCount: number | null;
+  deactivatedCount: number | null;
+  error: string | null;
+  finishedAt: string | null;
+}
+
+// bkz. satıcı paneli denetimi I6: "Şimdi kontrol et" arka planda çalışır; panel
+// çalışma kaydını birkaç saniyede bir yoklar (en fazla ~5 dakika).
+const RUN_POLL_MS = 3_000;
+const RUN_POLL_LIMIT = 100;
+
+// Ham veritabanı/teknik hata metni satıcıya gösterilmez.
+function sellerSafeError(text: string | null): string {
+  if (!text || /failed query|duplicate key|violates|syntax error|ECONN|ETIMEDOUT/i.test(text)) return "Kaynak işlenemedi; sistem otomatik olarak yeniden deneyecek.";
+  return text;
+}
+
+function runSummary(name: string, run: FeedRun): { ok: boolean; text: string } {
+  if (run.status === "unchanged") return { ok: true, text: `${name}: değişiklik yok.` };
+  if (run.status === "success") {
+    const parts = [
+      run.createdCount ? `${run.createdCount} yeni` : null,
+      run.updatedCount ? `${run.updatedCount} güncellenen` : null,
+      run.deactivatedCount ? `${run.deactivatedCount} satıştan kalkan` : null,
+    ].filter(Boolean);
+    return { ok: true, text: `${name}: ${run.itemCount ?? 0} ürün işlendi${parts.length ? ` (${parts.join(", ")})` : ""}.` };
+  }
+  return { ok: false, text: `${name}: ${sellerSafeError(run.error)}` };
+}
 interface Preview {
   needsMapping: false;
   format: "xml" | "csv" | "json";
@@ -69,6 +103,14 @@ export default function FeedSourcesPanel() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  // Arka planda kontrolü süren kaynaklar (diğer işlemleri kilitlemez).
+  const [syncing, setSyncing] = useState<Set<number>>(() => new Set());
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   async function load() {
     const [feedSources, categoryRows] = await Promise.all([
@@ -190,19 +232,51 @@ export default function FeedSourcesPanel() {
     }
   }
 
+  async function waitForRun(source: FeedSource, runId: number): Promise<FeedRun | null> {
+    for (let attempt = 0; attempt < RUN_POLL_LIMIT && mounted.current; attempt++) {
+      await new Promise((resolve) => window.setTimeout(resolve, RUN_POLL_MS));
+      const runs = await fetchJson<FeedRun[]>(`/vendor/feed-sources/${source.id}/runs`).catch(() => null);
+      const run = runs?.find((entry) => entry.id === runId);
+      if (run && run.status !== "running") return run;
+    }
+    return null;
+  }
+
   async function syncNow(source: FeedSource) {
     setBusy(`sync-${source.id}`);
     setError(null);
     setMessage(null);
     try {
-      const result = await mutateJson<{ status: string; itemCount: number }>(`/vendor/feed-sources/${source.id}/sync`, "POST");
-      setMessage(result.status === "unchanged" ? `${source.name}: değişiklik yok.` : `${source.name}: ${result.itemCount} ürün işlendi.`);
+      const started = await mutateJson<{ started: boolean; runId: number }>(`/vendor/feed-sources/${source.id}/sync`, "POST");
+      setBusy(null);
+      setSyncing((current) => new Set(current).add(source.id));
+      setMessage(`${source.name}: kontrol başladı… Büyük kataloglarda birkaç dakika sürebilir; bu sayfadan ayrılabilirsiniz.`);
+      const run = await waitForRun(source, started.runId);
+      if (!mounted.current) return;
+      if (!run) {
+        setMessage(`${source.name}: kontrol arka planda sürüyor. Sonucu birazdan bu listede görebilirsiniz.`);
+      } else {
+        const summary = runSummary(source.name, run);
+        if (summary.ok) setMessage(summary.text);
+        else {
+          setMessage(null);
+          setError(summary.text);
+        }
+      }
       await load();
     } catch (err) {
-      setError(handleVendorApiError(err, "Senkronizasyon başarısız."));
-      await load();
+      if (!mounted.current) return;
+      setError(handleVendorApiError(err, "Kontrol başlatılamadı."));
+      await load().catch(() => {});
     } finally {
-      setBusy(null);
+      if (mounted.current) {
+        setBusy(null);
+        setSyncing((current) => {
+          const next = new Set(current);
+          next.delete(source.id);
+          return next;
+        });
+      }
     }
   }
 
@@ -230,10 +304,10 @@ export default function FeedSourcesPanel() {
                 </div>
                 <p>{LABELS[source.provider]} • {source.feedHost} • {source.intervalMinutes} dakikada bir</p>
                 <small>Son başarılı kontrol: {formatDate(source.lastSuccessAt)}</small>
-                {source.lastError && <div className={styles.inlineError}>{source.lastError}</div>}
+                {source.lastError && <div className={styles.inlineError}>{sellerSafeError(source.lastError)}</div>}
               </div>
               <div className={styles.actions}>
-                <button type="button" onClick={() => syncNow(source)} disabled={busy !== null || source.status === "paused"} title={source.status === "paused" ? "Önce kaynağı etkinleştirin" : undefined}>Şimdi kontrol et</button>
+                <button type="button" onClick={() => syncNow(source)} disabled={busy !== null || syncing.has(source.id) || source.status === "paused"} title={source.status === "paused" ? "Önce kaynağı etkinleştirin" : undefined}>{busy === `sync-${source.id}` || syncing.has(source.id) ? "Kontrol ediliyor…" : "Şimdi kontrol et"}</button>
                 <button type="button" onClick={() => setStatus(source, source.status === "active" ? "paused" : "active")} disabled={busy !== null}>
                   {source.status === "active" ? "Durdur" : "Etkinleştir"}
                 </button>

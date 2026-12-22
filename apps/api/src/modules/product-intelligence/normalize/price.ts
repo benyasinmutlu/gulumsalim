@@ -16,14 +16,39 @@ function isDecimalFraction(fraction: string): boolean {
   return fraction.length !== 3;
 }
 
+// Fiyat kolonları (products.base_price / compare_at_price, product_variants.
+// price_override) numeric(10,2): en fazla 99.999.999,99 TL. Daha büyük bir
+// değer INSERT'te "numeric field overflow" ile patlıyor ve toplu yüklemede
+// bütün dosyayı ham SQL hatasıyla düşürüyordu - burada geçersiz sayılır.
+export const MAX_PRICE = 99_999_999.99;
+export const MAX_PRICE_LABEL = "99.999.999,99 TL";
+
+// Girdi sayı olarak okunabiliyor ama fiyat kolonuna sığmıyor mu? (Satıcıya
+// "geçersiz" yerine "çok yüksek" demek için.)
+export function isPriceAboveLimit(raw: string | undefined | null): boolean {
+  const parsed = parsePriceNumber(raw);
+  return parsed !== null && Number(parsed.toFixed(2)) > MAX_PRICE;
+}
+
 export function normalizePrice(raw: string | undefined | null): FieldValue<string> {
   const input = (raw ?? "").trim();
-  if (!input) return { value: null, source: "input", confidence: CONFIDENCE.NONE };
+  const parsed = parsePriceNumber(raw);
+  if (parsed === null || Number(parsed.toFixed(2)) > MAX_PRICE) return { value: null, source: "input", confidence: CONFIDENCE.NONE };
+  const neededCleanup = input.replace(/[^\d.,-]/g, "") !== input;
+  return {
+    value: parsed.toFixed(2),
+    source: neededCleanup ? "rule" : "input",
+    confidence: neededCleanup ? CONFIDENCE.CLEANED : CONFIDENCE.EXACT,
+  };
+}
+
+function parsePriceNumber(raw: string | undefined | null): number | null {
+  const input = (raw ?? "").trim();
+  if (!input) return null;
 
   // Para sembolü/harf/boşluk temizle - sadece rakam, nokta, virgül, eksi kalsın.
   let s = input.replace(/[^\d.,-]/g, "");
-  const neededCleanup = s !== input;
-  if (!s || s === "-") return { value: null, source: "input", confidence: CONFIDENCE.NONE };
+  if (!s || s === "-") return null;
 
   const hasComma = s.includes(",");
   const hasDot = s.includes(".");
@@ -46,12 +71,8 @@ export function normalizePrice(raw: string | undefined | null): FieldValue<strin
   }
 
   const parsed = Number(s);
-  if (!Number.isFinite(parsed) || parsed < 0) return { value: null, source: "input", confidence: CONFIDENCE.NONE };
-  return {
-    value: parsed.toFixed(2),
-    source: neededCleanup ? "rule" : "input",
-    confidence: neededCleanup ? CONFIDENCE.CLEANED : CONFIDENCE.EXACT,
-  };
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return parsed;
 }
 
 // Stok adedi: "10", "10 adet" -> 10. Ondalık ("3.5") geçersiz (10x şişmeyi önler).

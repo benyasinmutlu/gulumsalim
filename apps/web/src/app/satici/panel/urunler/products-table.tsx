@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
-import type { VendorProduct } from "@/lib/types";
+import type { VendorBulkStatusResult, VendorProduct, VendorProductPage } from "@/lib/types";
 import { useIsIndividualVendor } from "../vendor-type-context";
 
 const STATUS_LABEL: Record<VendorProduct["status"], string> = {
@@ -23,15 +23,34 @@ const STATUS_CLASS: Record<VendorProduct["status"], string> = {
   rejected: "danger",
 };
 
-export default function ProductsTable({ initialStatus, initialLowStock }: { initialStatus: string; initialLowStock: boolean }) {
+// bkz. satıcı paneli denetimi I4: liste artık sunucu tarafında sayfalı,
+// aranır ve süzülür (önceden her açılışta tüm ürünler alt sorgularıyla
+// indiriliyor, süzme tarayıcıda yapılıyordu).
+const PAGE_SIZE = 25;
+
+type BulkReport = { kind: "ok" | "partial"; text: string; failures: { id: number; name?: string; message?: string }[] };
+
+export default function ProductsTable({
+  initialStatus,
+  initialLowStock,
+  initialSearch = "",
+}: {
+  initialStatus: string;
+  initialLowStock: boolean;
+  initialSearch?: string;
+}) {
   const router = useRouter();
   const duplicates = useRef(new Map<number, string>());
   const copying = useRef(false);
   const [status, setFilterStatus] = useState(initialStatus);
   const [lowStock, setLowStock] = useState(initialLowStock);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
+  const [query, setQuery] = useState(initialSearch.trim());
+  const [page, setPage] = useState(1);
+  // Ürün değişikliğinden sonra aynı sayfayı yeniden yüklemek için.
+  const [reloadKey, setReloadKey] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [products, setProducts] = useState<VendorProduct[] | null>(null);
+  const [data, setData] = useState<VendorProductPage | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   // bkz. olay: 2026-08-02 "ürün sil diyorum silmiyor" - setStatus/
   // removeProduct hataları hiç yakalamıyordu, istek 500/409 dönünce buton
@@ -39,26 +58,74 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
   // gösterilmiyordu (ürün de listede kalmaya devam ediyordu). Artık her
   // ikisi de hata mesajını yakalayıp gösteriyor.
   const [error, setError] = useState<string | null>(null);
+  // bkz. satıcı paneli denetimi I3: çoklu seçim + toplu yayına alma/durdurma.
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkReport, setBulkReport] = useState<BulkReport | null>(null);
   // bkz. kullanıcı isteği: "bireysel satıcının paneli ... çok daha
   // kullanışlı olmalı arayüzü basit olmalı dolap gibi" - yoğun, yatay
   // kaydırmalı tablo yerine görsel öncelikli kart ızgarası.
   const isIndividual = useIsIndividualVendor();
 
-  async function load() {
-    const data = await fetchJson<VendorProduct[]>("/vendor/products");
-    setProducts(data);
-  }
+  // Arama kutusu yazarken her tuşta istek atmasın; terim değişince ilk
+  // sayfaya dönülür ve seçim temizlenir.
+  const queryRef = useRef(initialSearch.trim());
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next = search.trim();
+      if (next === queryRef.current) return;
+      queryRef.current = next;
+      setQuery(next);
+      setPage(1);
+      setSelected(new Set());
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
-    void load().catch(() => setLoadFailed(true));
-  }, []);
+    let current = true;
+    const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), sort: "newest" });
+    if (status) params.set("status", status);
+    if (lowStock) params.set("stock", "low");
+    if (query) params.set("search", query);
+    fetchJson<VendorProductPage>(`/vendor/products?${params.toString()}`)
+      .then((next) => {
+        if (!current) return;
+        setData(next);
+        setLoadFailed(false);
+        // Son sayfadaki son ürün silindiyse bir önceki sayfaya dön.
+        if (next.items.length === 0 && next.total > 0 && page > 1) setPage(Math.max(1, Math.ceil(next.total / PAGE_SIZE)));
+      })
+      .catch(() => {
+        if (current) setLoadFailed(true);
+      });
+    return () => {
+      current = false;
+    };
+  }, [page, status, lowStock, query, reloadKey]);
 
-  async function setStatus(product: VendorProduct, status: string) {
+  function reload() {
+    setReloadKey((key) => key + 1);
+  }
+
+  function changeStatusFilter(value: string) {
+    setFilterStatus(value);
+    setPage(1);
+    setSelected(new Set());
+  }
+
+  function changeLowStock(value: boolean) {
+    setLowStock(value);
+    setPage(1);
+    setSelected(new Set());
+  }
+
+  async function setStatus(product: VendorProduct, nextStatus: string) {
     setBusyId(product.id);
     setError(null);
     try {
-      await mutateJson(`/vendor/products/${product.id}`, "PATCH", { status });
-      await load();
+      await mutateJson(`/vendor/products/${product.id}`, "PATCH", { status: nextStatus });
+      reload();
     } catch (err) {
       setError(err instanceof ClientApiError ? err.message : "Durum güncellenemedi, tekrar deneyin.");
     } finally {
@@ -90,11 +157,43 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
     setError(null);
     try {
       await mutateJson(`/vendor/products/${product.id}`, "DELETE");
-      await load();
+      setSelected((current) => {
+        const next = new Set(current);
+        next.delete(product.id);
+        return next;
+      });
+      reload();
     } catch (err) {
       setError(err instanceof ClientApiError ? err.message : "Ürün silinemedi, tekrar deneyin.");
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function bulkSetStatus(nextStatus: "active" | "inactive") {
+    const productIds = [...selected];
+    if (productIds.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    setError(null);
+    setBulkReport(null);
+    try {
+      const result = await mutateJson<VendorBulkStatusResult>("/vendor/products/bulk-status", "POST", { productIds, status: nextStatus });
+      const verb = nextStatus === "active" ? "yayına alındı" : "durduruldu";
+      const failures = result.results.filter((row) => !row.ok);
+      setBulkReport({
+        kind: failures.length === 0 ? "ok" : "partial",
+        text: failures.length === 0
+          ? `${result.updated} ürün ${verb}.`
+          : `${result.updated} ürün ${verb}, ${failures.length} ürün için işlem yapılamadı:`,
+        failures,
+      });
+      // Başarısız olanlar seçili kalır (eksikleri giderilip tekrar denenebilsin).
+      setSelected(new Set(failures.map((row) => row.id)));
+      reload();
+    } catch (err) {
+      setError(err instanceof ClientApiError ? err.message : "Toplu işlem yapılamadı, tekrar deneyin.");
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -125,12 +224,29 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
       : { label: "Aktif Et", icon: "fa-eye", onClick: () => setStatus(p, "active") };
   }
 
-  const query = search.trim().toLocaleLowerCase("tr-TR");
-  const visibleProducts = products?.filter((product) =>
-    (!status || product.status === status) &&
-    (!lowStock || (product.status === "active" && product.totalStock <= 5)) &&
-    (!query || product.name.toLocaleLowerCase("tr-TR").includes(query))
-  );
+  const visibleProducts = data?.items;
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
+  const allOnPageSelected = Boolean(visibleProducts?.length) && (visibleProducts ?? []).every((product) => selected.has(product.id));
+
+  function toggleOne(id: number) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function togglePage() {
+    setSelected((current) => {
+      const next = new Set(current);
+      for (const product of visibleProducts ?? []) {
+        if (allOnPageSelected) next.delete(product.id);
+        else next.add(product.id);
+      }
+      return next;
+    });
+  }
 
   return (
     <div className="card">
@@ -147,19 +263,61 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
       )}
 
       <div className="vendor-list-filters">
-        <label>Ürün ara<input className="fi" type="search" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
-        <label>Durum<select className="fi" value={status} onChange={(e) => setFilterStatus(e.target.value)}>
-          <option value="">Tümü</option>
-          {Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        <label>Ürün ara<input className="fi" type="search" value={search} maxLength={100} placeholder="Ad, marka, model kodu" onChange={(e) => setSearch(e.target.value)} /></label>
+        <label>Durum<select className="fi" value={status} onChange={(e) => changeStatusFilter(e.target.value)}>
+          <option value="">Tümü{data ? ` (${data.counts.all})` : ""}</option>
+          {Object.entries(STATUS_LABEL).map(([value, label]) => (
+            <option key={value} value={value}>{label}{data ? ` (${data.counts[value as VendorProduct["status"]] ?? 0})` : ""}</option>
+          ))}
         </select></label>
-        {!isIndividual && <label className="vendor-stock-filter"><input type="checkbox" checked={lowStock} onChange={(e) => setLowStock(e.target.checked)} /> Azalan stok</label>}
+        {!isIndividual && <label className="vendor-stock-filter"><input type="checkbox" checked={lowStock} onChange={(e) => changeLowStock(e.target.checked)} /> Azalan stok</label>}
       </div>
+
+      {!isIndividual && status === "draft" && (data?.total ?? 0) > 0 && (
+        <p className="photo-help" style={{ margin: "0 1rem 0.75rem" }}>
+          Taslak ürünler sitede görünmez. Fotoğrafı ve stoğu olan taslakları seçip <strong>Seçilenleri yayına al</strong> ile tek seferde yayına alabilirsiniz;
+          eksiği olan ürünler gerekçesiyle listelenir.
+        </p>
+      )}
+
+      {!isIndividual && selected.size > 0 && (
+        <div className="vendor-work-actions" role="region" aria-label="Toplu işlemler" style={{ margin: "0 1rem 0.75rem", alignItems: "center" }}>
+          <strong>{selected.size} ürün seçildi</strong>
+          <button type="button" className="btn btn-pr btn-sm" disabled={bulkBusy} onClick={() => void bulkSetStatus("active")}>
+            <i className="fas fa-eye" /> Seçilenleri yayına al
+          </button>
+          <button type="button" className="btn btn-sec btn-sm" disabled={bulkBusy} onClick={() => void bulkSetStatus("inactive")}>
+            <i className="fas fa-eye-slash" /> Seçilenleri durdur
+          </button>
+          <button type="button" className="btn btn-sec btn-sm" disabled={bulkBusy} onClick={() => setSelected(new Set())}>
+            Seçimi temizle
+          </button>
+          {bulkBusy && <span role="status">İşleniyor…</span>}
+        </div>
+      )}
+
+      {bulkReport && (
+        <div className={`alert ${bulkReport.kind === "ok" ? "alert-ok" : "alert-wa"}`} role="status" style={{ margin: "0 1rem 0.75rem", display: "block" }}>
+          <p style={{ margin: 0 }}>{bulkReport.text}</p>
+          {bulkReport.failures.length > 0 && (
+            <ul style={{ margin: "0.4rem 0 0", paddingInlineStart: 18 }}>
+              {bulkReport.failures.map((row) => (
+                <li key={row.id}>
+                  <Link href={`/satici/panel/urunler/${row.id}`}>{row.name ?? `#${row.id}`}</Link>: {row.message ?? "İşlem yapılamadı"}
+                </li>
+              ))}
+            </ul>
+          )}
+          <button type="button" className="btn btn-sec btn-sm" style={{ marginTop: 6 }} onClick={() => setBulkReport(null)}>Kapat</button>
+        </div>
+      )}
+
       {loadFailed ? (
         <div className="card-body">
           <p role="alert">Ürünler yüklenemedi.</p>
           <button type="button" className="btn btn-sec" onClick={() => {
             setLoadFailed(false);
-            void load().catch(() => setLoadFailed(true));
+            reload();
           }}>Tekrar dene</button>
         </div>
       ) : !visibleProducts ? (
@@ -167,7 +325,7 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
       ) : visibleProducts.length === 0 ? (
         <div className="empty">
           <i className="fas fa-tshirt" />
-          <p>{products?.length ? "Bu filtreye uyan ürün yok." : "Henüz ürün eklemediniz."}</p>
+          <p>{data?.counts.all ? "Bu filtreye uyan ürün yok." : "Henüz ürün eklemediniz."}</p>
         </div>
       ) : isIndividual ? (
         <div className="vendor-product-grid">
@@ -213,6 +371,9 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
           <table className="panel-records">
             <thead>
               <tr>
+                <th>
+                  <input type="checkbox" aria-label="Bu sayfadaki tüm ürünleri seç" checked={allOnPageSelected} onChange={togglePage} />
+                </th>
                 <th></th>
                 <th>Ürün</th>
                 <th>Fiyat</th>
@@ -228,6 +389,9 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
                 return (
                   <tr key={p.id}>
                     <td>
+                      <input type="checkbox" aria-label={`${p.name} ürününü seç`} checked={selected.has(p.id)} onChange={() => toggleOne(p.id)} />
+                    </td>
+                    <td>
                       <Link href={`/satici/panel/urunler/${p.id}`}>
                         {p.primaryImageUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element
@@ -238,6 +402,7 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
                           />
                         ) : (
                           <div
+                            title="Fotoğraf yok - yayına almak için en az bir fotoğraf ekleyin"
                             style={{
                               width: 44,
                               height: 44,
@@ -303,6 +468,18 @@ export default function ProductsTable({ initialStatus, initialLowStock }: { init
             </tbody>
           </table>
         </div>
+      )}
+
+      {data && data.total > PAGE_SIZE && (
+        <nav className="vendor-work-actions" aria-label="Sayfalar" style={{ justifyContent: "space-between", alignItems: "center", margin: "0.75rem 1rem 1rem" }}>
+          <button type="button" className="btn btn-sec btn-sm" disabled={page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))}>
+            ← Önceki
+          </button>
+          <span>Sayfa {page} / {totalPages} · {data.total} ürün</span>
+          <button type="button" className="btn btn-sec btn-sm" disabled={page >= totalPages} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}>
+            Sonraki →
+          </button>
+        </nav>
       )}
     </div>
   );
