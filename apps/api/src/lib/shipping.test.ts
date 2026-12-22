@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeVendorShipping, ManualShippingProvider, type VendorShippingLine } from "./shipping";
+import { computeVendorShipping, ManualShippingProvider, qualifiesForFreeShipping, type VendorShippingLine } from "./shipping";
 
 // bkz. kargo/PTT denetim raporu Faz 3 (2026-09-10): "FAZ 3 ÖNCESİ shipping
 // fee = FAZ 3 SONRASI shipping fee" - bu dosya, eski (legacy) computeVendorShipping()
@@ -89,5 +89,22 @@ describe("ManualShippingProvider vs legacy computeVendorShipping - davranış e�
       29.9,
       150,
     );
+  });
+
+  // free_shipping_limit "0" eskiden HER gönderiyi ücretsiz yapıyordu; 0 artık
+  // "eşik yok" demektir (tutara göre ücretsiz kargo kapalı).
+  it("eşik 0 = limit yok: tutar ne olursa olsun ücret alınır, ürün bayrağı yine ücretsiz yapar", async () => {
+    const result = await compare(
+      [
+        { vendorId: 1, lineTotal: 5000, freeShipping: false },
+        { vendorId: 2, lineTotal: 10, freeShipping: true },
+      ],
+      BASE_FEE,
+      0,
+    );
+    expect(result.breakdown.map((row) => row.free)).toEqual([false, true]);
+    expect(result.total).toBe(BASE_FEE);
+    expect(qualifiesForFreeShipping(1_000_000, 0)).toBe(false);
+    expect(qualifiesForFreeShipping(500, 500)).toBe(true);
   });
 });

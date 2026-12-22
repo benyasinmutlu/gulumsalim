@@ -23,7 +23,7 @@ import { type DeliverySource, isPttTrackedShipment, sellerDeliveryBlockedMessage
 export const PTT_REGISTERED_CANCEL_MESSAGE = "Bu kalem için PTT kaydı oluşturuldu; iptal için destek ile iletişime geçin";
 import { commissionRateForDelivery, DEFAULT_COMMISSION_RATE } from "./commission";
 import { orderItemDeliveredEvent } from "../accounting/accounting-events";
-import { formatKurus, toKurus } from "../accounting/accounting-money";
+import { vendorSaleValue } from "../accounting/accounting-money";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
 // bkz. kullanıcı isteği: "kargo ... gibi mailler gönderelim" - uygulama içi
@@ -67,12 +67,11 @@ export function calculateEarning(total: string, commissionRatePercent: number | 
   };
 }
 
-// Hakediş brütü = kalem toplamı - satıcı finansmanlı kampanya payı (>= 0).
+// Hakediş brütü = kalem toplamı - satıcı finansmanlı kampanya payı (>= 0) =
+// satıcının satış değeri (bkz. accounting-money.ts vendorSaleValue; satıcı
+// cezaları da aynı tabanı kullanır).
 export function earningGrossBase(total: string, vendorFundedCampaignDiscount: string | null | undefined): string {
-  const totalKurus = toKurus(total) ?? 0n;
-  const discountKurus = toKurus(vendorFundedCampaignDiscount ?? "0") ?? 0n;
-  const base = totalKurus - discountKurus;
-  return formatKurus(base > 0n ? base : 0n);
+  return vendorSaleValue(total, vendorFundedCampaignDiscount);
 }
 
 export class OrderItemNotFoundError extends Error {}
@@ -197,6 +196,10 @@ export async function transitionOrderItemStatus(
       quantity: item.quantity,
       total: item.total,
       paidAmount: updated.paidAmount ?? null,
+      // İptal transaction'ının hesapladığı gerçek iade tutarları (kalem net
+      // tutarı; satıcının son kalemiyse kargo ücreti de).
+      refundAmount: updated.refundAmount ?? null,
+      shippingRefundAmount: updated.shippingRefundAmount ?? null,
       productImage: item.productImage,
       productSlug: item.productSlug,
     }, "vendor").catch(() => {});

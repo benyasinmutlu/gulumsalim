@@ -3,7 +3,8 @@
 // =============================================================================
 // Ödenmiş bir kalem, ödemeden (orders.paid_at) itibaren 48 İŞ SAATİ içinde
 // kargoya verilmezse (order_items.shipped_at - satıcı takip numarasıyla
-// "kargoya verildi" yaptığında yazılır) kalemin ödenen tutarının %25'i bir
+// "kargoya verildi" yaptığında yazılır) kalemin satış değerinin (kalem
+// toplamı - satıcı kampanya payı; kargo/kupon hariç) %25'i bir
 // kez ceza olarak kesinti defterine yazılır. Hafta sonu ve resmi tatiller
 // sayılmaz (bkz. business-hours.ts). Sipariş İPTAL EDİLMEZ, akış devam eder.
 // Kalem başına tek ceza: vendor_adjustments üzerindeki kısmi benzersiz indeks
@@ -13,10 +14,11 @@ import { db } from "../../db/client";
 import { orderItems, orders } from "../../db/schema/index";
 import { env } from "../../config/env";
 import { isUniqueViolation } from "../../lib/pg-errors";
-import { formatKurus, toKurus } from "../accounting/accounting-money";
+import { formatKurus, toKurus, vendorSaleValue } from "../accounting/accounting-money";
 import { createNotification } from "../notifications/notifications.repository";
 import { lateShipmentDeadline } from "./business-hours";
 import { recordVendorAdjustmentTx } from "./vendor-adjustments";
+import { findVendorCampaignDiscount } from "./vendor-sale-value";
 
 export const LATE_SHIPMENT_PENALTY_PERCENT = 25;
 // Kural yürürlüğe girmeden önce ödenmiş siparişlere geriye dönük ceza yazılmaz.
@@ -24,8 +26,12 @@ export const DEFAULT_LATE_SHIPMENT_PENALTY_EFFECTIVE_FROM = new Date("2026-12-01
 const LOOKBACK_MS = 60 * 24 * 60 * 60 * 1000;
 const MIN_ELAPSED_MS = 48 * 60 * 60 * 1000; // 48 iş saati en az 48 takvim saatidir
 
-export function latePenaltyAmount(paidAmount: string | null, total: string): string {
-  const base = toKurus(paidAmount ?? total) ?? toKurus(total) ?? 0n;
+// Taban = satıcının satış değeri (kalem toplamı - satıcı finansmanlı kampanya
+// payı, bkz. accounting-money.ts vendorSaleValue). Kargo ücreti (eski v1
+// sepette paid_amount'a karışıyordu) ve platformun karşıladığı kupon/kampanya
+// indirimi cezayı değiştirmez. Yarım kuruş yukarı yuvarlanır.
+export function latePenaltyAmount(total: string, vendorFundedCampaignDiscount: string | null | undefined): string {
+  const base = toKurus(vendorSaleValue(total, vendorFundedCampaignDiscount)) ?? 0n;
   return formatKurus((base * BigInt(LATE_SHIPMENT_PENALTY_PERCENT) + 50n) / 100n);
 }
 
@@ -113,7 +119,7 @@ async function applyLatePenaltyToRow(row: LatePenaltyRow, now: Date): Promise<bo
   if (!row.paidAt) return false;
   if (!isShipmentLate({ paidAt: row.paidAt, shippedAt: row.shippedAt }, now)) return false;
   const deadline = lateShipmentDeadline(row.paidAt);
-  const amount = latePenaltyAmount(row.paidAmount, row.total);
+  const amount = latePenaltyAmount(row.total, await findVendorCampaignDiscount(row.id));
   if ((toKurus(amount) ?? 0n) <= 0n) return false;
   try {
     await db.transaction((tx) => recordVendorAdjustmentTx(tx, {

@@ -14,6 +14,8 @@ interface PaymentOrder {
   paymentRef: string | null;
   subtotal: string;
   total: string;
+  // bkz. orders.payment_basket_version ve payment-basket.ts. Yoksa 1 (eski).
+  paymentBasketVersion?: number | null;
 }
 
 interface PaymentResult {
@@ -48,11 +50,33 @@ export interface VerifiedPaymentItem {
   paidPrice?: string;
 }
 
-export function verifyPaymentItemTransactions(
+// Ödeme sepeti v2'nin satıcı başına kargo kalemi (order_shipping_charges).
+interface PaymentShippingCharge {
+  id: number;
+  paymentItemRef: string;
+}
+
+export interface VerifiedShippingCharge {
+  shippingChargeId: number;
+  paymentTransactionId: string;
+  paidPrice?: string;
+}
+
+export interface VerifiedPaymentBasket {
+  items: VerifiedPaymentItem[];
+  shipping: VerifiedShippingCharge[];
+}
+
+// Sağlayıcının itemTransactions listesi siparişin sepetiyle BİREBİR eşleşmeli:
+// v1 (kargo kalemi yok) = sipariş kalemleri; v2 = sipariş kalemleri + satıcı
+// başına kargo kalemleri. Eksik, fazla, tekrarlı ya da tanınmayan kalem varsa
+// null (ödeme doğrulanmış sayılmaz).
+export function verifyPaymentBasketTransactions(
   providerItems: ProviderItemTransaction[] | undefined,
   orderItems: PaymentOrderItem[],
-): VerifiedPaymentItem[] | null {
-  if (!providerItems || providerItems.length !== orderItems.length || orderItems.length === 0) return null;
+  shippingCharges: PaymentShippingCharge[] = [],
+): VerifiedPaymentBasket | null {
+  if (!providerItems || orderItems.length === 0 || providerItems.length !== orderItems.length + shippingCharges.length) return null;
   const byProviderId = new Map<string, { paymentTransactionId: string; paidPrice: string | null }>();
   for (const item of providerItems) {
     if (!item.itemId || !item.paymentTransactionId || byProviderId.has(item.itemId)) return null;
@@ -62,6 +86,8 @@ export function verifyPaymentItemTransactions(
   const modern = orderItems.every((item) => item.paymentItemRef);
   const legacyProductIdsAreUnique = new Set(orderItems.map((item) => item.productId)).size === orderItems.length;
   if (!modern && !legacyProductIdsAreUnique) return null;
+  // Kargo kalemi yalnız v2 (UUID referanslı) siparişlerde vardır.
+  if (!modern && shippingCharges.length > 0) return null;
 
   const mapped: VerifiedPaymentItem[] = [];
   for (const item of orderItems) {
@@ -74,7 +100,25 @@ export function verifyPaymentItemTransactions(
       ...(provider.paidPrice ? { paidPrice: provider.paidPrice } : {}),
     });
   }
-  return mapped;
+  const shipping: VerifiedShippingCharge[] = [];
+  for (const charge of shippingCharges) {
+    const provider = byProviderId.get(charge.paymentItemRef);
+    if (!provider) return null;
+    shipping.push({
+      shippingChargeId: charge.id,
+      paymentTransactionId: provider.paymentTransactionId,
+      ...(provider.paidPrice ? { paidPrice: provider.paidPrice } : {}),
+    });
+  }
+  return { items: mapped, shipping };
+}
+
+// v1 (kargo kalemsiz) eşleme - geriye dönük uyumlu yardımcı.
+export function verifyPaymentItemTransactions(
+  providerItems: ProviderItemTransaction[] | undefined,
+  orderItems: PaymentOrderItem[],
+): VerifiedPaymentItem[] | null {
+  return verifyPaymentBasketTransactions(providerItems, orderItems, [])?.items ?? null;
 }
 
 // Para string'ini tam sayı kuruşa çevirir. En fazla 2 ondalık; "149.900"
@@ -85,10 +129,22 @@ function moneyInCents(value: string): bigint | null {
   return BigInt(match[1]) * 100n + BigInt((match[2] ?? "").padEnd(2, "0"));
 }
 
+// Sepet sürümüne göre iyzico'ya gönderilen "price": v1 = ara toplam
+// (indirimsiz kalemler), v2 = sipariş toplamı (net kalemler + kargo
+// kalemleri). paidPrice her iki sürümde de sipariş toplamıdır. Bilinmeyen
+// sürüm hiçbir tutarla eşleşmez.
+function expectedProviderPrice(order: PaymentOrder): string | null {
+  const version = order.paymentBasketVersion ?? 1;
+  if (version === 1) return order.subtotal;
+  if (version === 2) return order.total;
+  return null;
+}
+
 export function isVerifiedSuccessfulPayment(result: PaymentResult, order: PaymentOrder): boolean {
   const resultPrice = moneyInCents(result.price);
   const resultPaidPrice = moneyInCents(result.paidPrice);
-  const orderSubtotal = moneyInCents(order.subtotal);
+  const expectedPriceText = expectedProviderPrice(order);
+  const expectedPrice = expectedPriceText === null ? null : moneyInCents(expectedPriceText);
   const orderTotal = moneyInCents(order.total);
 
   return (
@@ -99,7 +155,8 @@ export function isVerifiedSuccessfulPayment(result: PaymentResult, order: Paymen
     && result.token === order.paymentRef
     && result.basketId === order.orderNumber
     && resultPrice !== null
-    && resultPrice === orderSubtotal
+    && expectedPrice !== null
+    && resultPrice === expectedPrice
     && resultPaidPrice !== null
     && resultPaidPrice === orderTotal
   );

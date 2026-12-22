@@ -84,6 +84,8 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
         quantity: result.item.quantity,
         total: result.item.total,
         paidAmount: result.item.paidAmount,
+        refundAmount: result.refundAmount,
+        shippingRefundAmount: result.shippingRefundAmount,
       };
       void Promise.allSettled([notifyCustomerItemCancelled(info, "customer"), notifyVendorItemCancelledByCustomer(info)]).then((results) => {
         for (const failed of results.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {

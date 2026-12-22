@@ -1,8 +1,16 @@
 import { FastifyPluginAsync } from "fastify";
 import { recordAdminAction } from "./admin-audit.repository";
 import { confirmRefundReleaseAfterProviderCheck, countRefundsByStatus, listRefunds, resetRefundReleaseClaim, InvalidRefundAmountError, MissingPaymentInfoError, RefundNotFoundError, InvalidRefundStateError } from "./admin-refunds.repository";
-import { RefundApiError, releaseRefund } from "./admin-refunds.service";
-import { refundIdParamsSchema, refundListQuerySchema, refundReconcileSchema } from "./admin-refunds.schemas";
+import { RefundApiError, releaseRefund, releaseShippingRefund } from "./admin-refunds.service";
+import { refundIdParamsSchema, refundListQuerySchema, refundReconcileSchema, shippingRefundListQuerySchema } from "./admin-refunds.schemas";
+import {
+  confirmShippingRefundAfterProviderCheck,
+  InvalidShippingRefundStateError,
+  listShippingRefunds,
+  MissingShippingPaymentInfoError,
+  resetShippingRefundClaim,
+  ShippingRefundNotFoundError,
+} from "../orders/shipping-refunds.repository";
 
 // bkz. kullanıcı isteği: "ürün satıcıya teslim edildiğinden emin
 // olduğumuzda müşteriye parasını iade edeceğiz" - admin'in iade akışındaki
@@ -39,6 +47,54 @@ const adminRefundsRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof RefundApiError) {
         return reply.status(502).send({ error: { message: err.message } });
+      }
+      throw err;
+    }
+  });
+
+  // Sepet v2 kargo ücreti iadeleri (bkz. orders/shipping-refunds.repository.ts):
+  // satıcının son kalemi iptal/iade olunca açılır, normalde kalem iadesiyle
+  // birlikte yapılır; kalmışsa (hata/belirsiz sonuç) buradan tetiklenir.
+  app.get("/admin/shipping-refunds", { preHandler: app.requireAdmin }, async (request, reply) => {
+    const { status } = shippingRefundListQuerySchema.parse(request.query);
+    return reply.send({ items: await listShippingRefunds(status) });
+  });
+
+  app.post("/admin/shipping-refunds/:id/release", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
+    const { id } = refundIdParamsSchema.parse(request.params);
+    try {
+      const { charge, refundedAmount } = await releaseShippingRefund(id, request.ip);
+      recordAdminAction(request.session.adminId!, "release", "shipping_refund", id, `#${id} numaralı kargo ücreti iadesi (${refundedAmount} TL) tetiklendi`).catch(() => {});
+      return reply.send(charge);
+    } catch (err) {
+      if (err instanceof ShippingRefundNotFoundError) {
+        return reply.status(404).send({ error: { message: "Kargo ücreti iadesi bulunamadı" } });
+      }
+      if (err instanceof InvalidShippingRefundStateError) {
+        return reply.status(409).send({ error: { message: "Bu kargo ücreti iadesi bekleyen durumda değil" } });
+      }
+      if (err instanceof MissingShippingPaymentInfoError) {
+        return reply.status(409).send({ error: { message: "Kargo kalemi için ödeme işlem kimliği bulunamadı" } });
+      }
+      if (err instanceof RefundApiError) {
+        return reply.status(502).send({ error: { message: err.message } });
+      }
+      throw err;
+    }
+  });
+
+  app.post("/admin/shipping-refunds/:id/reconcile", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
+    const { id } = refundIdParamsSchema.parse(request.params);
+    const { providerStatus } = refundReconcileSchema.parse(request.body);
+    try {
+      if (providerStatus === "refunded") {
+        return reply.send(await confirmShippingRefundAfterProviderCheck(id));
+      }
+      if (!(await resetShippingRefundClaim(id))) throw new InvalidShippingRefundStateError();
+      return reply.send({ ok: true });
+    } catch (err) {
+      if (err instanceof InvalidShippingRefundStateError) {
+        return reply.status(409).send({ error: { message: "Bu kargo ücreti iadesi artık kontrol bekleyen durumda değil" } });
       }
       throw err;
     }

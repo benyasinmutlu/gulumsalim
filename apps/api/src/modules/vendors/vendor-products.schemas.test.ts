@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createProductSchema, createVariantSchema, productListQuerySchema, updateProductSchema } from "./vendor-products.schemas";
+import { createProductSchema, createVariantSchema, productListQuerySchema, updateProductSchema, updateVariantSchema } from "./vendor-products.schemas";
 
 const validProduct = {
   categoryId: 1,
@@ -85,6 +85,27 @@ describe("createProductSchema - shipping dimensions", () => {
   it("createVariantSchema also validates shipping fields (priceOverride pattern)", () => {
     expect(() => createVariantSchema.parse({ stock: 1, weightGrams: -1 })).toThrow();
     expect(() => createVariantSchema.parse({ stock: 1, weightGrams: 500, widthCm: 20 })).not.toThrow();
+  });
+});
+
+// Fiyatlar kuruş hassasiyetinde: en fazla 2 ondalık, en az 0,01 TL.
+describe("sale price precision (basePrice / priceOverride)", () => {
+  it.each([[199.9], ["19.99"], [0.01], ["1000"]])("accepts %s", (price) => {
+    expect(createProductSchema.parse({ ...validProduct, basePrice: price }).basePrice).toBe(Number(price));
+    expect(updateProductSchema.parse({ basePrice: price }).basePrice).toBe(Number(price));
+    expect(createVariantSchema.parse({ stock: 1, priceOverride: price }).priceOverride).toBe(Number(price));
+    expect(updateVariantSchema.parse({ priceOverride: price }).priceOverride).toBe(Number(price));
+  });
+
+  it.each([[19.999], ["0.005"], [0], [-5], ["0.001"]])("rejects %s", (price) => {
+    expect(() => createProductSchema.parse({ ...validProduct, basePrice: price })).toThrow();
+    expect(() => updateProductSchema.parse({ basePrice: price })).toThrow();
+    expect(() => createVariantSchema.parse({ stock: 1, priceOverride: price })).toThrow();
+    expect(() => updateVariantSchema.parse({ priceOverride: price })).toThrow();
+  });
+
+  it("still lets a variant clear its override with null", () => {
+    expect(updateVariantSchema.parse({ priceOverride: null }).priceOverride).toBeNull();
   });
 });
 

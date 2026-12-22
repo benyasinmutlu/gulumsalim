@@ -645,6 +645,13 @@
       "when": 1797352967056,
       "tag": "0100_marketplace_excel_import",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1797352967057,
+      "tag": "0101_payment_basket_v2",
+      "breakpoints": true
     }
   ]
 }

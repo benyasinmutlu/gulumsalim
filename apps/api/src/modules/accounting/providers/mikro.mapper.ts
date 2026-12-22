@@ -214,6 +214,11 @@ export function planMikroEvent(event: AccountingOutboxEvent, config: MikroMapper
     case "payment.orphaned":
       return { action: "review", reason: "GEC_ODEME_INCELEME" };
 
+    // Sepet v2 kargo ücreti iadesi: kargo platformundur (tek PTT sözleşmesi) ve
+    // bugün Mikro'da faturalanmıyor; iade belgesi muhasebeci kararıyla elle.
+    case "shipping_refund.completed":
+      return { action: "review", reason: "KARGO_IADESI_MUHASEBECI_KARARI" };
+
     default:
       return { action: "review", reason: "BILINMEYEN_OLAY_TURU" };
   }

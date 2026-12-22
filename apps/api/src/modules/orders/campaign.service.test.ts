@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeCampaigns, pickBestDiscount, type Campaign, type CartItemForCampaign } from "./campaign.service";
+import { allocateCampaignDiscount, computeCampaigns, pickBestDiscount, type Campaign, type CartItemForCampaign } from "./campaign.service";
 
 const item = (overrides: Partial<CartItemForCampaign> = {}): CartItemForCampaign => ({
   productId: 1,
@@ -82,5 +82,38 @@ describe("pickBestDiscount", () => {
 
   it("prefers the explicitly entered coupon on a tie", () => {
     expect(pickBestDiscount({ discount: 40, id: 7, code: "X" }, { discount: 40, id: 3 }).couponId).toBe(7);
+  });
+});
+
+describe("audit fixes", () => {
+  // Mağaza kampanyasının alt limiti yalnız o mağazanın ürünleriyle dolar.
+  it("checks a vendor-scoped campaign's minimum against that vendor's lines only", () => {
+    const cart = [item({ productId: 1, vendorId: 10, lineTotal: 150 }), item({ productId: 2, vendorId: 20, lineTotal: 400 })];
+    const vendorCampaign = campaign({ scope: "vendor", scopeId: 10, value: 10, minOrderAmount: 200 });
+    expect(computeCampaigns([vendorCampaign], cart).discountAmount).toBe(0);
+    expect(computeCampaigns([vendorCampaign], [item({ vendorId: 10, lineTotal: 250 }), item({ productId: 2, vendorId: 20, lineTotal: 400 })]).discountAmount).toBe(25);
+    // Kapsamı "all" olan kampanyada limit hâlâ tüm sepettir.
+    expect(computeCampaigns([campaign({ value: 10, minOrderAmount: 500 })], cart).discountAmount).toBe(55);
+  });
+
+  it("prefers the vendor-funded campaign when it equals the coupon", () => {
+    expect(pickBestDiscount({ discount: 40, id: 7, code: "X" }, { discount: 40, id: 3, fundedBy: "vendor" })).toEqual({
+      discountAmount: 40, couponId: null, couponCode: null, campaignId: 3,
+    });
+    // Platform kampanyasıyla eşitlikte girilen kupon kalır; kupon büyükse kupon.
+    expect(pickBestDiscount({ discount: 40, id: 7, code: "X" }, { discount: 40, id: 3, fundedBy: "platform" }).couponId).toBe(7);
+    expect(pickBestDiscount({ discount: 40.01, id: 7, code: "X" }, { discount: 40, id: 3, fundedBy: "vendor" }).couponId).toBe(7);
+  });
+
+  it("allocates the campaign discount in whole kuruş summing exactly, never negative", () => {
+    const outcome = computeCampaigns(
+      [campaign({ value: 10 })],
+      [item({ productId: 1, lineTotal: 0.05 }), item({ productId: 2, lineTotal: 0.05 }), item({ productId: 3, lineTotal: 0.05 })],
+    );
+    expect(outcome.discountAmount).toBe(0.02);
+    expect(outcome.itemDiscounts.every((share) => share >= 0)).toBe(true);
+    expect(Math.round(outcome.itemDiscounts.reduce((a, b) => a + b, 0) * 100)).toBe(2);
+    expect(allocateCampaignDiscount([0.05, 0.05, 0.05], [true, true, true], 10, 0.01)).toEqual([0.01, 0, 0]);
+    expect(allocateCampaignDiscount([33.33, 100, 66.67], [true, false, true], 10, 10)).toEqual([3.33, 0, 6.67]);
   });
 });

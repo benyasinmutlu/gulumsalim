@@ -39,6 +39,8 @@ vi.mock("../../db/client", () => ({ db: database.db }));
 vi.mock("../../config/env", () => ({ env: {} }));
 vi.mock("./vendor-adjustments", () => ({ recordVendorAdjustmentTx }));
 vi.mock("../notifications/notifications.repository", () => ({ createNotification: vi.fn().mockResolvedValue(undefined) }));
+// Ceza tabanı (satıcı kampanya payı) ayrı bir okuma: aday sayfalarını tüketmesin.
+vi.mock("./vendor-sale-value", () => ({ findVendorCampaignDiscount: vi.fn().mockResolvedValue("0.00") }));
 
 import { applyLateShipmentPenalties } from "./late-shipment-penalty";
 

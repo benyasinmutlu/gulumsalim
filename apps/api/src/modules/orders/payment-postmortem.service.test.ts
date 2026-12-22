@@ -36,6 +36,8 @@ const deps = (overrides: Partial<PostmortemDeps> = {}): PostmortemDeps => ({
   claimCheck: async () => true,
   retrieve: async () => ({ status: "success", paymentStatus: "FAILURE" }) as CheckoutFormRetrieveResult,
   findPaymentItems: async () => [{ id: 11, productId: 5, paymentItemRef: "ref-1" }],
+  // Sepet v1 siparişi: kargo kalemi yok.
+  findShippingCharges: async () => [],
   recordOrphan: vi.fn(async () => true),
   verifySignature: () => true,
   ...overrides,
@@ -84,6 +86,26 @@ describe("inspectFailedOrderPayment", () => {
     const outcome = await inspectFailedOrderPayment(app, failedOrder(5), deps({ retrieve: async () => success(6), recordOrphan }));
     expect(outcome).toBe("inconclusive");
     expect(recordOrphan).not.toHaveBeenCalled();
+  });
+
+  // Ödeme sepeti v2: price = paidPrice = toplam, kargo kalemi de eşleşmeli.
+  it("verifies a basket v2 capture including the shipping item", async () => {
+    const recordOrphan = vi.fn(async () => true);
+    const v2Order = failedOrder(8, { subtotal: "100.00", total: "159.90", paymentBasketVersion: 2 } as Partial<FailedOrder>);
+    const v2Success = success(8, {
+      price: "159.9",
+      paidPrice: "159.9",
+      itemTransactions: [
+        { itemId: "ref-1", paymentTransactionId: "tx-1", paidPrice: "100.00" },
+        { itemId: "kargo-GS-8-3", paymentTransactionId: "tx-ship", paidPrice: "59.90" },
+      ],
+    });
+    const v2Deps = deps({ retrieve: async () => v2Success, recordOrphan, findShippingCharges: async () => [{ id: 70, vendorId: 3, paymentItemRef: "kargo-GS-8-3" }] });
+    expect(await inspectFailedOrderPayment(app, v2Order, v2Deps)).toBe("orphaned");
+    expect(recordOrphan).toHaveBeenLastCalledWith(expect.objectContaining({ orderId: 8, verified: true }));
+    // Kargo kalemi eksikse ya da v1 tutarı (price = ara toplam) gelirse doğrulanmaz.
+    expect(await inspectFailedOrderPayment(app, v2Order, { ...v2Deps, findShippingCharges: async () => [] })).toBe("orphaned_unverified");
+    expect(await inspectFailedOrderPayment(app, v2Order, { ...v2Deps, retrieve: async () => ({ ...v2Success, price: "100" }) })).toBe("orphaned_unverified");
   });
 
   it("never calls iyzico for an order that is not failed", async () => {

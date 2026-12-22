@@ -48,7 +48,8 @@ export async function cancelOrderItemByAdmin(orderItemId: number, reason: string
       .where(and(eq(orderItems.id, orderItemId), inArray(orderItems.vendorStatus, [...CANCELLABLE_ITEM_STATUSES])))
       .returning();
     if (!row) throw new AdminItemCancelNotAllowedError("Kalem başka bir işlem tarafından güncellendi, sayfayı yenileyin");
-    reindex = await finalizeOrderItemCancellationTx(tx, row, changedAt, { source: "admin", reason: `Yönetici iptali: ${reason}` });
+    const cancellation = await finalizeOrderItemCancellationTx(tx, row, changedAt, { source: "admin", reason: `Yönetici iptali: ${reason}` });
+    reindex = cancellation.reindex;
 
     const [order] = await tx
       .select({ orderNumber: orders.orderNumber, customerId: orders.customerId })
@@ -60,6 +61,9 @@ export async function cancelOrderItemByAdmin(orderItemId: number, reason: string
       orderNumber: order?.orderNumber ?? "",
       customerId: order?.customerId ?? null,
       pttProviderStatus: isPttLocked(providerStatus) ? providerStatus : null,
+      // Müşteriye söylenecek iade tutarları (kalem + satıcının son kalemiyse kargo).
+      refundAmount: cancellation.itemRefundAmount,
+      shippingRefundAmount: cancellation.shippingRefundAmount,
     };
   });
   syncProductsToIndexAfterCommit(reindex);

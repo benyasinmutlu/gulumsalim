@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { orderItems, orderRefunds, orders, vendorEarnings, vendorPayouts, vendors } from "../../db/schema/index";
-import { resolveRefundAmount } from "../accounting/accounting-money";
+import { resolveItemRefundAmount } from "../accounting/accounting-money";
 import { commissionTable, DEFAULT_COMMISSION_RATE } from "./commission";
 import { getVendorBalanceBreakdown, listEarningEscrowStates } from "./vendor-escrow";
 
@@ -110,6 +110,9 @@ export async function listVendorRefundsWithOrder(vendorId: number) {
       status: orderRefunds.status,
       total: orderItems.total,
       paidAmount: orderItems.paidAmount,
+      campaignDiscount: orderItems.campaignDiscount,
+      platformDiscount: orderItems.platformDiscount,
+      paymentBasketVersion: orders.paymentBasketVersion,
       refundedAmount: orderRefunds.refundedAmount,
       requestedAt: orderRefunds.requestedAt,
     })
@@ -119,8 +122,8 @@ export async function listVendorRefundsWithOrder(vendorId: number) {
     .where(eq(orderRefunds.vendorId, vendorId))
     .orderBy(desc(orderRefunds.requestedAt))
     .limit(10);
-  return rows.map(({ total, paidAmount, refundedAmount, ...row }) => ({
+  return rows.map(({ total, paidAmount, campaignDiscount, platformDiscount, paymentBasketVersion, refundedAmount, ...row }) => ({
     ...row,
-    amount: refundedAmount ?? resolveRefundAmount(total, paidAmount).amount,
+    amount: refundedAmount ?? resolveItemRefundAmount({ total, paidAmount, campaignDiscount, platformDiscount, paymentBasketVersion }).amount,
   }));
 }

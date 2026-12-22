@@ -32,6 +32,7 @@ import {
   previewContract,
   startCheckout,
   UnavailableItemsError,
+  UnpayableBasketItemError,
   ZeroTotalCheckoutError,
 } from "./checkout.service";
 import { CouponExpiredError, CouponMembersOnlyError, CouponMinOrderError, CouponNotFoundError, CouponUsageLimitError } from "./coupon.service";
@@ -60,6 +61,9 @@ const resumePendingPaymentSchema = z.object({
 export const COUPON_MEMBERS_ONLY_MESSAGE = "Kuponlar yalnız üyelerimize özeldir; kupon kullanmak için giriş yapın veya üye olun.";
 const ZERO_TOTAL_MESSAGE =
   "Ödenecek tutar 0 TL olduğu için online ödeme başlatılamıyor. Kuponu kaldırıp tekrar deneyin veya bizimle iletişime geçin.";
+// Ödeme sepeti v2: indirim bir ürünü 0 TL'ye düşürdü (iyzico 0 TL kalem kabul etmez).
+const ZERO_ITEM_MESSAGE =
+  "İndirim sonrası sepetinizdeki bir ürünün tutarı 0 TL oluyor; bu haliyle online ödeme başlatılamıyor. Kuponu kaldırıp tekrar deneyin veya bizimle iletişime geçin.";
 const CART_TOO_LARGE_MESSAGE = `Sepetinizde en fazla ${MAX_CART_LINES} farklı ürünle ödeme yapılabilir; lütfen sepetinizi düzenleyin.`;
 
 function couponErrorReply(reply: FastifyReply, err: unknown): boolean {
@@ -142,6 +146,9 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
       if (err instanceof ZeroTotalCheckoutError) {
         return reply.status(400).send({ error: { code: "zero_total", message: ZERO_TOTAL_MESSAGE } });
       }
+      if (err instanceof UnpayableBasketItemError) {
+        return reply.status(400).send({ error: { code: "zero_item", message: ZERO_ITEM_MESSAGE } });
+      }
       if (err instanceof UnavailableItemsError) {
         return reply.status(409).send({ error: { message: "Sepetinizdeki bazı ürünler artık uygun değil, lütfen sepeti gözden geçirin" } });
       }
@@ -219,6 +226,9 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof ZeroTotalCheckoutError) {
         return reply.status(400).send({ error: { code: "zero_total", message: ZERO_TOTAL_MESSAGE } });
+      }
+      if (err instanceof UnpayableBasketItemError) {
+        return reply.status(400).send({ error: { code: "zero_item", message: ZERO_ITEM_MESSAGE } });
       }
       if (err instanceof InsufficientStockError) {
         return reply.status(409).send({ error: { message: "Sepetinizdeki bir ürün için yeterli stok kalmadı, lütfen adedi güncelleyin" } });
