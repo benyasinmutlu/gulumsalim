@@ -99,8 +99,12 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
     const { item: releasable } = await paidItem("200.00", old);
     const { item: tooRecent } = await paidItem("200.00", old);
     const { item: disputed } = await paidItem("200.00", old);
+    // Teslim edilen kalem zamanında kargoya verilmiş olmalı: shipped_at boş
+    // kalırsa (ödemeden 20 gün önce >= 2026-12-01 olduğunda) geç kargo
+    // cezası taramasına girip sonraki testlerin bakiyesini yer.
+    const shippedAt = new Date(old.getTime() + 60 * 60 * 1000);
     for (const [item, deliveredAt] of [[releasable, old], [tooRecent, recent], [disputed, old]] as const) {
-      await db.update(schema.orderItems).set({ vendorStatus: "delivered", deliveredAt }).where(eq(schema.orderItems.id, item.id));
+      await db.update(schema.orderItems).set({ vendorStatus: "delivered", shippedAt, deliveredAt }).where(eq(schema.orderItems.id, item.id));
       await db.insert(schema.vendorEarnings).values({ orderItemId: item.id, vendorId, grossAmount: "200.00", commissionAmount: "20.00", netAmount: "180.00", commissionRate: "10.00" });
     }
     await db.insert(schema.orderRefunds).values({ orderItemId: disputed.id, vendorId, customerId, reason: "test", status: "pending" });

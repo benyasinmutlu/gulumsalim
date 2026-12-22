@@ -178,9 +178,11 @@ describe.runIf(Boolean(integrationDatabaseUrl))("vendor orders audit fixes integ
     const { items } = await paidOrder(1);
     const [a] = items as [typeof items[number]];
     await registerPtt(a.shipmentId!, [a.id]);
+    // Panel akışı: Beklemede -> Hazırlanıyor -> Kargoda (doğrudan geçiş yok).
+    await vendorOrders.transitionOrderItemStatus(vendorId, a.id, "processing");
     await expect(vendorOrders.transitionOrderItemStatus(vendorId, a.id, "shipped", { carrier: "Yurtiçi Kargo", number: "YK-1" }))
       .rejects.toBeInstanceOf(vendorOrders.PttReleaseConfirmationRequiredError);
-    expect((await reload(a.id)).vendorStatus).toBe("pending");
+    expect((await reload(a.id)).vendorStatus).toBe("processing");
     const shipped = await vendorOrders.transitionOrderItemStatus(vendorId, a.id, "shipped", { carrier: "Yurtiçi Kargo", number: "YK-1" }, { confirmPttRelease: true });
     expect(shipped.vendorStatus).toBe("shipped");
     expect(shipped.pttReleaseShipmentId).toBe(a.shipmentId);
@@ -189,6 +191,7 @@ describe.runIf(Boolean(integrationDatabaseUrl))("vendor orders audit fixes integ
   it("takip numarası düzeltilir; PTT ile takip edilen kalemde düzeltilemez", async () => {
     const { items } = await paidOrder(2);
     const [a, b] = items as [typeof items[number], typeof items[number]];
+    await vendorOrders.transitionOrderItemStatus(vendorId, a.id, "processing");
     await vendorOrders.transitionOrderItemStatus(vendorId, a.id, "shipped", { carrier: "Aras Kargo", number: "YANLIS" });
     const corrected = await vendorOrders.correctOrderItemTracking(vendorId, a.id, { carrier: "MNG Kargo", number: "DOGRU" });
     expect(corrected).toMatchObject({ trackingCarrier: "MNG Kargo", trackingNumber: "DOGRU" });

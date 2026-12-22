@@ -191,10 +191,10 @@ export async function wasVendorEverApproved(vendorId: number): Promise<boolean> 
   const [row] = await db
     .select({
       approved: sql<boolean>`(
-        ${vendors.vendorType} = 'individual'
-        OR EXISTS (SELECT 1 FROM "vendor_notifications" vn WHERE vn.vendor_id = ${vendors.id} AND vn.type = 'membership_approved')
-        OR EXISTS (SELECT 1 FROM "admin_audit_log" al WHERE al.entity_type = 'vendor' AND al.entity_id = ${vendors.id} AND al.action IN ('approve', 'activate'))
-        OR EXISTS (SELECT 1 FROM "order_items" oi WHERE oi.vendor_id = ${vendors.id})
+        ${outer(vendors.vendorType)} = 'individual'
+        OR EXISTS (SELECT 1 FROM "vendor_notifications" vn WHERE vn.vendor_id = ${outer(vendors.id)} AND vn.type = 'membership_approved')
+        OR EXISTS (SELECT 1 FROM "admin_audit_log" al WHERE al.entity_type = 'vendor' AND al.entity_id = ${outer(vendors.id)} AND al.action IN ('approve', 'activate'))
+        OR EXISTS (SELECT 1 FROM "order_items" oi WHERE oi.vendor_id = ${outer(vendors.id)})
       )`,
     })
     .from(vendors)

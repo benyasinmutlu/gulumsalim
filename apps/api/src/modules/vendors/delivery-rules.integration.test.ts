@@ -55,6 +55,18 @@ describe.runIf(Boolean(integrationDatabaseUrl))("delivery rules integration", ()
       .update(schema.shipments)
       .set({ provider: "ptt", providerStatus, providerReference: `GST${shipmentId}`, providerEvents: events, trackingNumber: "2750365698456", carrierName: "PTT Kargo" })
       .where(eq(schema.shipments.id, shipmentId));
+    // Gerçek akışta registerPttShipment kalemleri PTT paketine koyar
+    // (0102 order_items.in_ptt_package, kayıtla aynı transaction).
+    await db.update(schema.orderItems).set({ inPttPackage: true }).where(eq(schema.orderItems.shipmentId, shipmentId));
+    // PTT gönderiyi kabul ettiyse satıcının "Kargoya Ver" kaydı PTT Kargo +
+    // barkodla gelir (panel formu bunu hazır doldurur). "registered" iken
+    // testler taşıyıcıyı bilerek kendisi belirler (başka kargoyla gönderim).
+    if (providerStatus === "tracking" || providerStatus === "delivered") {
+      await db
+        .update(schema.orderItems)
+        .set({ trackingCarrier: "PTT Kargo", trackingNumber: "2750365698456" })
+        .where(and(eq(schema.orderItems.shipmentId, shipmentId), eq(schema.orderItems.vendorStatus, "shipped")));
+    }
   }
 
   async function reload(itemId: number) {
