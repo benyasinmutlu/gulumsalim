@@ -4,13 +4,17 @@ import { orderItems, orderRefunds, orders, vendorEarnings, vendorPayouts, vendor
 import { resolveItemRefundAmount } from "../accounting/accounting-money";
 import { commissionTable, DEFAULT_COMMISSION_RATE } from "./commission";
 import { getVendorBalanceBreakdown, listEarningEscrowStates } from "./vendor-escrow";
+import { getVendorPayoutPeriodState, isAutomaticPayout, MIN_PAYOUT_KURUS } from "./vendor-payout-cycle";
+import { formatKurus } from "../accounting/accounting-money";
+
+const BANK_ACCOUNT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 // bkz. mağaza denetimi VU-23: iade tamamlanınca kazanç kaydı silinmez ama
 // net tutar cüzdandan düşülür ve kalem "refunded" olur
 // (admin-refunds.repository.ts). Toplamlar bu kazançları saymamalı.
 export const earningNotRefunded = ne(orderItems.vendorStatus, "refunded");
 
-export async function getVendorWalletSummary(vendorId: number) {
+export async function getVendorWalletSummary(vendorId: number, now = new Date()) {
   const [vendor] = await db
     .select({
       walletBalance: vendors.walletBalance,
@@ -40,9 +44,15 @@ export async function getVendorWalletSummary(vendorId: number) {
 
   // Escrow kırılımı (bkz. vendor-escrow.ts): ödenebilir / cayma süresinde /
   // dondurulmuş / kesintiler / yoldaki kalemler.
-  const breakdown = await getVendorBalanceBreakdown(vendorId);
+  const [breakdown, payoutPeriod] = await Promise.all([
+    getVendorBalanceBreakdown(vendorId, now),
+    getVendorPayoutPeriodState(vendorId, now),
+  ]);
   const override = vendor?.commissionRate !== null && vendor?.commissionRate !== undefined
     ? Number(vendor.commissionRate)
+    : null;
+  const coolingOffUntil = vendor?.bankAccountChangedAt
+    ? new Date(vendor.bankAccountChangedAt.getTime() + BANK_ACCOUNT_COOLDOWN_MS)
     : null;
 
   return {
@@ -57,6 +67,12 @@ export async function getVendorWalletSummary(vendorId: number) {
     bankIban: vendor?.bankIban ?? null,
     bankAccountHolder: vendor?.bankAccountHolder ?? null,
     bankAccountChangedAt: vendor?.bankAccountChangedAt?.toISOString() ?? null,
+    // Yeni IBAN'a ödeme bu ana kadar kapalı (24 saat güvenlik beklemesi).
+    bankAccountCoolingOffUntil: coolingOffUntil && coolingOffUntil.getTime() > now.getTime() ? coolingOffUntil.toISOString() : null,
+    minimumPayout: formatKurus(MIN_PAYOUT_KURUS),
+    // 15 günlük dönem: bu dönemin talebi oluştu mu, reddedildi mi, bir
+    // sonraki dönem ne zaman başlıyor (bkz. vendor-payout-cycle.ts).
+    payoutPeriod,
     // bkz. kullanıcı isteği: "satıcıda ne kadar komisyon alınacak ... önemli" -
     // satıcıya özel oran varsa o, yoksa kategori tablosu (commissionTable).
     commissionRate: override ?? DEFAULT_COMMISSION_RATE,
@@ -81,8 +97,13 @@ async function listVendorEarningRows(vendorId: number) {
       orderNumber: orders.orderNumber,
       productName: orderItems.productNameSnapshot,
       netAmount: vendorEarnings.netAmount,
+      // Brüt = kalem tutarı - satıcı finansmanlı kampanya indirimi; komisyon
+      // bu tutar üzerinden, satın alma anında donmuş oranla alınır.
       grossAmount: vendorEarnings.grossAmount,
       commissionRate: vendorEarnings.commissionRate,
+      commissionAmount: vendorEarnings.commissionAmount,
+      itemTotal: orderItems.total,
+      campaignDiscount: orderItems.campaignDiscount,
       createdAt: vendorEarnings.createdAt,
       // bkz. mağaza denetimi VU-23: iade edilen kazanç listede işaretlenir.
       refunded: sql<boolean>`${orderItems.vendorStatus} = 'refunded'`,
@@ -95,7 +116,10 @@ async function listVendorEarningRows(vendorId: number) {
 }
 
 export async function listVendorPayouts(vendorId: number) {
-  return db.select().from(vendorPayouts).where(eq(vendorPayouts.vendorId, vendorId)).orderBy(desc(vendorPayouts.requestedAt));
+  const rows = await db.select().from(vendorPayouts).where(eq(vendorPayouts.vendorId, vendorId)).orderBy(desc(vendorPayouts.requestedAt));
+  // automatic: zamanlayıcının oluşturduğu dönem hakedişi; false = satıcının
+  // kendi talebi (ikisi de period_key taşır).
+  return rows.map((row) => ({ ...row, automatic: isAutomaticPayout(row) }));
 }
 
 // bkz. mağaza denetimi VU-23: tutar kalemin liste fiyatı değil, iade edilen

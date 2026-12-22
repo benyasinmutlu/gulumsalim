@@ -1,6 +1,7 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { vendorPayouts, vendors } from "../../db/schema/index";
+import { normalizeIban } from "../../lib/iban";
 import { isUniqueViolation } from "../../lib/pg-errors";
 import { linkSettledAdjustmentsToPayoutTx, settleOpenAdjustmentsTx } from "./vendor-adjustments";
 import { payoutPeriodKey } from "./vendor-payout-cycle";
@@ -26,8 +27,9 @@ const BANK_ACCOUNT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 // mümkün değildir.
 // Satıcı ödeme politikası §3: dönem başına tek ödeme. Elle talep de o anki
 // 15 günlük döneme (period_key) yazılır; aynı dönemde otomatik ya da elle
-// ikinci talep uniq_vendor_payout_period'a takılır, transaction (cüzdan
-// düşümü ve kesinti mahsubu dahil) geri alınır.
+// ikinci canlı talep uniq_vendor_payout_period'a takılır, transaction (cüzdan
+// düşümü ve kesinti mahsubu dahil) geri alınır. Reddedilen talep dönemi
+// kilitlemez (0104).
 export async function requestPayout(vendorId: number, amount: number, iban: string, accountHolder: string, note?: string, now = new Date()) {
   const periodKey = payoutPeriodKey(now);
   try {
@@ -62,7 +64,11 @@ async function insertPayoutRequest(
       .for("update");
 
     if (!vendor?.bankIban || !vendor.bankAccountHolder) throw new MissingBankAccountError();
-    if (vendor.bankIban !== iban || vendor.bankAccountHolder !== accountHolder) throw new BankAccountMismatchError();
+    // İki taraf da normalize karşılaştırılır: 0104 öncesi boşluklu/küçük
+    // harfle kaydedilmiş IBAN, formdan gelen normalize değerle 409 vermesin.
+    const storedIban = normalizeIban(vendor.bankIban);
+    const storedHolder = vendor.bankAccountHolder.trim();
+    if (storedIban !== normalizeIban(iban) || storedHolder !== accountHolder.trim()) throw new BankAccountMismatchError();
     if (vendor.bankAccountChangedAt) {
       const availableAt = new Date(vendor.bankAccountChangedAt.getTime() + BANK_ACCOUNT_COOLDOWN_MS);
       if (availableAt.getTime() > now.getTime()) throw new BankAccountCoolingOffError(availableAt);
@@ -86,7 +92,7 @@ async function insertPayoutRequest(
 
     const [payout] = await tx
       .insert(vendorPayouts)
-      .values({ vendorId, amount: normalizedAmount, iban: vendor.bankIban, accountHolder: vendor.bankAccountHolder, note, status: "pending", periodKey, deductedAmount: settlement.deducted })
+      .values({ vendorId, amount: normalizedAmount, iban: storedIban, accountHolder: storedHolder, note, status: "pending", periodKey, deductedAmount: settlement.deducted })
       .returning();
     if (!payout) throw new Error("Ödeme talebi oluşturulamadı");
     await linkSettledAdjustmentsToPayoutTx(tx, settlement.settledIds, payout.id);

@@ -9,7 +9,7 @@ import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
 import { refundStatusBadge } from "../refund-status";
 
 const STATUS_LABEL: Record<VendorPayout["status"], string> = {
-  pending: "Bekliyor",
+  pending: "Onay bekliyor",
   paid: "Ödendi",
   rejected: "Reddedildi",
 };
@@ -20,12 +20,24 @@ const STATUS_CLASS: Record<VendorPayout["status"], string> = {
   rejected: "danger",
 };
 
-function tl(value: string) {
-  return Number(value).toLocaleString("tr-TR", { minimumFractionDigits: 2 }) + " ₺";
+const MIN_PAYOUT = 50;
+
+function tl(value: string | number) {
+  return Number(value).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " ₺";
 }
 
 function shortDate(value: string) {
   return new Date(value).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" });
+}
+
+function dateTime(value: string) {
+  return new Date(value).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", dateStyle: "short", timeStyle: "short" });
+}
+
+// "2026-12-A" -> "12.2026 1. dönem" (bkz. vendor-payout-cycle.ts payoutPeriodLabel).
+function periodLabel(periodKey: string) {
+  const [year, month, half] = periodKey.split("-");
+  return `${month}.${year} ${half === "A" ? "1." : "2."} dönem`;
 }
 
 const ADJUSTMENT_STATUS: Record<VendorAdjustment["status"], { label: string; cls: string }> = {
@@ -41,6 +53,37 @@ function earningStatus(e: VendorEarning) {
   return { cls: "success", label: "Ödenebilir bakiyeye eklendi" };
 }
 
+// Ödeme talebi formunun neden kapalı olduğu (sırayla ilk geçerli sebep).
+function payoutBlocker(wallet: VendorWallet, balance: number) {
+  const period = wallet.payoutPeriod;
+  if (!wallet.bankIban || !wallet.bankAccountHolder) {
+    return {
+      kind: "bank" as const,
+      text: "Ödeme alabilmek için önce Ayarlar > Ödeme & İletişim bölümünden IBAN'ınızı ve hesap sahibini kaydedin.",
+    };
+  }
+  if (wallet.bankAccountCoolingOffUntil) {
+    return {
+      kind: "cooling" as const,
+      text: `Banka hesabınız yakın zamanda değişti. Güvenliğiniz için yeni hesaba ödeme ${dateTime(wallet.bankAccountCoolingOffUntil)} sonrasında yapılabilir.`,
+    };
+  }
+  if (period?.livePayout) {
+    const live = period.livePayout;
+    return {
+      kind: "period" as const,
+      text: `${period.periodLabel} ödemeniz ${shortDate(live.requestedAt)} tarihinde ${live.automatic ? "otomatik olarak" : "talebinizle"} oluşturuldu (${tl(live.amount)}, ${STATUS_LABEL[live.status].toLocaleLowerCase("tr-TR")}). Her 15 günlük dönemde tek ödeme yapılır; bundan sonra ödenebilir hâle gelen bakiyeniz ${shortDate(period.nextPeriodStartsAt)} tarihinde başlayan dönemde otomatik olarak ödemeye hazırlanır.`,
+    };
+  }
+  if (balance < MIN_PAYOUT) {
+    return {
+      kind: "minimum" as const,
+      text: `Ödeme için ödenebilir bakiyenizin en az ${tl(MIN_PAYOUT)} olması gerekir. Bakiyeniz bu tutara ulaştığında dönem içinde otomatik olarak ödeme talebi oluşturulur.`,
+    };
+  }
+  return null;
+}
+
 export default function FinancePanel() {
   const [wallet, setWallet] = useState<VendorWallet | null>(null);
   const [earnings, setEarnings] = useState<VendorEarning[]>([]);
@@ -48,8 +91,6 @@ export default function FinancePanel() {
   const [refunds, setRefunds] = useState<VendorFinanceRefund[]>([]);
   const [adjustments, setAdjustments] = useState<VendorAdjustment[]>([]);
   const [amount, setAmount] = useState("");
-  const [iban, setIban] = useState("");
-  const [accountHolder, setAccountHolder] = useState("");
   const [note, setNote] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -71,8 +112,6 @@ export default function FinancePanel() {
       setPayouts(p);
       setRefunds(r);
       setAdjustments(a);
-      setIban((current) => current || w.bankIban || "");
-      setAccountHolder((current) => current || w.bankAccountHolder || "");
     } catch (err) {
       setLoadError(handleVendorApiError(err, "Finans bilgileri yüklenemedi"));
     }
@@ -84,32 +123,38 @@ export default function FinancePanel() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (!wallet) return;
     setError(null);
     setSuccess(null);
-    const numAmount = Number(amount);
-    if (!Number.isFinite(numAmount) || numAmount < 50) {
-      setError("Minimum ödeme talebi tutarı 50 ₺'dir.");
+    const numAmount = Number(amount.replace(",", "."));
+    if (!Number.isFinite(numAmount) || numAmount < MIN_PAYOUT) {
+      setError(`Minimum ödeme talebi tutarı ${tl(MIN_PAYOUT)}'dir.`);
       return;
     }
-    if (wallet && numAmount > Number(wallet.walletBalance)) {
+    if (numAmount > Number(wallet.walletBalance)) {
       setError(`Yetersiz bakiye. Ödenebilir bakiyeniz: ${tl(wallet.walletBalance)}`);
-      return;
-    }
-    if (accountHolder.trim().length < 2) {
-      setError("Hesap sahibinin adını girin.");
       return;
     }
     setLoading(true);
     try {
-      await mutateJson("/vendor/payouts", "POST", { amount: numAmount, iban, accountHolder, note: note || undefined });
-      setSuccess(`${tl(String(numAmount))} tutarında ödeme talebiniz alındı. 2-3 iş günü içinde hesabınıza aktarılacaktır.`);
+      // Ödeme yalnız Ayarlar'da doğrulanmış hesaba yapılır; API kayıtlı hesabı
+      // karşılaştırır (form bu alanları düzenletmez).
+      await mutateJson("/vendor/payouts", "POST", {
+        amount: numAmount,
+        iban: wallet.bankIban ?? "",
+        accountHolder: wallet.bankAccountHolder ?? "",
+        note: note.trim() || undefined,
+      });
+      setSuccess(`${tl(numAmount)} tutarındaki ödeme talebiniz alındı. Yönetici onayından sonra IBAN hesabınıza aktarılacaktır.`);
       setAmount("");
       setNote("");
-      await load();
     } catch (err) {
       setError(handleVendorApiError(err, "Talep oluşturulamadı"));
     } finally {
       setLoading(false);
+      // Talep başarısız olsa da (ör. dönemin talebi az önce otomatik oluştu)
+      // güncel durum gösterilsin.
+      await load();
     }
   }
 
@@ -134,6 +179,8 @@ export default function FinancePanel() {
 
   const balance = Number(wallet.walletBalance);
   const breakdown = wallet.balance;
+  const period = wallet.payoutPeriod;
+  const blocker = payoutBlocker(wallet, balance);
   const commissionText = wallet.commissionOverride !== null && wallet.commissionOverride !== undefined
     ? `%${wallet.commissionOverride} (size özel)`
     : formatCommissionTable(wallet.commissionTable ?? DEFAULT_COMMISSION_TABLE);
@@ -141,19 +188,22 @@ export default function FinancePanel() {
   return (
     <div>
       {/* Satıcı komisyon ve ödeme politikası §3: teslim + 14 gün cayma süresi
-          iadesiz geçince kazanç ödenebilir olur; hakediş her ayın 1'inde ve
-          16'sında otomatik hazırlanır. */}
+          iadesiz geçince kazanç ödenebilir olur; 15 günlük her dönemde (ayın
+          1-15'i / 16-sonu) tek ödeme, bakiye 50 TL'yi geçince dönem içinde
+          otomatik hazırlanır (bkz. vendor-payout-cycle.ts). */}
       <div className="alert alert-wa" style={{ marginBottom: 16 }}>
         <i className="fas fa-info-circle" /> Kazancınız, ürün teslim edildikten sonra 14 günlük cayma süresi iadesiz geçince
         ödenebilir bakiyeye eklenir. PTT gönderileri teslimde otomatik işaretlenir; diğer kargolarda müşteri onaylar ya da
-        kargoya verilişten 10 gün sonra otomatik teslim sayılır. Hakedişiniz her ayın 1&apos;inde ve 16&apos;sında kesintiler düşülerek otomatik hazırlanır ve
-        onaydan sonra IBAN hesabınıza aktarılır. Açık iade/şikâyet olan kalemlerin tutarı çözülene kadar dondurulur.
+        kargoya verilişten 10 gün sonra otomatik teslim sayılır. Ödemeler 15 günlük dönemler hâlinde yapılır (ayın 1–15&apos;i
+        ve 16&apos;sından ay sonuna kadar): ödenebilir bakiyeniz {tl(MIN_PAYOUT)}&apos;ye ulaştığında dönem içinde kesintiler
+        düşülerek otomatik ödeme talebi oluşturulur ve yönetici onayından sonra IBAN hesabınıza aktarılır. Her dönemde tek
+        ödeme yapılır. Açık iade/şikâyet olan kalemlerin tutarı çözülene kadar dondurulur.
       </div>
       <div className="stats-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))" }}>
         <div className="stat-card">
           <div className="sc-label"><i className="fas fa-wallet" /> Ödenebilir Bakiye</div>
           <div className="sc-val" style={{ color: "var(--ok)" }}>{tl(wallet.walletBalance)}</div>
-          <div className="sc-sub">Kesintiler düşülmüş, bir sonraki hakedişte</div>
+          <div className="sc-sub">Kesintiler düşülmüş</div>
         </div>
         {breakdown && (
           <>
@@ -187,7 +237,7 @@ export default function FinancePanel() {
         <div className="stat-card">
           <div className="sc-label"><i className="fas fa-percent" /> Komisyon</div>
           <div className="sc-val" style={{ color: "var(--tx2)", fontSize: wallet.commissionOverride == null ? 13 : undefined }}>{commissionText}</div>
-          <div className="sc-sub">Kategoriye göre platform payı</div>
+          <div className="sc-sub">Kampanya indirimi düşülmüş satış tutarından</div>
         </div>
         <div className="stat-card">
           <div className="sc-label"><i className="fas fa-check-double" /> Toplam Ödeme</div>
@@ -216,31 +266,56 @@ export default function FinancePanel() {
                     <th>Tarih</th>
                     <th>Sipariş</th>
                     <th>Ürün</th>
-                    <th>Tutar</th>
+                    <th>Satış</th>
+                    <th>Komisyon</th>
+                    <th>Net</th>
                     <th>Durum</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {earnings.map((e) => (
-                    <tr key={e.id}>
-                      <td data-label="Tarih" style={{ color: "var(--tx3)", fontSize: 12, whiteSpace: "nowrap" }}>
-                        {new Date(e.createdAt).toLocaleDateString("tr-TR")}
-                      </td>
-                      <td data-label="Sipariş">
-                        {e.orderNumber ? (
-                          <span style={{ color: "var(--pr)", fontWeight: 600 }}>#{e.orderNumber}</span>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td data-label="Ürün" style={{ fontSize: 12, color: "var(--tx2)" }}>{e.productName ?? "—"}</td>
-                      <td data-label="Tutar" style={{ fontWeight: 700, color: e.refunded ? "var(--tx3)" : "var(--ok)", textDecoration: e.refunded ? "line-through" : undefined }}>{tl(e.netAmount)}</td>
-                      {/* Escrow durumu: cayma süresinde / dondurulmuş / ödenebilir / iade. */}
-                      <td data-label="Durum">
-                        <span className={`st st-${earningStatus(e).cls}`}>{earningStatus(e).label}</span>
-                      </td>
-                    </tr>
-                  ))}
+                  {earnings.map((e) => {
+                    const campaign = Number(e.campaignDiscount ?? 0);
+                    const status = earningStatus(e);
+                    return (
+                      <tr key={e.id}>
+                        <td data-label="Tarih" style={{ color: "var(--tx3)", fontSize: 12, whiteSpace: "nowrap" }}>
+                          {shortDate(e.createdAt)}
+                        </td>
+                        <td data-label="Sipariş">
+                          {e.orderNumber ? (
+                            <span style={{ color: "var(--pr)", fontWeight: 600 }}>#{e.orderNumber}</span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td data-label="Ürün" style={{ fontSize: 12, color: "var(--tx2)" }}>{e.productName ?? "—"}</td>
+                        {/* Satış tutarı; satıcı finansmanlı mağaza kampanyası varsa
+                            indirim payı ve komisyonun alındığı brüt tutar. */}
+                        <td data-label="Satış" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
+                          <div>{tl(e.itemTotal ?? e.grossAmount ?? e.netAmount)}</div>
+                          {campaign > 0 && (
+                            <div style={{ color: "var(--er)", fontSize: 11 }} title="Mağaza kampanyası indirimi: bedeli size aittir">
+                              − {tl(campaign)} kampanya
+                            </div>
+                          )}
+                          {campaign > 0 && e.grossAmount && (
+                            <div style={{ color: "var(--tx3)", fontSize: 11 }}>= {tl(e.grossAmount)} brüt</div>
+                          )}
+                        </td>
+                        <td data-label="Komisyon" style={{ fontSize: 12, whiteSpace: "nowrap", color: "var(--tx2)" }}>
+                          {e.commissionRate != null ? `%${Number(e.commissionRate).toLocaleString("tr-TR")}` : "—"}
+                          {e.commissionAmount ? <div style={{ fontSize: 11 }}>− {tl(e.commissionAmount)}</div> : null}
+                        </td>
+                        <td data-label="Net" style={{ fontWeight: 700, color: e.refunded ? "var(--tx3)" : "var(--ok)", textDecoration: e.refunded ? "line-through" : undefined, whiteSpace: "nowrap" }}>
+                          {tl(e.netAmount)}
+                        </td>
+                        {/* Escrow durumu: cayma süresinde / dondurulmuş / ödenebilir / iade. */}
+                        <td data-label="Durum">
+                          <span className={`st st-${status.cls}`}>{status.label}</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -253,81 +328,117 @@ export default function FinancePanel() {
               <h3><i className="fas fa-paper-plane" style={{ color: "var(--pr)" }} /> Ödeme Talebi</h3>
             </div>
             <div className="card-body fc">
-              {balance < 50 && (
-                <div className="alert alert-wa">
-                  <i className="fas fa-info-circle" /> Ödeme talebi için minimum 50 ₺ bakiyeniz olmalıdır.
+              {period && (
+                <div style={{ fontSize: 12, color: "var(--tx3)" }}>
+                  Geçerli dönem: <strong>{period.periodLabel}</strong> · sonraki dönem {shortDate(period.nextPeriodStartsAt)} tarihinde başlar
                 </div>
               )}
-                <form className="fc" onSubmit={handleSubmit}>
-                  <div className="payout-account-summary">
-                    <strong>Ödeme yapılacak hesap</strong>
-                    <span>Ödeme yalnız Ayarlar bölümünde şifreyle doğruladığınız hesaba yapılır. Hesap değişikliklerinde 24 saat güvenlik beklemesi vardır.</span>
-                    <Link href="/satici/panel/ayarlar">Banka ayarlarına git</Link>
-                  </div>
-                  <div className="fg">
-                    <label>Hesap Sahibi <span className="req">*</span></label>
+              {period?.rejectedPayout && !period.livePayout && (
+                <div className="alert alert-er" role="status">
+                  <i className="fas fa-times-circle" /> Bu dönemdeki {tl(period.rejectedPayout.amount)} tutarındaki ödeme talebiniz
+                  reddedildi ve tutar bakiyenize geri eklendi.
+                  {period.rejectedPayout.rejectionReason ? <> Gerekçe: <strong>{period.rejectedPayout.rejectionReason}</strong>.</> : null}{" "}
+                  {period.autoPayoutPossible
+                    ? "Banka hesabınız güncellendiği için ödeme bu dönem içinde otomatik olarak yeniden hazırlanacak; isterseniz aşağıdan kendiniz de talep edebilirsiniz."
+                    : "Sorunu giderdikten sonra aşağıdan yeniden talep oluşturabilirsiniz."}
+                </div>
+              )}
+              {blocker ? (
+                <div className={`alert ${blocker.kind === "period" ? "alert-ok" : "alert-wa"}`} role="status">
+                  <i className="fas fa-info-circle" /> {blocker.text}
+                  {blocker.kind === "bank" && (
+                    <>
+                      {" "}
+                      <Link href="/satici/panel/ayarlar" style={{ textDecoration: "underline", fontWeight: 600 }}>Ayarlara git</Link>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div style={{ fontSize: 12, color: "var(--tx2)" }}>
+                  Bu dönem için henüz ödeme talebi oluşmadı. Talep etmezseniz ödenebilir bakiyeniz dönem içinde otomatik olarak
+                  ödemeye hazırlanır; erken almak isterseniz aşağıdan talep oluşturabilirsiniz. Her dönemde tek ödeme yapılır.
+                </div>
+              )}
+              <form className="fc" onSubmit={handleSubmit}>
+                <div className="payout-account-summary">
+                  <strong>Ödeme yapılacak hesap</strong>
+                  {wallet.bankIban && wallet.bankAccountHolder ? (
+                    <span>
+                      {wallet.bankAccountHolder} · {wallet.bankIban}
+                      {wallet.bankName ? ` · ${wallet.bankName}` : ""}
+                    </span>
+                  ) : (
+                    <span>Kayıtlı banka hesabı yok.</span>
+                  )}
+                  <span>Ödeme yalnız Ayarlar bölümünde doğruladığınız hesaba yapılır. Hesap değişikliklerinde 24 saat güvenlik beklemesi vardır.</span>
+                  <Link href="/satici/panel/ayarlar">Banka ayarlarına git</Link>
+                </div>
+                <div className="fg">
+                  <label htmlFor="payout-amount">Talep Tutarı (₺) <span className="req">*</span></label>
+                  <div style={{ display: "flex", gap: 8 }}>
                     <input
-                      className="fi"
-                      required
-                      maxLength={120}
-                      autoComplete="name"
-                      value={accountHolder}
-                      readOnly
-                      placeholder="Ad Soyad / Firma Unvanı"
-                    />
-                  </div>
-                  <div className="fg">
-                    <label>Talep Tutarı (₺) <span className="req">*</span></label>
-                    <input
+                      id="payout-amount"
                       className="fi"
                       type="number"
+                      inputMode="decimal"
                       required
-                      min={50}
+                      min={MIN_PAYOUT}
                       max={balance}
                       step="0.01"
                       placeholder="Miktar girin"
                       value={amount}
+                      disabled={Boolean(blocker)}
                       onChange={(e) => setAmount(e.target.value)}
                     />
-                    <small style={{ color: "var(--tx3)", fontSize: 11 }}>Ödenebilir bakiye: {tl(wallet.walletBalance)} (dönemsel hakedişi beklemeden erken talep)</small>
+                    <button type="button" className="btn btn-sec btn-sm" disabled={Boolean(blocker)} onClick={() => setAmount(balance.toFixed(2))}>
+                      Tümü
+                    </button>
                   </div>
-                  <div className="fg">
-                    <label>IBAN <span className="req">*</span></label>
-                    <input className="fi" required inputMode="text" autoComplete="off" value={iban} readOnly placeholder="TR00 0000 0000 0000 0000 0000 00" />
-                  </div>
-                  <div className="fg">
-                    <label>Not</label>
-                    <textarea className="fi" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="İsteğe bağlı not..." />
-                  </div>
-                  {error && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem" }}>{error}</p>}
-                  {success && <p aria-live="polite" style={{ color: "var(--ok)", fontSize: "0.85rem" }}>{success}</p>}
-                  <button className="btn btn-pr" type="submit" disabled={loading || balance < 50}>
-                    <i className="fas fa-paper-plane" /> {loading ? "Gönderiliyor..." : "Talep Gönder"}
-                  </button>
-                </form>
+                  <small style={{ color: "var(--tx3)", fontSize: 11 }}>Ödenebilir bakiye: {tl(wallet.walletBalance)}</small>
+                </div>
+                <div className="fg">
+                  <label htmlFor="payout-note">Not</label>
+                  <textarea id="payout-note" className="fi" rows={2} value={note} disabled={Boolean(blocker)} onChange={(e) => setNote(e.target.value)} placeholder="İsteğe bağlı not..." />
+                </div>
+                {error && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem" }}>{error}</p>}
+                {success && <p aria-live="polite" style={{ color: "var(--ok)", fontSize: "0.85rem" }}>{success}</p>}
+                <button className="btn btn-pr" type="submit" disabled={loading || Boolean(blocker)}>
+                  <i className="fas fa-paper-plane" /> {loading ? "Gönderiliyor..." : "Talep Gönder"}
+                </button>
+              </form>
             </div>
           </div>
 
           <div className="card">
             <div className="ch">
-              <h3><i className="fas fa-history" style={{ color: "var(--pr)" }} /> Ödeme Talepleri</h3>
+              <h3><i className="fas fa-history" style={{ color: "var(--pr)" }} /> Ödemeler</h3>
             </div>
             {payouts.length === 0 ? (
               <div className="empty" style={{ padding: 30 }}>
                 <i className="fas fa-file-invoice-dollar" />
-                <p>Ödeme talebi yok.</p>
+                <p>Henüz ödeme yok.</p>
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column" }}>
                 {payouts.map((p) => (
-                  <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 16px", borderBottom: "1px solid var(--br)" }}>
-                    <div>
-                      <div style={{ fontWeight: 700, color: "var(--ok)" }}>{tl(p.amount)}</div>
-                      <div style={{ fontSize: 11, color: "var(--tx3)" }}>
-                        {new Date(p.requestedAt).toLocaleDateString("tr-TR")}
-                        {p.periodKey ? " · Dönemsel hakediş" : " · Erken talep"}
-                        {p.deductedAmount && Number(p.deductedAmount) > 0 ? ` · ${tl(p.deductedAmount)} kesinti düşüldü` : ""}
+                  <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: "12px 16px", borderBottom: "1px solid var(--br)" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, color: p.status === "rejected" ? "var(--tx3)" : "var(--ok)", textDecoration: p.status === "rejected" ? "line-through" : undefined }}>
+                        {tl(p.amount)}
                       </div>
+                      <div style={{ fontSize: 11, color: "var(--tx3)" }}>
+                        {shortDate(p.requestedAt)}
+                        {p.automatic ? " · Otomatik dönem hakedişi" : " · Satıcı talebi"}
+                        {p.periodKey ? ` · ${periodLabel(p.periodKey)}` : ""}
+                        {p.deductedAmount && Number(p.deductedAmount) > 0 ? ` · ${tl(p.deductedAmount)} kesinti düşüldü` : ""}
+                        {p.status === "paid" && p.processedAt ? ` · ${shortDate(p.processedAt)} tarihinde ödendi` : ""}
+                      </div>
+                      {p.status === "rejected" && (
+                        <div style={{ fontSize: 11, color: "var(--er)" }}>
+                          Reddedildi{p.processedAt ? ` (${shortDate(p.processedAt)})` : ""}, tutar bakiyenize geri eklendi
+                          {p.rejectionReason ? <> · Gerekçe: {p.rejectionReason}</> : null}
+                        </div>
+                      )}
                     </div>
                     <span className={`st st-${STATUS_CLASS[p.status]}`}>{STATUS_LABEL[p.status]}</span>
                   </div>

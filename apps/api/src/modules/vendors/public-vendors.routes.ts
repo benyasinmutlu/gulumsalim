@@ -51,11 +51,13 @@ async function buildVendorSummary(vendor: PublicVendor, customerId?: number) {
     getVendorReviewSummary(vendor.id),
     getVendorQuestionCount(vendor.id),
   ]);
-  const { deliveredCount, refundedCount, ...vendorRest } = vendor;
+  const { deliveredCount, refundedCount, status, ...vendorRest } = vendor;
   // bkz. mağaza denetimi VB-7: iade edilen kalemler de paydaya girer.
   const successRate = computeVendorSuccessRate(deliveredCount, refundedCount);
   return {
     ...vendorRest,
+    // Satıcının kendi önizlemesi: mağaza henüz herkese açık değil.
+    ...(status !== "active" ? { ownerPreview: true, ownerPreviewStatus: status } : {}),
     isFollowing,
     reviewSummary,
     successRate,
@@ -92,7 +94,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
   // yanlışlıkla mağaza ziyareti sayılmaz.
   app.get("/vendors/:slug/summary", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
@@ -101,14 +103,15 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/vendors/:slug", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
+    const isOwner = request.session.vendorId === vendor.id;
 
     const query = storefrontQuerySchema.parse(request.query);
     const cursor = query.cursor ? decodeCursor(query.cursor) : null;
-    const rows = await listActiveProducts({ vendorId: vendor.id, cursor, limit: query.limit });
+    const rows = await listActiveProducts({ vendorId: vendor.id, cursor, limit: query.limit, includeInactiveVendor: isOwner && vendor.status !== "active" });
     const hasMore = rows.length > query.limit;
     const items = hasMore ? rows.slice(0, query.limit) : rows;
     const last = items[items.length - 1];
@@ -117,9 +120,13 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
     const vendorSummary = await buildVendorSummary(vendor, request.session.customerId);
 
     // bkz. catalog.routes.ts incrementProductViewCount ile aynı desen -
-    // sayfa yanıtını beklemeden, arka planda sessizce artırılır.
-    incrementVendorViewCount(vendor.id).catch(() => {});
-    recordContentEvent("vendor", vendor.id, "view").catch(() => {});
+    // sayfa yanıtını beklemeden, arka planda sessizce artırılır. Satıcının
+    // kendi mağazasına bakması (panel önizlemesi, "Mağazamı Gör") ziyaret
+    // sayılmaz; aksi halde panel her açılışta "Mağaza Ziyaretçisi"ni şişirir.
+    if (!isOwner) {
+      incrementVendorViewCount(vendor.id).catch(() => {});
+      recordContentEvent("vendor", vendor.id, "view").catch(() => {});
+    }
 
     return reply.send({
       vendor: vendorSummary,
@@ -134,7 +141,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
   // sekmesi - satıcının onaylanmış/aktif kampanya bannerları.
   app.get("/vendors/:slug/promo-banners", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
@@ -143,7 +150,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/vendors/:slug/reviews", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
@@ -233,7 +240,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/vendors/:slug/store-slides", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
@@ -242,7 +249,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/vendors/:slug/social-posts", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
@@ -255,7 +262,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
   // storefront bileşeni bölümü otomatik gizler.
   app.get("/vendors/:slug/favorites", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
@@ -265,7 +272,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/vendors/:slug/recently-viewed", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
@@ -277,7 +284,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/vendors/:slug/collections", async (request, reply) => {
     const { slug } = request.params as { slug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }
@@ -299,7 +306,7 @@ const publicVendorsRoutes: FastifyPluginAsync = async (app) => {
   // URL'inin karşılığı - tek bir koleksiyonun kendi ürün vitrini.
   app.get("/vendors/:slug/koleksiyon/:collectionSlug", async (request, reply) => {
     const { slug, collectionSlug } = request.params as { slug: string; collectionSlug: string };
-    const vendor = await findActiveVendorBySlugPublic(slug);
+    const vendor = await findActiveVendorBySlugPublic(slug, request.session.vendorId);
     if (!vendor) {
       return reply.status(404).send({ error: { message: "Mağaza bulunamadı" } });
     }

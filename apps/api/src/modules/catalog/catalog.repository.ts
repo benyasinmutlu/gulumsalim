@@ -167,6 +167,9 @@ interface ListProductsParams {
   condition?: "new_with_tags" | "new_without_tags" | "very_good" | "good" | "used";
   freeShipping?: boolean;
   vendorType?: "individual" | "business";
+  // Yalnız satıcının kendi mağaza önizlemesi (bkz. public-vendors.routes.ts):
+  // onay bekleyen/askıdaki mağazanın aktif ürünleri de listelenir.
+  includeInactiveVendor?: boolean;
   cursor?: Cursor | null;
   limit: number;
 }
@@ -210,7 +213,8 @@ export async function findTopViewedCategories(limit: number) {
 }
 
 function browseConditions(params: ListProductsParams) {
-  const conditions: SQL[] = [eq(products.status, "active"), eq(vendors.status, "active")];
+  const conditions: SQL[] = [eq(products.status, "active")];
+  if (!params.includeInactiveVendor) conditions.push(eq(vendors.status, "active"));
   if (params.categoryIds?.length) conditions.push(inArray(products.categoryId, params.categoryIds));
   if (params.vendorId !== undefined) conditions.push(Array.isArray(params.vendorId) ? inArray(products.vendorId, params.vendorId) : eq(products.vendorId, params.vendorId));
   // bkz. listeleme denetimi PL-13: kartta gösterilen etkin en düşük fiyata göre.

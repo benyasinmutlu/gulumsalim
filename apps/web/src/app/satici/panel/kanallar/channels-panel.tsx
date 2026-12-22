@@ -287,7 +287,7 @@ export default function ChannelsPanel() {
                     {pill(SYNC[l.syncStatus].bg, SYNC[l.syncStatus].fg, SYNC[l.syncStatus].label)}
                   </td>
                   <td data-label="Son Senkron" style={{ padding: "10px", borderBottom: "1px solid #f3f3f3", color: "#888" }}>
-                    {l.lastSyncedAt ? new Date(l.lastSyncedAt).toLocaleDateString("tr-TR") : "—"}
+                    {l.lastSyncedAt ? new Date(l.lastSyncedAt).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" }) : "—"}
                   </td>
                   <td style={{ padding: "10px", borderBottom: "1px solid #f3f3f3", textAlign: "right" }}>
                     <button

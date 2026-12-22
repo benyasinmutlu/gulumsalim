@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
 
@@ -250,5 +251,89 @@ describe.runIf(Boolean(integrationDatabaseUrl))("money rules integration", () =>
     await expect(cycle.createPeriodPayoutForVendor(vendorId, period, now)).rejects.toMatchObject({
       cause: { code: "23505", constraint: "uniq_vendor_payout_period" },
     });
+  });
+
+  // 0104: reddedilen talep dönemi kilitlemez. Otomatik tur aynı hesaba yeniden
+  // talep açmaz (15 dakikada bir aynı gerekçeyle reddedilmesin); satıcı elle
+  // talep edebilir ya da banka hesabını değiştirince otomatik tur yeniden dener.
+  it("frees the 15-day period after a rejection without re-sweeping the same account", async () => {
+    const adminPayouts = await import("../admin/admin-payouts.service");
+    const now = new Date("2027-02-03T09:00:00Z");
+    const period = cycle.payoutPeriodKey(now);
+    const iban = "TR330006100519786457841326";
+    await db.update(schema.vendors).set({ walletBalance: "600.00", bankAccountChangedAt: null }).where(eq(schema.vendors.id, vendorId));
+
+    const auto = await cycle.createPeriodPayoutForVendor(vendorId, period, now);
+    expect(auto).not.toBeNull();
+    expect(await cycle.isAutoPayoutBlocked(vendorId, period)).toBe(true);
+
+    await adminPayouts.rejectPayout(auto!.id, 1, "IBAN sahibi uyuşmuyor");
+    const [afterReject] = await db.select({ walletBalance: schema.vendors.walletBalance }).from(schema.vendors).where(eq(schema.vendors.id, vendorId));
+    expect(Number(afterReject!.walletBalance)).toBeCloseTo(Number(auto!.amount), 2);
+    expect(await cycle.isAutoPayoutBlocked(vendorId, period)).toBe(true);
+    const state = await cycle.getVendorPayoutPeriodState(vendorId, now);
+    expect(state).toMatchObject({ livePayout: null, rejectedPayout: { id: auto!.id, rejectionReason: "IBAN sahibi uyuşmuyor" }, autoPayoutPossible: false });
+
+    // Satıcı aynı dönemde elle talep edebilir; ikinci canlı talep yine engellenir.
+    const manual = await finance.requestPayout(vendorId, 100, iban, "Money Test Satıcı", undefined, now);
+    expect(manual.periodKey).toBe(period);
+    await expect(finance.requestPayout(vendorId, 50, iban, "Money Test Satıcı", undefined, now))
+      .rejects.toBeInstanceOf(finance.PayoutPeriodAlreadyRequestedError);
+    expect((await cycle.getVendorPayoutPeriodState(vendorId, now)).livePayout).toMatchObject({ id: manual.id, automatic: false });
+
+    // Red sonrası banka hesabı değişirse otomatik tur yeniden dener.
+    await adminPayouts.rejectPayout(manual.id, 1, "Dekont hatası");
+    expect(await cycle.isAutoPayoutBlocked(vendorId, period)).toBe(true);
+    await db.update(schema.vendors).set({ bankAccountChangedAt: new Date(Date.now() + 60_000) }).where(eq(schema.vendors.id, vendorId));
+    expect(await cycle.isAutoPayoutBlocked(vendorId, period)).toBe(false);
+    await db.update(schema.vendors).set({ bankAccountChangedAt: null }).where(eq(schema.vendors.id, vendorId));
+
+    const { rows } = await pool.query<{ indexdef: string }>("SELECT indexdef FROM pg_indexes WHERE indexname = 'uniq_vendor_payout_period'");
+    expect(rows[0]?.indexdef).toMatch(/WHERE \(status <> 'rejected'::payout_status\)/);
+  });
+
+  // 0104 veri düzeltmesi: normalize edilmemiş IBAN'lar yalnız sonuç geçerli
+  // bir TR IBAN'ı ise düzeltilir, güvenlik beklemesi başlatılmaz.
+  it("normalizes legacy IBANs in 0104 only when the result is a well-formed Turkish IBAN", async () => {
+    const migration = readFileSync(
+      new URL("../../../../../infra/postgres/migrations/0104_vendor_payout_rejected_period_iban_normalize.sql", import.meta.url),
+      "utf8",
+    );
+    const update = migration.split("--> statement-breakpoint").find((statement) => statement.includes('UPDATE "vendors"'));
+    expect(update).toBeDefined();
+    const legacy = [
+      { key: "spaced", iban: "tr33 0006 1005 1978 6457 8413 26", expected: "TR330006100519786457841326" },
+      { key: "nbsp", iban: "TR33\u00a00006\u00a01005\u00a01978\u00a06457\u00a08413\u00a026", expected: "TR330006100519786457841326" },
+      { key: "short", iban: "TR12 3456", expected: "TR12 3456" },
+      { key: "foreign", iban: "de89 3704 0044 0532 0130 00", expected: "de89 3704 0044 0532 0130 00" },
+    ];
+    const ids = new Map<string, number>();
+    for (const row of legacy) {
+      const [inserted] = await db
+        .insert(schema.vendors)
+        .values({
+          storeName: `IBAN ${row.key}`,
+          storeSlug: `iban-${row.key}-${suffix}`,
+          email: `iban-${row.key}-${suffix}@test.invalid`,
+          passwordHash: "test",
+          fullName: "IBAN Test",
+          status: "active",
+          bankIban: row.iban,
+          bankAccountHolder: "IBAN Test",
+        })
+        .returning({ id: schema.vendors.id });
+      ids.set(row.key, inserted!.id);
+    }
+    await pool.query(update!);
+    await pool.query(update!); // tekrar çalıştırmak güvenli
+    const rows = await db
+      .select({ id: schema.vendors.id, bankIban: schema.vendors.bankIban, bankAccountChangedAt: schema.vendors.bankAccountChangedAt })
+      .from(schema.vendors)
+      .where(inArray(schema.vendors.id, [...ids.values()]));
+    for (const row of legacy) {
+      const stored = rows.find((r) => r.id === ids.get(row.key))!;
+      expect(stored.bankIban, row.key).toBe(row.expected);
+      expect(stored.bankAccountChangedAt).toBeNull();
+    }
   });
 });

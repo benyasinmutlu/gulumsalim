@@ -1,15 +1,22 @@
 import { FastifyPluginAsync } from "fastify";
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, gte, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { orderItems, orders, products, vendorEarnings } from "../../db/schema/index";
 import { earningNotRefunded } from "./vendor-finance.repository";
+import { countedVendorSale, istanbulMonthStart, istanbulMonthsAgoStart, saleAtSql, saleMonthIstanbulSql } from "./vendor-sales-metrics";
+
+const REPORT_MONTHS = 6;
 
 const vendorReportsRoutes: FastifyPluginAsync = async (app) => {
   // vendor/reports.php'nin karşılığı: genel özet stat kartları + son 6 ay
   // ciro grafiği (eski 14-günlük tablo yerine boot.php'deki gerçek rapor).
+  // Satış tanımı panel Genel Bakış ile aynı (bkz. vendor-sales-metrics.ts):
+  // eskiden yalnız orders.status'a bakılıyordu; ödenmemiş/terk edilmiş
+  // siparişler ve iptal/iade edilen kalemler ciroya ve adede giriyordu.
   app.get("/vendor/reports", { preHandler: app.requireVendor }, async (request, reply) => {
     const vendorId = request.session.vendorId!;
-    const excludedStatuses: ("cancelled" | "refunded")[] = ["cancelled", "refunded"];
+    const now = new Date();
+    const sale = countedVendorSale(vendorId);
 
     const [summary] = await db
       .select({
@@ -20,7 +27,7 @@ const vendorReportsRoutes: FastifyPluginAsync = async (app) => {
       })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(and(eq(orderItems.vendorId, vendorId), notInArray(orders.status, excludedStatuses)));
+      .where(sale);
 
     const [netRow] = await db
       .select({ net: sql<string>`COALESCE(SUM(${vendorEarnings.netAmount}), 0)` })
@@ -33,31 +40,20 @@ const vendorReportsRoutes: FastifyPluginAsync = async (app) => {
       .select({ total: sql<string>`COALESCE(SUM(${orderItems.total}), 0)` })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(
-        and(
-          eq(orderItems.vendorId, vendorId),
-          notInArray(orders.status, excludedStatuses),
-          sql`date_trunc('month', ${orders.createdAt}) = date_trunc('month', now())`,
-        ),
-      );
+      // Bu ay: İstanbul takvim ayı (sunucu/DB saat diliminden bağımsız).
+      .where(and(sale, gte(saleAtSql, istanbulMonthStart(now))));
 
-    // Son 6 ay, aylık ciro (grafik için)
+    // Son 6 takvim ayı (bu ay dahil), aylık ciro (grafik için), İstanbul ayına göre.
     const monthlySales = await db
       .select({
-        month: sql<string>`to_char(${orders.createdAt}, 'YYYY-MM')`,
+        month: saleMonthIstanbulSql,
         total: sql<string>`COALESCE(SUM(${orderItems.total}), 0)`,
       })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(
-        and(
-          eq(orderItems.vendorId, vendorId),
-          notInArray(orders.status, excludedStatuses),
-          sql`${orders.createdAt} >= now() - interval '6 months'`,
-        ),
-      )
-      .groupBy(sql`to_char(${orders.createdAt}, 'YYYY-MM')`)
-      .orderBy(sql`to_char(${orders.createdAt}, 'YYYY-MM')`);
+      .where(and(sale, gte(saleAtSql, istanbulMonthsAgoStart(now, REPORT_MONTHS - 1))))
+      .groupBy(saleMonthIstanbulSql)
+      .orderBy(saleMonthIstanbulSql);
 
     // En çok satan 5 ürün (adet bazlı)
     const topProducts = await db
@@ -70,7 +66,7 @@ const vendorReportsRoutes: FastifyPluginAsync = async (app) => {
       .from(orderItems)
       .innerJoin(products, eq(orderItems.productId, products.id))
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(and(eq(orderItems.vendorId, vendorId), notInArray(orders.status, excludedStatuses)))
+      .where(sale)
       .groupBy(products.id, products.name)
       .orderBy(sql`SUM(${orderItems.quantity}) DESC`)
       .limit(5);

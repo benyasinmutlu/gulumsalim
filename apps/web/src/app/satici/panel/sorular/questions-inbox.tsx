@@ -135,7 +135,7 @@ export default function QuestionsInbox() {
                           <i className={`fas ${meta.icon}`} /> {meta.label}
                         </span>
                       )}
-                      <span style={{ fontSize: "12px", color: "var(--tx3)" }}>{new Date(q.createdAt).toLocaleDateString("tr-TR")}</span>
+                      <span style={{ fontSize: "12px", color: "var(--tx3)" }}>{new Date(q.createdAt).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" })}</span>
                     </div>
                   </div>
                   <p>{cls.maskedText}</p>

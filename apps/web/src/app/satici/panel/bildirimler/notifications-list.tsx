@@ -117,7 +117,7 @@ export default function NotificationsList() {
                 <div style={{ flex: 1 }}>
                   <strong style={{ fontSize: 13 }}>{n.title}</strong>
                   {n.message && <p style={{ fontSize: 12.5, color: "var(--tx2)" }}>{n.message}</p>}
-                  <span style={{ fontSize: 11, color: "var(--tx3)" }}>{new Date(n.createdAt).toLocaleString("tr-TR")}</span>
+                  <span style={{ fontSize: 11, color: "var(--tx3)" }}>{new Date(n.createdAt).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" })}</span>
                 </div>
               </div>
             );

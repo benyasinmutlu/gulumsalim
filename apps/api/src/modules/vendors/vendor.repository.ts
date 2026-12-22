@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { orderItems, orderRefunds, products, vendorFeedSources, vendorFollowers, vendorReviews, vendors } from "../../db/schema/index";
 import { outer } from "../../lib/sql-helpers";
@@ -51,10 +51,17 @@ export async function listActiveVendors() {
       desc(vendors.id));
 }
 
-export async function findActiveVendorBySlugPublic(slug: string) {
+// ownerVendorId: oturumdaki satıcı kendi mağazasına bakıyorsa (panel
+// önizlemesi, "Mağazamı Gör") onay bekleyen/askıdaki mağaza da döner; başka
+// herkes için yalnız aktif mağaza. Yasaklı/kapalı mağaza sahibine de açılmaz.
+export async function findActiveVendorBySlugPublic(slug: string, ownerVendorId?: number) {
+  const visible = ownerVendorId
+    ? or(eq(vendors.status, "active"), and(eq(vendors.id, ownerVendorId), inArray(vendors.status, ["pending", "suspended"])))
+    : eq(vendors.status, "active");
   const [row] = await db
     .select({
       id: vendors.id,
+      status: vendors.status,
       storeName: vendors.storeName,
       storeSlug: vendors.storeSlug,
       logo: vendors.logo,
@@ -95,7 +102,7 @@ export async function findActiveVendorBySlugPublic(slug: string) {
       ),
     })
     .from(vendors)
-    .where(and(eq(vendors.storeSlug, slug), eq(vendors.status, "active")))
+    .where(and(eq(vendors.storeSlug, slug), visible))
     .limit(1);
   return row ?? null;
 }
@@ -173,6 +180,27 @@ export async function findVendorBySlug(slug: string) {
 export async function findVendorById(id: number) {
   const [row] = await db.select().from(vendors).where(eq(vendors.id, id)).limit(1);
   return row ?? null;
+}
+
+// Yasaklı (banned) bir hesabın hiç onaylanıp onaylanmadığı: admin panelinde
+// bekleyen başvuru "Yasakla" ile reddedilir ve ayrı bir "reddedildi" durumu
+// yoktur. Onay izi: üyelik onayı bildirimi, admin denetim kaydındaki
+// approve/activate, ya da satış geçmişi. Bireysel satıcı açılışta onaylıdır.
+// Yalnız yasaklı hesabın giriş denemesinde (doğru şifreyle) okunur.
+export async function wasVendorEverApproved(vendorId: number): Promise<boolean> {
+  const [row] = await db
+    .select({
+      approved: sql<boolean>`(
+        ${vendors.vendorType} = 'individual'
+        OR EXISTS (SELECT 1 FROM "vendor_notifications" vn WHERE vn.vendor_id = ${vendors.id} AND vn.type = 'membership_approved')
+        OR EXISTS (SELECT 1 FROM "admin_audit_log" al WHERE al.entity_type = 'vendor' AND al.entity_id = ${vendors.id} AND al.action IN ('approve', 'activate'))
+        OR EXISTS (SELECT 1 FROM "order_items" oi WHERE oi.vendor_id = ${vendors.id})
+      )`,
+    })
+    .from(vendors)
+    .where(eq(vendors.id, vendorId))
+    .limit(1);
+  return row?.approved === true;
 }
 
 export async function findVendorAccessStatus(id: number) {

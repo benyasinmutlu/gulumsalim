@@ -8,6 +8,13 @@ import { formErrorMessage, slugify, slugifyDraft } from "../vendor-form-helpers"
 
 const VENDOR_CONSENT_SLUGS = ["satici-uyelik-sozlesmesi", "satici-komisyon-politikasi", "yasakli-urunler-politikasi", "kvkk"];
 
+// API ile aynı kural (bkz. checkout.schemas.ts turkishPhoneSchema): cep ya da
+// sabit hat, +90/0 önekli veya öneksiz; boşluk, tire, nokta, parantez serbest.
+const PHONE_ERROR = "Geçerli bir telefon numarası girin (ör. 0532 123 45 67 veya 0212 123 45 67)";
+function isValidTurkishPhone(value: string) {
+  return /^(?:\+?90|0)?[2-58]\d{9}$/.test(value.trim().replace(/[\s\-().]/g, ""));
+}
+
 export default function VendorRegisterForm() {
   const [storeName, setStoreName] = useState("");
   const [storeSlug, setStoreSlug] = useState("");
@@ -40,6 +47,10 @@ export default function VendorRegisterForm() {
         setError("Mağaza adı ve adresi en az iki karakter olmalı.");
         return;
       }
+      if (!isValidTurkishPhone(phone)) {
+        setError(PHONE_ERROR);
+        return;
+      }
       setError(null);
       setStep(2);
       requestAnimationFrame(() => document.getElementById("business-email")?.focus());
@@ -70,6 +81,10 @@ export default function VendorRegisterForm() {
       setError("Ad soyad en az 2 karakter olmalıdır");
       return;
     }
+    if (!isValidTurkishPhone(phone)) {
+      setError(PHONE_ERROR);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -77,7 +92,7 @@ export default function VendorRegisterForm() {
         storeName,
         storeSlug: normalizedSlug,
         fullName,
-        phone: phone || undefined,
+        phone: phone.trim(),
         email,
         password,
         taxId,
@@ -151,9 +166,11 @@ export default function VendorRegisterForm() {
           </div>
         </div>
         <div className="ga-fg">
-          <label htmlFor="business-phone">Telefon</label>
+          <label htmlFor="business-phone">
+            Telefon <span className="req">*</span>
+          </label>
           <div className="ga-input-wrap">
-            <input id="business-phone" autoComplete="tel"  className="ga-input" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <input id="business-phone" autoComplete="tel" className="ga-input" type="tel" inputMode="tel" required maxLength={25} placeholder="0532 123 45 67" value={phone} onChange={(e) => setPhone(e.target.value)} />
           </div>
         </div>
       </div>
