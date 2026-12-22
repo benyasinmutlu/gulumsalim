@@ -475,8 +475,34 @@ export interface VendorProduct {
   widthCm?: string | null;
   heightCm?: string | null;
   lengthCm?: string | null;
+  sizeChart?: Record<string, { bust?: number; waist?: number; hip?: number }> | null;
   createdAt: string;
   updatedAt: string;
+}
+
+// bkz. satıcı paneli denetimi I4: GET /vendor/products?page=... yanıtı.
+export interface VendorProductPage {
+  items: VendorProduct[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<VendorProduct["status"] | "all", number>;
+}
+
+// GET /vendor/products/picker - açılır listeler için hafif ürün satırı.
+export interface VendorProductPickerItem {
+  id: number;
+  name: string;
+  status: VendorProduct["status"];
+  hasVariants: boolean;
+  primaryImageUrl: string | null;
+}
+
+// POST /vendor/products/bulk-status yanıtı (ürün bazında sonuç).
+export interface VendorBulkStatusResult {
+  results: { id: number; name?: string; ok: boolean; status?: VendorProduct["status"]; message?: string }[];
+  updated: number;
+  failed: number;
 }
 
 // bkz. API vendor-products.review.ts: bireysel satıcıda onaylanmış ürünün

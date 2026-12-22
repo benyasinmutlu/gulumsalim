@@ -1,7 +1,7 @@
 import ContinueListing from "./continue-listing";
 import Link from "next/link";
 import { apiFetchJson } from "@/lib/api";
-import type { VendorDashboardData, VendorProfile, VendorProduct } from "@/lib/types";
+import type { VendorDashboardData, VendorProfile, VendorProductPage } from "@/lib/types";
 import { OrderStatusPieChart, SalesLineChart } from "@/components/dashboard-charts";
 import PeriodChangeBadge from "@/components/period-change-badge";
 
@@ -45,12 +45,15 @@ export default async function VendorDashboardPage() {
   const [dashboard, profile, products, unread] = await Promise.all([
     getDashboard(),
     apiFetchJson<VendorProfile>("/vendor/auth/me").catch(() => null),
-    apiFetchJson<VendorProduct[]>("/vendor/products").catch(() => null),
+    // bkz. satıcı paneli denetimi I4: tüm ürünleri indirmek yerine yalnız en
+    // son güncellenen taslak + taslak sayısı.
+    apiFetchJson<VendorProductPage>("/vendor/products?status=draft&sort=updated&page=1&pageSize=1").catch(() => null),
     apiFetchJson<{ messages: number }>("/vendor/unread-summary").catch(() => null),
   ]);
 
   const { stats, recentOrders, salesTimeSeries, orderStatusBreakdown, periodComparison } = dashboard ?? EMPTY;
-  const drafts = products?.filter((p) => p.status === "draft").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const latestDraftId = products?.items[0]?.id;
+  const draftCount = products?.total;
   const individual = profile?.vendorType === "individual";
 
   // bkz. kullanıcı isteği: "vergi/tckn no'su email'i telefon no'su adresi
@@ -72,7 +75,7 @@ export default async function VendorDashboardPage() {
         <div className="card-body">
           <div className="vendor-work-actions">
             <Link href="/satici/panel/urunler/yeni" className="btn btn-pr">{individual ? "Ürün Sat" : "Ürün ekle"}</Link>
-            {individual && profile && <ContinueListing vendorId={profile.id} draftId={drafts?.[0]?.id} />}
+            {individual && profile && <ContinueListing vendorId={profile.id} draftId={latestDraftId} />}
           </div>
           <div className="vendor-work-links">
             <Link href="/satici/panel/siparisler?status=processing">Gönderim bekleyen siparişler</Link>
@@ -85,7 +88,7 @@ export default async function VendorDashboardPage() {
               <Link href="/yardim">Yardım ve destek</Link>
             </>}
             {!individual && <Link href="/satici/panel/urunler?stock=low">Azalan stok{dashboard ? ` · ${stats.lowStockCount}` : ""}</Link>}
-            <Link href="/satici/panel/urunler?status=draft">Taslaklar{drafts ? ` · ${drafts.length}` : ""}</Link>
+            <Link href="/satici/panel/urunler?status=draft">Taslaklar{draftCount !== undefined ? ` · ${draftCount}` : ""}</Link>
           </div>
           {(!dashboard || !products || !unread) && <p role="alert">Bazı panel bilgileri yüklenemedi. Sayfayı yenileyip tekrar deneyin.</p>}
         </div>

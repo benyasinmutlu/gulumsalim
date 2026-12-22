@@ -121,9 +121,12 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
   const submission = useRef(false);
   const savedProduct = useRef<VendorProduct | null>(null);
   const [savedDraftId, setSavedDraftId] = useState<number | null>(null);
-  const [savedPhotos, setSavedPhotos] = useState<Set<File>>(() => new Set());
   const uploadedPhotos = useRef(new Map<File, number>());
   const uploadedExtras = useRef(new Set<File>());
+  // bkz. satıcı paneli denetimi I8: sunucuya yüklenmiş kusur fotoğrafı - değiştirilir
+  // ya da kusur işareti kaldırılırsa sunucudaki eski fotoğraf silinir.
+  const uploadedDefect = useRef<{ file: File; id: number } | null>(null);
+  const [removingPhoto, setRemovingPhoto] = useState<File | null>(null);
 
   useEffect(() => {
     if (!isIndividual) return;
@@ -244,12 +247,28 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
     });
   }
 
-  function removeImage(index: number) {
-    setImages((prev) => {
-      const target = prev[index];
-      if (target) URL.revokeObjectURL(target.url);
-      return prev.filter((_, i) => i !== index);
-    });
+  // bkz. satıcı paneli denetimi I8: taslağa önceden yüklenmiş fotoğraf da
+  // silinebilir (önceden "Sil" düğmesi kilitliydi; 8 fotoğraf yüklenip biri
+  // hatalıysa sihirbazdan çıkış yoktu). Sunucudaki kopya önce silinir.
+  async function removeImage(index: number) {
+    const target = images[index];
+    if (!target) return;
+    const uploadedId = uploadedPhotos.current.get(target.file);
+    if (uploadedId !== undefined && savedProduct.current) {
+      setRemovingPhoto(target.file);
+      setPhotoError("");
+      try {
+        await mutateJson(`/vendor/products/${savedProduct.current.id}/images/${uploadedId}`, "DELETE");
+      } catch (err) {
+        setPhotoError(err instanceof ClientApiError ? err.message : "Fotoğraf silinemedi, tekrar deneyin.");
+        return;
+      } finally {
+        setRemovingPhoto(null);
+      }
+      uploadedPhotos.current.delete(target.file);
+    }
+    URL.revokeObjectURL(target.url);
+    setImages((prev) => prev.filter((image) => image.file !== target.file));
   }
 
   function handleNameChange(value: string) {
@@ -520,7 +539,6 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
         try {
           const uploaded = await uploadFile<{ id: number }>(`/vendor/products/${product.id}/images`, images[i].file);
           uploadedPhotos.current.set(images[i].file, uploaded.id);
-          setSavedPhotos((files) => new Set(files).add(images[i].file));
         } catch {
           setupFailures.push(`${i + 1}. ürün görseli`);
         }
@@ -539,11 +557,19 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
       // bkz. denetim raporu madde 2: kusur fotoğrafı, genel görsel yükleme
       // ucuna isDefectPhoto=true sorgu parametresiyle gönderilir (bkz.
       // vendor-products.routes.ts) - ayrı bir endpoint gerekmedi.
-      if (hasDefect && defectPhoto && !uploadedExtras.current.has(defectPhoto.file)) {
+      if (uploadedDefect.current && (!hasDefect || uploadedDefect.current.file !== defectPhoto?.file)) {
+        try {
+          await mutateJson(`/vendor/products/${product.id}/images/${uploadedDefect.current.id}`, "DELETE");
+          uploadedDefect.current = null;
+        } catch {
+          setupFailures.push("eski kusur fotoğrafının silinmesi");
+        }
+      }
+      if (hasDefect && defectPhoto && uploadedDefect.current?.file !== defectPhoto.file) {
         setUploadStatus("Kusur fotoğrafı yükleniyor...");
         try {
-          await uploadFile(`/vendor/products/${product.id}/images?isDefectPhoto=true`, defectPhoto.file);
-          uploadedExtras.current.add(defectPhoto.file);
+          const uploaded = await uploadFile<{ id: number }>(`/vendor/products/${product.id}/images?isDefectPhoto=true`, defectPhoto.file);
+          uploadedDefect.current = { file: defectPhoto.file, id: uploaded.id };
         } catch {
           setupFailures.push("kusur fotoğrafı");
         }
@@ -626,7 +652,9 @@ export default function NewProductForm({ vendorId }: { vendorId: number }) {
               <div className="product-photo-actions">
                 <button type="button" className="btn btn-sec btn-sm" disabled={loading || i === 0} aria-label={`${i + 1}. fotoğrafı sola taşı`} onClick={() => moveImage(i, i - 1)}>←</button>
                 <button type="button" className="btn btn-sec btn-sm" disabled={loading || i === images.length - 1} aria-label={`${i + 1}. fotoğrafı sağa taşı`} onClick={() => moveImage(i, i + 1)}>→</button>
-                <button type="button" className="btn btn-danger btn-sm" aria-label={`${i + 1}. fotoğrafı kaldır`} disabled={loading || savedPhotos.has(img.file)} onClick={() => removeImage(i)}>Sil</button>
+                <button type="button" className="btn btn-danger btn-sm" aria-label={`${i + 1}. fotoğrafı kaldır`} disabled={loading || removingPhoto !== null} onClick={() => void removeImage(i)}>
+                  {removingPhoto === img.file ? "…" : "Sil"}
+                </button>
               </div>
             </div>
           ))}
