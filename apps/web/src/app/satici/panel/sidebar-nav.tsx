@@ -51,7 +51,8 @@ export default function VendorSidebarNav() {
       )}
       <Link href="/satici/panel/siparisler" className={active("/satici/panel/siparisler")}>
         <i className="fas fa-shopping-bag nav-icon" /> Siparişler
-        <UnreadBadge kind="pendingOrders" />
+        <UnreadBadge kind="pendingOrders" title="Hazırlanmayı bekleyen sipariş" />
+        <UnreadBadge kind="refundRequests" title="Yanıt bekleyen iade talebi" tone="warn" />
       </Link>
       <Link href="/satici/panel/mesajlar" className={active("/satici/panel/mesajlar")}>
         <i className="fas fa-envelope nav-icon" /> Mesajlar

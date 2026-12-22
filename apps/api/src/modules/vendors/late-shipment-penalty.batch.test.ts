@@ -106,11 +106,11 @@ describe("applyLateShipmentPenalties paging", () => {
     const kabul = (date: string) => [{ sequence: 1, statusId: null, description: "KABUL EDİLDİ", location: "ANKARA", date }];
     database.state.pages = [[
       // PTT Salı kabul etti, satıcı hiç işlemedi: zamanında.
-      { ...row(1, monday, null), shipmentProvider: "ptt", providerEvents: kabul("08/12/2026 16:30") },
+      { ...row(1, monday, null), shipmentProvider: "ptt", providerEvents: kabul("08/12/2026 16:30"), inPttPackage: true },
       // PTT Salı kabul etti, satıcı Perşembe işledi: zamanında.
-      { ...row(2, monday, ist("2026-12-10T11:00:00")), shipmentProvider: "ptt", providerEvents: kabul("08/12/2026 16:30") },
+      { ...row(2, monday, ist("2026-12-10T11:00:00")), shipmentProvider: "ptt", providerEvents: kabul("08/12/2026 16:30"), inPttPackage: true },
       // PTT de geç kabul etti: geç.
-      { ...row(3, monday, null), shipmentProvider: "ptt", providerEvents: kabul("10/12/2026 09:00") },
+      { ...row(3, monday, null), shipmentProvider: "ptt", providerEvents: kabul("10/12/2026 09:00"), inPttPackage: true },
       // PTT dışı, hiç kargolanmadı: geç.
       { ...row(4, monday, null), shipmentProvider: null, providerEvents: [] },
     ]];
@@ -120,6 +120,16 @@ describe("applyLateShipmentPenalties paging", () => {
     const join = query.find((c) => c.method === "leftJoin");
     expect(join).toBeDefined();
     expect(dialect.sqlToQuery(join!.args[1] as never).sql).toBe('"shipments"."id" = "order_items"."shipment_id"');
+  });
+
+  it("ignores the PTT acceptance time for an item that is not in the PTT package (split order)", async () => {
+    const monday = ist("2026-12-07T10:00:00");
+    const kabul = [{ sequence: 1, statusId: null, description: "KABUL EDİLDİ", location: "ANKARA", date: "08/12/2026 16:30" }];
+    database.state.pages = [[
+      // Aynı gönderinin PTT kabulü bu kalemi kapsamıyor; kalem hiç kargolanmadı: geç.
+      { ...row(5, monday, null), shipmentProvider: "ptt", providerEvents: kabul, inPttPackage: false },
+    ]];
+    expect(await applyLateShipmentPenalties(now, 10)).toEqual({ checked: 1, applied: 1 });
   });
 
   it("stops after an empty page following a full one", async () => {

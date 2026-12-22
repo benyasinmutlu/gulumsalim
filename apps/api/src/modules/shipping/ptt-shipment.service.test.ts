@@ -63,7 +63,14 @@ vi.mock("../vendors/delivery-confirmation", () => ({ deliverPttShipmentItems }))
 import { orderItems, shipments } from "../../db/schema/index";
 import { PttError, type PttTrackingResult } from "./ptt.client";
 import { PTT_PENDING_TIMEOUT_MS, PTT_RETURN_MESSAGE } from "./ptt-rules";
-import { pollPttTrackingBatch, PttShipmentBusyError, refreshPttShipment, registerPttShipment } from "./ptt-shipment.service";
+import {
+  pollPttTrackingBatch,
+  PttShipmentBusyError,
+  PttShipmentValidationError,
+  refreshPttShipment,
+  registerPttShipment,
+  releasePttRegistrationIfUnused,
+} from "./ptt-shipment.service";
 
 const dialect = new PgDialect();
 const NOW = new Date("2026-12-22T12:00:00.000Z");
@@ -314,6 +321,11 @@ describe("PTT ön kaydı varken başka kargoyla gönderim", () => {
 describe("PTT kaydı", () => {
   const pkg = { weightGrams: 850 };
 
+  beforeEach(() => {
+    // Gönderinin hazırlanmayı bekleyen kalemi (PTT paketine girecek).
+    db.items = [{ id: 1, vendorStatus: "processing" }];
+  });
+
   it("HTTP 500 SOAP fault (kesin red) gönderiyi yeniden denenebilir yapar", async () => {
     db.shipment = shipmentRow({ provider: null, providerStatus: "not_registered", providerReference: null, providerFileName: null, providerAttemptCount: 0 });
     ptt.registerShipment.mockRejectedValue(new PttError("SorguException: Alici il adi bulunamadi", "PTT_SOAP_FAULT"));
@@ -406,5 +418,64 @@ describe("PTT takip turu", () => {
     db.shipment = shipmentRow({ providerStatus: "registration_pending", providerRegisteredAt: new Date(NOW.getTime() - 60_000) });
     ptt.trackByReference.mockResolvedValue(tracking());
     expect(await pollPttTrackingBatch(25, NOW)).toEqual({ checked: 1, failed: 0, waiting: 1, authError: null });
+  });
+});
+
+describe("bölünmüş sipariş: PTT paketi seçimi (satıcı denetimi I3)", () => {
+  const pkg = { weightGrams: 850 };
+
+  it("yalnız seçilen kalemleri PTT paketine yazar", async () => {
+    db.shipment = shipmentRow({ provider: null, providerStatus: "not_registered", providerReference: null, providerFileName: null, providerAttemptCount: 0 });
+    db.items = [{ id: 1, vendorStatus: "processing" }, { id: 2, vendorStatus: "pending" }];
+    ptt.registerShipment.mockResolvedValue({ barcode: "2750365698456", code: 1, description: "Başarılı" });
+    await registerPttShipment(7, 1, pkg, [2]);
+    const itemUpdates = db.updates.filter((update) => update.table === orderItems);
+    expect(itemUpdates[0]!.values).toEqual({ inPttPackage: false });
+    expect(itemUpdates[1]!.values).toEqual({ inPttPackage: true });
+    expect(dialect.sqlToQuery(argOf(itemUpdates[1]!.calls, "where") as never).params).toContain(2);
+    // Barkod yalnız paketteki kalemlere yazılır.
+    const barcodeWrite = itemUpdates.find((update) => update.values.trackingNumber === "2750365698456")!;
+    expect(dialect.sqlToQuery(argOf(barcodeWrite.calls, "where") as never).sql).toContain(`"order_items"."in_ptt_package" = $`);
+  });
+
+  it("hazırlanmayı beklemeyen bir kalemi pakete almaz ve PTT'ye gitmez", async () => {
+    db.shipment = shipmentRow({ provider: null, providerStatus: "not_registered", providerReference: null, providerFileName: null, providerAttemptCount: 0 });
+    db.items = [{ id: 1, vendorStatus: "processing" }];
+    await expect(registerPttShipment(7, 1, pkg, [99])).rejects.toBeInstanceOf(PttShipmentValidationError);
+    expect(ptt.registerShipment).not.toHaveBeenCalled();
+    expect(shipmentUpdates().some((values) => values.providerStatus === "registering")).toBe(false);
+  });
+
+  it("paketteki bütün kalemler iptal edilince ön kaydı PTT'den siler", async () => {
+    const registered = shipmentRow({ providerStatus: "registered", status: "cancelled" });
+    db.candidates = [registered];
+    db.shipment = registered;
+    db.items = [
+      { vendorStatus: "cancelled", trackingCarrier: "PTT Kargo", trackingNumber: "2750365698456", inPttPackage: true },
+      { vendorStatus: "pending", trackingCarrier: null, trackingNumber: null, inPttPackage: false },
+    ];
+    ptt.deleteByReference.mockResolvedValue({ code: 1, description: "Silindi", deleted: true });
+    expect(await releasePttRegistrationIfUnused(1)).toBe(true);
+    expect(ptt.deleteByReference).toHaveBeenCalledWith("GS1_OLD_FILE", "GST1");
+    expect(db.shipment!.providerStatus).toBe("cancelled");
+  });
+
+  it("paket kalemi hâlâ hazırlanıyorsa ön kayda dokunmaz", async () => {
+    const registered = shipmentRow({ providerStatus: "registered" });
+    db.candidates = [registered];
+    db.shipment = registered;
+    db.items = [
+      { vendorStatus: "cancelled", trackingCarrier: null, trackingNumber: null, inPttPackage: true },
+      { vendorStatus: "processing", trackingCarrier: null, trackingNumber: null, inPttPackage: true },
+    ];
+    expect(await releasePttRegistrationIfUnused(1)).toBe(false);
+    expect(ptt.deleteByReference).not.toHaveBeenCalled();
+  });
+
+  it("silinemeyen ön kaydı iptal edilmiş gönderide de takip turuna alır", async () => {
+    db.candidates = [];
+    await pollPttTrackingBatch(25, NOW);
+    const where = dialect.sqlToQuery(argOf(db.selects[0]!, "where") as never);
+    expect(where.params).toEqual(expect.arrayContaining(["cancelled", "registered"]));
   });
 });

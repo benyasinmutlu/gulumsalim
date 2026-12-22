@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
 import { PttError } from "./ptt.client";
+import { pttErrorForSeller } from "./ptt-rules";
 import {
   PttNotConfiguredError,
   PttShipmentBusyError,
@@ -22,6 +23,9 @@ const packageSchema = z.object({
 }, { message: "Paket ölçüsü girilecekse en, boy ve yükseklik birlikte girilmeli" });
 const registerBody = z.object({
   package: packageSchema.optional(),
+  // Bölünmüş sipariş: PTT paketine girecek kalemler (verilmezse hazırlanmayı
+  // bekleyen tüm kalemler; bkz. registerPttShipment).
+  orderItemIds: z.array(z.number().int().positive()).min(1).max(100).optional(),
 });
 
 function sendError(reply: FastifyReply, error: unknown) {
@@ -33,7 +37,8 @@ function sendError(reply: FastifyReply, error: unknown) {
     if (error.code === "PTT_AUTH_FAILED") {
       reply.log.error({ code: error.code, message: error.message }, "PTT servisi kimlik bilgilerini reddetti; PTT_CUSTOMER_ID / PTT_PASSWORD kontrol edilmeli");
     }
-    return reply.status(error.retryable ? 503 : 422).send({ error: { message: error.message, code: error.code } });
+    // Satıcıya ham PTT kodu/İngilizce SOAP metni yerine ne yapacağını anlatan Türkçe metin.
+    return reply.status(error.retryable ? 503 : 422).send({ error: { message: pttErrorForSeller(`${error.code}: ${error.message}`), code: error.code } });
   }
   throw error;
 }
@@ -48,7 +53,7 @@ const pttShippingRoutes: FastifyPluginAsync = async (app) => {
       const { id } = shipmentParams.parse(request.params);
       const body = registerBody.parse(request.body ?? {});
       try {
-        return reply.send(await registerPttShipment(request.session.vendorId!, id, body.package));
+        return reply.send(await registerPttShipment(request.session.vendorId!, id, body.package, body.orderItemIds));
       } catch (error) {
         return sendError(reply, error);
       }

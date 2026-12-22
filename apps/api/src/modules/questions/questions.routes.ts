@@ -3,6 +3,7 @@ import { findActiveProductIdBySlug } from "../catalog/catalog.repository";
 import {
   findQuestionForProduct,
   insertQuestion,
+  notifyVendorOfQuestion,
   listAnsweredQuestions,
   listQuestionsByCustomer,
   toggleQuestionHelpful,
@@ -55,6 +56,9 @@ const questionsRoutes: FastifyPluginAsync = async (app) => {
       }
       const { question } = createQuestionSchema.parse(request.body);
       const row = await insertQuestion(product.id, request.session.customerId!, question);
+      await notifyVendorOfQuestion(product.id).catch((err) => {
+        request.log.warn({ err, productId: product.id }, "Satıcıya yeni soru bildirimi yazılamadı");
+      });
       return reply.status(201).send(row);
     },
   );

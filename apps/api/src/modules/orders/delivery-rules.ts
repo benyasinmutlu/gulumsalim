@@ -31,13 +31,19 @@ export function isPttCarrierName(carrier: string | null | undefined): boolean {
 // müşteri onayı / N günlük otomatik onayla teslim edilir. PTT gönderiyi
 // kabul ettikten sonra ("tracking"/"delivered") PTT kaydı belirleyicidir.
 // itemCarrier verilmezse (eski çağrılar) PTT bekleme kuralı korunur.
+// inPttPackage === false: kalem gönderinin PTT kaydına (paketine) hiç dahil
+// edilmedi ya da başka kargoyla gönderildi (bkz. 0102 order_items.in_ptt_package):
+// PTT kaydı kabul edilmiş olsa bile bu kalem diğer kargolar gibi teslim edilir;
+// aksi halde PTT paketinde olmayan kalem sonsuza dek "Kargoda" kalırdı.
 export function isPttTrackedShipment(
   provider: string | null | undefined,
   providerStatus: string | null | undefined,
   itemCarrier?: string | null,
+  inPttPackage?: boolean | null,
 ): boolean {
   if (provider !== "ptt" || typeof providerStatus !== "string") return false;
   if (!(PTT_TRACKED_PROVIDER_STATUSES as readonly string[]).includes(providerStatus)) return false;
+  if (inPttPackage === false) return false;
   if (providerStatus === "registered" && itemCarrier && !isPttCarrierName(itemCarrier)) return false;
   return true;
 }
@@ -49,8 +55,9 @@ export function deliveryModeOf(
   provider: string | null | undefined,
   providerStatus: string | null | undefined,
   itemCarrier?: string | null,
+  inPttPackage?: boolean | null,
 ): DeliveryMode {
-  return isPttTrackedShipment(provider, providerStatus, itemCarrier) ? "ptt" : "customer_or_auto";
+  return isPttTrackedShipment(provider, providerStatus, itemCarrier, inPttPackage) ? "ptt" : "customer_or_auto";
 }
 
 export const PTT_DELIVERY_AUTOMATIC_MESSAGE =
@@ -67,10 +74,11 @@ export function isCustomerDeliveryConfirmable(input: {
   shipmentProvider: string | null;
   shipmentProviderStatus: string | null;
   trackingCarrier?: string | null;
+  inPttPackage?: boolean | null;
 }): boolean {
   return input.paymentStatus === "paid"
     && input.vendorStatus === "shipped"
-    && !isPttTrackedShipment(input.shipmentProvider, input.shipmentProviderStatus, input.trackingCarrier);
+    && !isPttTrackedShipment(input.shipmentProvider, input.shipmentProviderStatus, input.trackingCarrier, input.inPttPackage);
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;

@@ -11,6 +11,7 @@ import { confirmDeliveryByAdmin, DeliveryItemNotFoundError, DeliveryNotAllowedEr
 import { recordAdminAction } from "./admin-audit.repository";
 import { createNotification } from "../notifications/notifications.repository";
 import { notifyCustomerItemCancelled } from "../orders/cancellation-notifications";
+import { releasePttRegistrationIfUnused } from "../shipping/ptt-shipment.service";
 
 export const PTT_MANUAL_CANCEL_WARNING =
   "Bu kalemin gönderisi için PTT ön kabulü oluşturulmuş. Kalem iptal edildi; PTT ön kabulünü PTT tarafında elle iptal etmeyi unutmayın.";
@@ -38,7 +39,7 @@ const adminOrdersRoutes: FastifyPluginAsync = async (app) => {
         throw err;
       }
 
-      const { item, orderNumber, customerId, pttProviderStatus, refundAmount, shippingRefundAmount } = result;
+      const { item, orderNumber, customerId, pttProviderStatus, pttReleaseShipmentId, refundAmount, shippingRefundAmount } = result;
       // Denetim kaydı bilerek beklenir (bkz. admin-audit.repository.ts); iptal
       // zaten commit edildiği için yazılamazsa yanıt bozulmaz, hata loglanır.
       try {
@@ -80,9 +81,19 @@ const adminOrdersRoutes: FastifyPluginAsync = async (app) => {
         }
       });
 
+      // bkz. satıcı denetimi I3: paketteki son kalem iptal edildiyse PTT ön
+      // kaydı (registered, henüz kabul edilmemiş) PTT'den silinir; silinemezse
+      // takip turu yeniden dener ve yönetici elle iptal uyarısını görür.
+      let released = false;
+      if (pttReleaseShipmentId) {
+        released = await releasePttRegistrationIfUnused(pttReleaseShipmentId).catch((err) => {
+          request.log.warn({ err, shipmentId: pttReleaseShipmentId }, "Admin iptali sonrası PTT ön kaydı silinemedi");
+          return false;
+        });
+      }
       return reply.send({
         item: { id: item.id, vendorStatus: item.vendorStatus, cancelledAt: item.cancelledAt },
-        warning: pttProviderStatus ? PTT_MANUAL_CANCEL_WARNING : null,
+        warning: pttProviderStatus && !released ? PTT_MANUAL_CANCEL_WARNING : null,
       });
     },
   );
@@ -126,8 +137,8 @@ const adminOrdersRoutes: FastifyPluginAsync = async (app) => {
   );
 
   app.get("/admin/orders", { preHandler: app.requireAdmin }, async (request, reply) => {
-    const { status } = orderListQuerySchema.parse(request.query);
-    return reply.send(await listAllOrders(status));
+    const { status, attention } = orderListQuerySchema.parse(request.query);
+    return reply.send(await listAllOrders(status, attention));
   });
 
   app.get("/admin/orders/:id", { preHandler: app.requireAdmin }, async (request, reply) => {

@@ -70,6 +70,42 @@ export async function countRefundsByStatus() {
   return Object.fromEntries(rows.map((r) => [r.status, Number(r.count)]));
 }
 
+// Satıcının bu kadar gündür yanıtlamadığı müşteri iade talebi yöneticiye
+// "satıcı yanıt vermiyor" olarak gösterilir (admin rozeti + liste vurgusu).
+export const STALE_VENDOR_REFUND_DAYS = 3;
+
+export function staleVendorRefundCutoff(now = new Date()): Date {
+  return new Date(now.getTime() - STALE_VENDOR_REFUND_DAYS * 24 * 60 * 60 * 1000);
+}
+
+export class RefundDecisionNotAllowedError extends Error {}
+
+// bkz. satıcı denetimi C1 (2026-12-22): satıcı askıda/yanıt vermiyorsa müşteri
+// iade talebi sonsuza dek "beklemede" kalıyordu. Yönetici, karar bekleyen
+// (pending) bir MÜŞTERİ talebini satıcı adına gerekçeyle onaylar/reddeder;
+// gerekçe admin_note'a, kim yaptığı denetim günlüğüne yazılır (route).
+// Sonraki adımlar (müşteri iade kargosu, satıcının teslim alması, para iadesi)
+// değişmez.
+export async function decideRefundOnVendorBehalf(refundId: number, decision: "approved" | "rejected", reason: string) {
+  const [row] = await db
+    .update(orderRefunds)
+    .set({ status: decision, adminNote: reason, processedAt: new Date() })
+    .where(and(eq(orderRefunds.id, refundId), eq(orderRefunds.status, "pending"), eq(orderRefunds.source, "customer")))
+    .returning();
+  if (row) return row;
+  const [existing] = await db
+    .select({ status: orderRefunds.status, source: orderRefunds.source })
+    .from(orderRefunds)
+    .where(eq(orderRefunds.id, refundId))
+    .limit(1);
+  if (!existing) throw new RefundNotFoundError();
+  throw new RefundDecisionNotAllowedError(
+    existing.source !== "customer"
+      ? "Bu kayıt bir iptal iadesidir; onay/red kararı gerekmez."
+      : "Bu talep için zaten karar verilmiş.",
+  );
+}
+
 // releaseRefund'ın (bkz. admin-refunds.service.ts) iyzico çağrısından ÖNCE
 // ihtiyaç duyduğu bilgiler - dış API isteği bir DB transaction'ının İÇİNDE
 // yapılmamalı (bağlantıyı ağ round-trip'i boyunca kilitli tutar, bkz.

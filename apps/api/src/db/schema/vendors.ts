@@ -162,6 +162,8 @@ export const customerVendorMessages = pgTable("customer_vendor_messages", {
   sender: customerMessageSenderEnum("sender").notNull(),
   message: text("message").notNull(),
   isRead: boolean("is_read").notNull().default(false),
+  // Satıcı konuşmayı sildiğinde yalnız kendi görünümünden gizlenir; müşterinin kopyası kalır.
+  hiddenForVendor: boolean("hidden_for_vendor").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
   threadIdx: index("idx_customer_vendor_messages_thread").on(table.vendorId, table.customerId, table.createdAt),

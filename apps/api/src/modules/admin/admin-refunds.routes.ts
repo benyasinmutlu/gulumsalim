@@ -1,8 +1,9 @@
 import { FastifyPluginAsync } from "fastify";
 import { recordAdminAction } from "./admin-audit.repository";
-import { confirmRefundReleaseAfterProviderCheck, countRefundsByStatus, listRefunds, resetRefundReleaseClaim, InvalidRefundAmountError, MissingPaymentInfoError, RefundNotFoundError, InvalidRefundStateError } from "./admin-refunds.repository";
+import { confirmRefundReleaseAfterProviderCheck, countRefundsByStatus, decideRefundOnVendorBehalf, listRefunds, RefundDecisionNotAllowedError, resetRefundReleaseClaim, InvalidRefundAmountError, MissingPaymentInfoError, RefundNotFoundError, InvalidRefundStateError } from "./admin-refunds.repository";
 import { RefundApiError, releaseRefund, releaseShippingRefund } from "./admin-refunds.service";
-import { refundIdParamsSchema, refundListQuerySchema, refundReconcileSchema, shippingRefundListQuerySchema } from "./admin-refunds.schemas";
+import { adminRefundDecisionSchema, refundIdParamsSchema, refundListQuerySchema, refundReconcileSchema, shippingRefundListQuerySchema } from "./admin-refunds.schemas";
+import { notifyCustomerRefundDecision, notifyVendorAdminRefundDecision } from "../orders/refund-notifications";
 import {
   confirmShippingRefundAfterProviderCheck,
   InvalidShippingRefundStateError,
@@ -22,6 +23,47 @@ const adminRefundsRoutes: FastifyPluginAsync = async (app) => {
     const { status } = refundListQuerySchema.parse(request.query);
     const [items, counts] = await Promise.all([listRefunds(status), countRefundsByStatus()]);
     return reply.send({ items, counts });
+  });
+
+  // bkz. satıcı denetimi C1: satıcı askıda ya da yanıt vermiyorsa yönetici,
+  // karar bekleyen müşteri iade talebini satıcı adına gerekçeyle onaylar/
+  // reddeder. Denetim günlüğüne yazılır; müşteri ve satıcı bilgilendirilir.
+  app.post("/admin/refunds/:id/decide", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {
+    const { id } = refundIdParamsSchema.parse(request.params);
+    const { action, reason } = adminRefundDecisionSchema.parse(request.body);
+    const decision = action === "approve" ? "approved" : "rejected";
+    let row: Awaited<ReturnType<typeof decideRefundOnVendorBehalf>>;
+    try {
+      row = await decideRefundOnVendorBehalf(id, decision, reason);
+    } catch (err) {
+      if (err instanceof RefundNotFoundError) {
+        return reply.status(404).send({ error: { message: "İade talebi bulunamadı" } });
+      }
+      if (err instanceof RefundDecisionNotAllowedError) {
+        return reply.status(409).send({ error: { message: err.message } });
+      }
+      throw err;
+    }
+    try {
+      await recordAdminAction(
+        request.session.adminId!,
+        decision === "approved" ? "refund_approve_on_behalf" : "refund_reject_on_behalf",
+        "refund",
+        id,
+        `#${id} numaralı iade talebi satıcı adına ${decision === "approved" ? "onaylandı" : "reddedildi"}. Gerekçe: ${reason}`,
+      );
+    } catch (err) {
+      request.log.error({ err, refundId: id }, "Satıcı adına iade kararı denetim günlüğüne yazılamadı");
+    }
+    void Promise.allSettled([
+      notifyCustomerRefundDecision({ customerId: row.customerId, decision, decidedBy: "admin", note: reason }),
+      notifyVendorAdminRefundDecision(id, decision, reason),
+    ]).then((results) => {
+      for (const failed of results.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {
+        request.log.warn({ err: failed.reason, refundId: id }, "Satıcı adına iade kararı bildirilemedi");
+      }
+    });
+    return reply.send(row);
   });
 
   app.post("/admin/refunds/:id/release", { preHandler: [app.requireAdmin, app.csrfProtection] }, async (request, reply) => {

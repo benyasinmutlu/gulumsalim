@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import Link from "next/link";
 import { apiFetchJson } from "@/lib/api";
 import type { VendorProfile } from "@/lib/types";
 import VendorLogoutButton from "./logout-button";
@@ -6,6 +7,7 @@ import VendorMobileNav from "./vendor-mobile-nav";
 import VendorSidebarNav from "./sidebar-nav";
 import VendorSidebarToggle from "./sidebar-toggle";
 import { VendorTypeProvider } from "./vendor-type-context";
+import { UnreadSummaryProvider } from "./unread-summary-context";
 import "./satici.css";
 
 async function getVendor(): Promise<VendorProfile | null> {
@@ -35,6 +37,7 @@ export default async function VendorPanelLayout({ children }: { children: React.
 
   return (
     <VendorTypeProvider vendorType={vendor.vendorType}>
+      <UnreadSummaryProvider>
       <aside className="sidebar" id="vendorSidebar">
         <div className="sidebar-logo">
           <div className="logo-icon">
@@ -98,14 +101,16 @@ export default async function VendorPanelLayout({ children }: { children: React.
             <div className="alert alert-er">
               <i className="fas fa-triangle-exclamation" /> Mağazanız şu anda askıya alınmış durumda, ürünleriniz
               sitede görünmüyor. Panel kısıtlı modda: ödenmiş siparişlerinizi kargolayabilir, iade taleplerini
-              yanıtlayabilir ve bilgilerinizi görüntüleyebilirsiniz; ürün, mağaza ve ödeme işlemleri kapalıdır.
-              Ayrıntılar için destek ekibimizle iletişime geçin.
+              ve müşteri mesajlarını yanıtlayabilir, ürün sorularını cevaplayabilir ve bilgilerinizi görüntüleyebilirsiniz;
+              ürün, mağaza ve ödeme işlemleri kapalıdır. Ayrıntılar için{" "}
+              <Link href="/satici/panel/mesajlar?tab=admin">Yönetimle Mesajlaşma</Link> bölümünden destek ekibimize yazın.
             </div>
           )}
           {children}
         </div>
       </main>
       {isIndividual && <VendorMobileNav />}
+      </UnreadSummaryProvider>
     </VendorTypeProvider>
   );
 }

@@ -94,6 +94,10 @@ vi.mock("./vendor-orders.repository", () => ({
   findVendorOrderItem: mocks.findVendorOrderItem,
   findPaidOrderItemForAction: mocks.findPaidOrderItemForAction,
   updateVendorOrderItemStatus: vi.fn(),
+  correctVendorOrderItemTracking: vi.fn(),
+  countVendorOrders: vi.fn(),
+  findVendorOrderItemDto: vi.fn(),
+  TrackingCorrectionNotAllowedError: class extends Error {},
   ShipmentProviderRegisteredError: class extends Error {},
   getInvoiceRecipient: vi.fn(),
   decideVendorRefund: vi.fn(),
@@ -119,6 +123,8 @@ vi.mock("../accounting/accounting-outbox.repository", () => ({
 vi.mock("../notifications/customer-notifications.repository", () => ({ createCustomerNotification: mocks.createCustomerNotification }));
 vi.mock("../auth/auth.repository", () => ({ findCustomerById: vi.fn().mockResolvedValue(null) }));
 vi.mock("../orders/cancellation-notifications", () => ({ notifyCustomerItemCancelled: vi.fn() }));
+vi.mock("../shipping/ptt-shipment.service", () => ({ releasePttRegistrationIfUnused: vi.fn().mockResolvedValue(false) }));
+vi.mock("../notifications/notifications.repository", () => ({ createNotification: vi.fn() }));
 
 import { lockOrderRow, recomputeOrderStatus } from "../orders/order.repository";
 import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
@@ -271,6 +277,17 @@ describe("PTT teslimi", () => {
     expect(payload.deliveredAt).toBe("2026-12-09T11:35:00.000Z");
   });
 
+  it("yalnız PTT paketindeki ve başka kargoyla gönderilmemiş kalemleri seçer (bölünmüş sipariş)", async () => {
+    fake.state.itemStatus.set(26, "shipped");
+    fake.state.selectResults.push([{ provider: "ptt", providerStatus: "delivered", providerEvents: events }], [{ id: 26, vendorStatus: "shipped" }]);
+    await deliverPttShipmentItems(900, events, new Date("2026-12-15T09:00:00Z"));
+    const where = fake.state.queries[1]!.find((call) => call.method === "where")!;
+    const query = dialect.sqlToQuery(where.args[0] as never);
+    expect(query.sql).toContain(`"order_items"."in_ptt_package" = $`);
+    expect(query.sql).toContain(`"order_items"."tracking_carrier" ILIKE '%ptt%'`);
+    expect(query.params).toEqual(expect.arrayContaining([true, "pending", "processing"]));
+  });
+
   it("PTT henüz teslim etmediyse kalemlere dokunmaz", async () => {
     fake.state.selectResults.push([{ provider: "ptt", providerStatus: "tracking", providerEvents: [] }]);
     expect(await deliverPttShipmentItems(900, [])).toEqual({ delivered: 0, skipped: 0 });
@@ -304,6 +321,13 @@ describe("müşterinin 'Teslim aldım' onayı", () => {
     mocks.findPaidOrderItemForAction.mockResolvedValueOnce(item(33, { shipmentProvider: "ptt", shipmentProviderStatus: "tracking", trackingCarrier: "Aras Kargo" }));
     await expect(confirmDeliveryByCustomer("GS-33", 33)).rejects.toThrow(/PTT/);
     expect(fake.state.transactions).toBe(0);
+  });
+
+  it("PTT paketine girmemiş kalemi PTT gönderiyi taşırken de teslim alabilir", async () => {
+    fake.state.itemStatus.set(36, "shipped");
+    mocks.findPaidOrderItemForAction.mockResolvedValueOnce(item(36, { shipmentProvider: "ptt", shipmentProviderStatus: "tracking", trackingCarrier: "Aras Kargo", inPttPackage: false }));
+    const updated = await confirmDeliveryByCustomer("GS-36", 36);
+    expect(updated.vendorStatus).toBe("delivered");
   });
 
   it("PTT ön kaydı kabul edilmeden başka kargoyla gönderilen kalemi teslim alabilir", async () => {
@@ -347,6 +371,8 @@ describe("otomatik teslim", () => {
     expect(query.params).toEqual(expect.arrayContaining(["registered", "tracking", "delivered"]));
     // PTT ön kaydı (registered) varken başka kargoyla gönderilen kalem otomatik onaya girer.
     expect(query.sql).toContain("\"order_items\".\"tracking_carrier\" NOT ILIKE '%ptt%'");
+    // PTT paketine girmemiş kalem (bölünmüş sipariş) PTT teslimini beklemez.
+    expect(query.sql).toContain("\"order_items\".\"in_ptt_package\" = $");
     const cutoff = query.params.find((p) => p instanceof Date || (typeof p === "string" && p.startsWith("2026-12-05")));
     expect(cutoff instanceof Date ? cutoff.toISOString() : cutoff).toMatch(/^2026-12-05T09:00:00/);
   });

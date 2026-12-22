@@ -210,3 +210,19 @@ describe("PTT'nin paketi teslim aldığı an", () => {
     expect(pttHandoverDate(null, now)).toBeNull();
   });
 });
+
+describe("PTT paketine girmemiş kalem (bölünmüş sipariş, 0102)", () => {
+  it("PTT gönderiyi taşısa da PTT ile takip edilmez; müşteri onaylar ya da otomatik teslim edilir", () => {
+    expect(isPttTrackedShipment("ptt", "tracking", "Aras Kargo", false)).toBe(false);
+    expect(isPttTrackedShipment("ptt", "tracking", "Aras Kargo", true)).toBe(true);
+    expect(isPttTrackedShipment("ptt", "tracking", "Aras Kargo")).toBe(true);
+    expect(isCustomerDeliveryConfirmable({
+      paymentStatus: "paid",
+      vendorStatus: "shipped",
+      shipmentProvider: "ptt",
+      shipmentProviderStatus: "delivered",
+      trackingCarrier: "Aras Kargo",
+      inPttPackage: false,
+    })).toBe(true);
+  });
+});

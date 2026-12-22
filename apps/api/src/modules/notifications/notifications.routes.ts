@@ -7,7 +7,7 @@ import {
 } from "./notifications.repository";
 import { countUnreadForVendor } from "../messaging/messaging.repository";
 import { countUnreadCustomerMessagesForVendor } from "../messaging/customer-messaging.repository";
-import { countPendingVendorOrders } from "../vendors/vendor-orders.repository";
+import { countPendingVendorOrders, countVendorRefundsNeedingAction } from "../vendors/vendor-orders.repository";
 import { z } from "zod";
 
 const notificationIdParamsSchema = z.object({ id: z.coerce.number().int().positive() });
@@ -21,13 +21,25 @@ const notificationsRoutes: FastifyPluginAsync = async (app) => {
   // birden döner, satıcı paneli her sayfa geçişinde iki ayrı çağrı yapmasın.
   app.get("/vendor/unread-summary", { preHandler: app.requireVendor }, async (request, reply) => {
     const vendorId = request.session.vendorId!;
-    const [notifications, adminMessages, customerMessages, pendingOrders] = await Promise.all([
+    const [notifications, adminMessages, customerMessages, pendingOrders, refundRequests] = await Promise.all([
       countUnreadNotifications(vendorId),
       countUnreadForVendor(vendorId),
       countUnreadCustomerMessagesForVendor(vendorId),
       countPendingVendorOrders(vendorId),
+      countVendorRefundsNeedingAction(vendorId),
     ]);
-    return reply.send({ notifications, messages: adminMessages + customerMessages, pendingOrders });
+    // messages = iki sekmenin toplamı (sidebar rozeti); sekme sayaçları ve
+    // doğru sekmeye yönlendirme için ayrı ayrı da döner. refundRequests:
+    // satıcının karar vermesi (pending) ya da kargolanan iadeyi teslim alması
+    // (approved + iade kargosu girilmiş) beklenen müşteri iade talepleri.
+    return reply.send({
+      notifications,
+      messages: adminMessages + customerMessages,
+      adminMessages,
+      customerMessages,
+      pendingOrders,
+      refundRequests,
+    });
   });
 
   app.patch(

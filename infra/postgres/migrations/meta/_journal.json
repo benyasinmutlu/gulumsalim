@@ -652,6 +652,13 @@
       "when": 1797352967057,
       "tag": "0101_payment_basket_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1797962615895,
+      "tag": "0102_vendor_orders_messaging_fixes",
+      "breakpoints": true
     }
   ]
 }

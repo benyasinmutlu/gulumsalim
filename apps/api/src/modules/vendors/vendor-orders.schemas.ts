@@ -1,18 +1,26 @@
 import { z } from "zod";
 import { CONTACT_INFO_MESSAGE, containsContactInfo } from "../../lib/contact-info-detector";
+import { VENDOR_ORDER_FILTERS, VENDOR_ORDER_MAX_PAGE_SIZE, VENDOR_ORDER_PAGE_SIZE } from "./vendor-orders.list";
 
 const optionalQueryText = z.preprocess(
   (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
   z.string().trim().max(100).optional(),
 );
 
+// GET /vendor/orders: sunucu tarafı filtre + arama + sayfalama (bkz.
+// vendor-orders.list.ts VENDOR_ORDER_FILTERS). Filtre yoksa "Tümü".
 export const orderListQuerySchema = z.object({
   search: optionalQueryText,
   status: z.preprocess(
     (value) => (value === "" ? undefined : value),
-    z.enum(["pending", "processing", "shipped", "delivered", "cancelled", "refunded"]).optional(),
+    z.enum(VENDOR_ORDER_FILTERS).optional(),
   ),
   sort: z.preprocess((value) => (value === "" || value == null ? "newest" : value), z.enum(["newest", "oldest"])),
+  page: z.preprocess((value) => (value === "" || value == null ? 1 : value), z.coerce.number().int().min(1).max(100_000)),
+  pageSize: z.preprocess(
+    (value) => (value === "" || value == null ? VENDOR_ORDER_PAGE_SIZE : value),
+    z.coerce.number().int().min(1).max(VENDOR_ORDER_MAX_PAGE_SIZE),
+  ),
 });
 
 // bkz. kullanıcı isteği: "satıcı takip kodunu sisteme girecek hem müşteri
@@ -24,13 +32,22 @@ export const orderListQuerySchema = z.object({
 export const updateOrderItemStatusSchema = z
   .object({
     status: z.enum(["processing", "shipped", "delivered", "cancelled"]),
-    trackingCarrier: z.string().min(1).max(60).optional(),
-    trackingNumber: z.string().min(1).max(100).optional(),
+    trackingCarrier: z.string().trim().min(1).max(60).optional(),
+    trackingNumber: z.string().trim().min(1).max(100).optional(),
+    // PTT ön kaydı olan kalemi başka kargoyla gönderirken "PTT kaydınız
+    // silinecek" onayı (bkz. vendor-orders.service.ts PttReleaseConfirmationRequiredError).
+    confirmPttRelease: z.boolean().optional(),
   })
   .refine((data) => data.status !== "shipped" || (data.trackingCarrier && data.trackingNumber), {
     message: "Kargoya verildi olarak işaretlemek için kargo firması ve takip numarası gerekli",
     path: ["trackingNumber"],
   });
+
+// bkz. satıcı denetimi I1: kargodaki kalemin takip bilgisinin düzeltilmesi.
+export const correctTrackingSchema = z.object({
+  trackingCarrier: z.string().trim().min(1, "Kargo firması gerekli").max(60),
+  trackingNumber: z.string().trim().min(1, "Takip numarası gerekli").max(100),
+});
 
 export const orderItemIdParamsSchema = z.object({
   id: z.coerce.number().int().positive(),

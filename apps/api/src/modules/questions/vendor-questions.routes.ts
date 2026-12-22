@@ -1,5 +1,5 @@
 import { FastifyPluginAsync } from "fastify";
-import { answerQuestion, findQuestionOwnedByVendor, listVendorQuestions } from "./questions.repository";
+import { answerQuestion, findQuestionOwnedByVendor, listVendorQuestions, notifyCustomerQuestionAnswered } from "./questions.repository";
 import { answerQuestionSchema, questionIdParamsSchema } from "./questions.schemas";
 
 // Satıcının kendi ürünlerine gelen tüm soruları (cevaplı/cevapsız) tek
@@ -11,6 +11,9 @@ const vendorQuestionsRoutes: FastifyPluginAsync = async (app) => {
     return reply.send(await listVendorQuestions(request.session.vendorId!));
   });
 
+  // Cevaplama ve cevabı düzeltme aynı uçtur. bkz. satıcı denetimi I5: askıdaki
+  // satıcı da kendi ürününe gelen soruyu cevaplayabilir (allowlist). İlk
+  // cevapta müşteri bilgilendirilir (en-iyi-çaba; cevap zaten kaydedildi).
   app.patch(
     "/vendor/questions/:id",
     { preHandler: [app.requireVendor, app.csrfProtection] },
@@ -22,7 +25,12 @@ const vendorQuestionsRoutes: FastifyPluginAsync = async (app) => {
       }
       const { answer } = answerQuestionSchema.parse(request.body);
       await answerQuestion(id, answer);
-      return reply.send({ ok: true });
+      if (!owned.answer) {
+        await notifyCustomerQuestionAnswered(owned).catch((err) => {
+          request.log.warn({ err, questionId: id }, "Müşteriye soru cevabı bildirimi yazılamadı");
+        });
+      }
+      return reply.send({ ok: true, edited: Boolean(owned.answer) });
     },
   );
 };
