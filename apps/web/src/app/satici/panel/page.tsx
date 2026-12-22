@@ -191,7 +191,9 @@ export default async function VendorDashboardPage() {
         </Link>
       </div>
 
-      <div className="row2" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 20, marginBottom: 20 }}>
+      {/* Sütunlar satici.css .dash-chart-row'da: satır içi gridTemplateColumns
+          telefondaki tek sütun kuralını eziyordu (grafikler taşıyordu). */}
+      <div className="row2 dash-chart-row">
         <div className="card" style={{ minWidth: 0 }}>
           <div className="ch">
             <h3><i className="fas fa-chart-line" /> Son 30 Gün Satış</h3>
@@ -240,7 +242,7 @@ export default async function VendorDashboardPage() {
                     <td data-label="Ürün">{o.productNameSnapshot}</td>
                     <td data-label="Tutar">{tl(o.total)}</td>
                     <td data-label="Durum">{STATUS_LABEL[o.vendorStatus] ?? o.vendorStatus}</td>
-                    <td data-label="Tarih" style={{ fontSize: "0.85rem" }}>{new Date(o.createdAt).toLocaleDateString("tr-TR")}</td>
+                    <td data-label="Tarih" style={{ fontSize: "0.85rem" }}>{new Date(o.createdAt).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" })}</td>
                   </tr>
                 ))}
               </tbody>

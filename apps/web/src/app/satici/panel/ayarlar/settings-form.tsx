@@ -288,7 +288,7 @@ export default function SettingsForm() {
                   E-posta Doğrulama Kodu <span className="req">*</span>
                 </label>
                 <div style={{ display: "flex", gap: 8 }}>
-                  <input id="bank-email-otp" className="fi" inputMode="numeric" maxLength={6} pattern="d{6}" required={bankDetailsChanged} value={bankEmailOtp} onChange={(e) => setBankEmailOtp(e.target.value.replace(/D/g, ""))} autoComplete="one-time-code" />
+                  <input id="bank-email-otp" className="fi" inputMode="numeric" maxLength={6} pattern="\d{6}" required={bankDetailsChanged} value={bankEmailOtp} onChange={(e) => setBankEmailOtp(e.target.value.replace(/\D/g, ""))} autoComplete="one-time-code" />
                   <button type="button" className="btn" onClick={requestBankOtp} disabled={otpSending}>
                     {otpSending ? "Gönderiliyor..." : "Kod Gönder"}
                   </button>

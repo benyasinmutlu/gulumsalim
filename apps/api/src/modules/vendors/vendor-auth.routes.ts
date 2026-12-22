@@ -24,6 +24,7 @@ import {
   resetVendorPasswordWithToken,
   SlugInUseError,
   updateVendorAccount,
+  VendorApplicationRejectedError,
   VendorBannedError,
   VendorClosedError,
   VendorHasOpenOrdersError,
@@ -35,6 +36,7 @@ import {
   WrongCurrentPasswordError,
   BankAccountOwnerMismatchError,
   BankAccountConfirmationError,
+  InvalidIbanError,
   InvalidTcknError,
   InvalidTaxIdFormatError,
   lockedLegalIdentityFields,
@@ -140,7 +142,10 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
         return reply.status(401).send({ error: { message: "E-posta veya şifre hatalı" } });
       }
       if (err instanceof VendorBannedError) {
-        return reply.status(403).send({ error: { message: "Bu satıcı hesabı yasaklanmış" } });
+        return reply.status(403).send({ error: { code: "vendor_banned", message: "Bu satıcı hesabı yasaklanmıştır. Ayrıntılı bilgi için destek ekibimizle iletişime geçin." } });
+      }
+      if (err instanceof VendorApplicationRejectedError) {
+        return reply.status(403).send({ error: { code: "application_rejected", message: "Satıcı başvurunuz onaylanmadı. Ayrıntılı bilgi için destek ekibimizle iletişime geçin." } });
       }
       if (err instanceof VendorClosedError) {
         return reply.status(403).send({ error: { message: "Bu satıcı hesabı kapatılmış" } });
@@ -230,15 +235,13 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
     }
   });
 
+  // Yalnız POST + CSRF. GET /vendor/auth/logout kaldırıldı: oturum çerezi
+  // SameSite=None olduğu için başka bir sitedeki <img src> satıcıyı zorla
+  // çıkışa atabiliyordu (bkz. mağaza UI denetimi VU-26; panel logout-button.tsx
+  // zaten POST kullanıyor).
   app.post("/vendor/auth/logout", { preHandler: app.csrfProtection }, async (request, reply) => {
     await request.session.regenerate(["cart", "customerId", "adminId", "adminMfaVerified"]);
     return reply.send({ ok: true });
-  });
-
-  // bkz. auth.routes.ts /auth/logout - düz link tabanlı, JS'e bağımlı değil.
-  app.get("/vendor/auth/logout", async (request, reply) => {
-    await request.session.regenerate(["cart", "customerId", "adminId", "adminMfaVerified"]);
-    return reply.redirect("/satici/giris");
   });
 
   app.get("/vendor/auth/me", { preHandler: app.requireVendor }, async (request, reply) => {
@@ -289,6 +292,9 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
       if (err instanceof BankAccountOwnerMismatchError) {
         return reply.status(400).send({ error: { code: "bank_owner_mismatch", message: "Bireysel satıcı IBAN hesap sahibi, üyelikteki ad soyadla eşleşmelidir" } });
       }
+      if (err instanceof InvalidIbanError) {
+        return reply.status(400).send({ error: { code: "invalid_iban", message: "Geçerli bir Türkiye IBAN'ı giriniz" } });
+      }
       if (err instanceof BankAccountConfirmationError) {
         return reply.status(400).send({ error: { code: "bank_ownership_confirmation_required", message: "Banka hesabının size ait olduğunu onaylamalısınız" } });
       }
@@ -334,8 +340,12 @@ const vendorAuthRoutes: FastifyPluginAsync = async (app) => {
         });
       }
       if (err instanceof VendorHasWithdrawableBalanceError) {
+        const amount = Number(err.payable).toLocaleString("tr-TR", { minimumFractionDigits: 2 });
         return reply.status(409).send({
-          error: { message: "Hesabınızda çekilebilir bakiye var. Hesabınızı kapatmadan önce Finans sayfasından ödeme talebi oluşturun." },
+          error: {
+            code: "withdrawable_balance",
+            message: `Hesabınızda ${amount} ₺ ödenebilir bakiye var. Bakiye 15 günlük ödeme döneminde otomatik olarak ödeme talebine dönüşür (Finans sayfasından kendiniz de talep edebilirsiniz); ödeme yapıldıktan sonra hesabınızı kapatabilirsiniz.`,
+          },
         });
       }
       if (err instanceof VendorNotFoundError) {

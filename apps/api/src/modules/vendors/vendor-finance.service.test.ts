@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // requestPayout'un dönem anahtarı ve benzersizlik ihlali eşlemesi. Gerçek
 // rollback davranışı money-rules.integration.test.ts'de doğrulanır.
@@ -47,7 +47,7 @@ vi.mock("./vendor-adjustments", () => ({
   linkSettledAdjustmentsToPayoutTx: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { PayoutPeriodAlreadyRequestedError, requestPayout } from "./vendor-finance.service";
+import { BankAccountMismatchError, PayoutPeriodAlreadyRequestedError, requestPayout } from "./vendor-finance.service";
 
 const iban = "TR330006100519786457841326";
 
@@ -80,5 +80,27 @@ describe("requestPayout period guard", () => {
     const result = requestPayout(5, 100, iban, "Test Satıcı", undefined, new Date("2026-12-03T09:00:00Z"));
     await expect(result).rejects.not.toBeInstanceOf(PayoutPeriodAlreadyRequestedError);
     await expect(result).rejects.toThrow("Failed query");
+  });
+});
+
+// 0104 öncesi boşluklu/küçük harfle kaydedilmiş IBAN: formdan gelen normalize
+// değerle karşılaştırma eskiden 409 (bank_account_mismatch) veriyordu.
+describe("requestPayout with a legacy stored IBAN", () => {
+  const original = { ...database.state.vendorRow };
+  afterEach(() => {
+    database.state.vendorRow = { ...original };
+  });
+
+  it("compares normalized values on both sides and stores the normalized IBAN", async () => {
+    database.state.vendorRow = { ...original, bankIban: "tr33 0006 1005 1978 6457 8413 26", bankAccountHolder: "Test Satıcı " };
+    await requestPayout(5, 100, iban, "Test Satıcı", undefined, new Date("2026-12-03T09:00:00Z"));
+    expect(database.state.insertedValues[0]).toMatchObject({ iban, accountHolder: "Test Satıcı" });
+  });
+
+  it("still refuses a different account", async () => {
+    database.state.vendorRow = { ...original, bankIban: "tr33 0006 1005 1978 6457 8413 26" };
+    await expect(requestPayout(5, 100, "TR280001009999901234567890", "Test Satıcı", undefined, new Date("2026-12-03T09:00:00Z")))
+      .rejects.toBeInstanceOf(BankAccountMismatchError);
+    expect(database.state.insertedValues).toHaveLength(0);
   });
 });

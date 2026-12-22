@@ -652,6 +652,13 @@
       "when": 1797352967057,
       "tag": "0101_payment_basket_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1797963031827,
+      "tag": "0104_vendor_payout_rejected_period_iban_normalize",
+      "breakpoints": true
     }
   ]
 }

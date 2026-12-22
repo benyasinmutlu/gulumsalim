@@ -72,6 +72,19 @@ export default function StoreLayoutForm({ onSaved }: Props) {
     setDragIndex(null);
   }
 
+  // Dokunmatik ekranlarda HTML5 sürükle-bırak çalışmaz; yukarı/aşağı
+  // düğmeleri telefonda da (ve klavyeyle) sıralamayı mümkün kılar.
+  function move(index: number, delta: -1 | 1) {
+    setSections((prev) => {
+      if (!prev) return prev;
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[index], next[target]] = [next[target]!, next[index]!];
+      return next;
+    });
+  }
+
   async function handleSave() {
     if (!sections) return;
     setSaving(true);
@@ -95,7 +108,8 @@ export default function StoreLayoutForm({ onSaved }: Props) {
       </div>
       <div className="card-body">
         <p style={{ fontSize: "0.85rem", color: "var(--tx3)", marginBottom: 16 }}>
-          Mağaza profil sayfanızda bölümlerin sırasını ve görünürlüğünü ayarlayın.
+          Mağaza profil sayfanızda bölümlerin sırasını ve görünürlüğünü ayarlayın. Sıralamak için satırı sürükleyin ya da
+          ok düğmelerini kullanın.
         </p>
         {sections === null ? (
           error ? (
@@ -129,8 +143,32 @@ export default function StoreLayoutForm({ onSaved }: Props) {
                   borderTop: dragOverIndex === i && dragIndex !== null && dragIndex !== i ? "2px solid var(--pr)" : "2px solid transparent",
                 }}
               >
-                <i className="fas fa-grip-vertical" style={{ color: "var(--tx3)" }} />
-                <span style={{ flex: 1 }}>{SECTION_LABEL[s.type]}</span>
+                <i className="fas fa-grip-vertical" style={{ color: "var(--tx3)" }} aria-hidden="true" />
+                <span style={{ flex: 1, minWidth: 0 }}>{SECTION_LABEL[s.type]}</span>
+                <div style={{ display: "flex", gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    style={{ width: 40 }}
+                    aria-label={`${SECTION_LABEL[s.type]} bölümünü yukarı taşı`}
+                    title="Yukarı taşı"
+                    disabled={i === 0}
+                    onClick={() => move(i, -1)}
+                  >
+                    <i className="fas fa-arrow-up" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    style={{ width: 40 }}
+                    aria-label={`${SECTION_LABEL[s.type]} bölümünü aşağı taşı`}
+                    title="Aşağı taşı"
+                    disabled={i === sections.length - 1}
+                    onClick={() => move(i, 1)}
+                  >
+                    <i className="fas fa-arrow-down" aria-hidden="true" />
+                  </button>
+                </div>
                 <label className="toggle">
                   <input type="checkbox" checked={s.visible} onChange={() => toggle(s.type)} />
                   <span className="slider" />

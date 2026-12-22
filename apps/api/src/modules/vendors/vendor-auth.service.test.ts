@@ -5,6 +5,7 @@ vi.mock("./vendor.repository", () => ({
   consumeVendorResetToken: vi.fn(),
   closeVendorAccount: vi.fn(),
   countOpenOrderItemsForVendor: vi.fn(),
+  countOpenRefundsForVendor: vi.fn(),
   createIndividualVendor: vi.fn(),
   createVendor: vi.fn(),
   deleteVendor: vi.fn(),
@@ -17,7 +18,9 @@ vi.mock("./vendor.repository", () => ({
   setVendorEmailVerificationToken: vi.fn(),
   setVendorResetToken: vi.fn(),
   updateVendorProfile: vi.fn(),
+  wasVendorEverApproved: vi.fn(),
 }));
+vi.mock("./vendor-adjustments", () => ({ openAdjustmentsTotal: vi.fn() }));
 vi.mock("../auth/auth.repository", () => ({ findCustomerById: vi.fn() }));
 vi.mock("../admin/admin-vendors.repository", () => ({ deleteVendorIfNoBusinessHistory: vi.fn() }));
 vi.mock("../homepage-sections/homepage-sections.repository", () => ({ isSeoSlugTaken: vi.fn() }));
@@ -34,16 +37,29 @@ vi.mock("../../lib/mailer", () => ({
 }));
 
 import { findCustomerById } from "../auth/auth.repository";
-import { findVendorById, updateVendorProfile } from "./vendor.repository";
+import { deleteVendorIfNoBusinessHistory } from "../admin/admin-vendors.repository";
+import {
+  closeVendorAccount,
+  countOpenOrderItemsForVendor,
+  countOpenRefundsForVendor,
+  findVendorById,
+  updateVendorProfile,
+  wasVendorEverApproved,
+} from "./vendor.repository";
+import { openAdjustmentsTotal } from "./vendor-adjustments";
 import {
   bankChangeAuthMethod,
   BankOtpNotApplicableError,
+  closeVendorSelfAccount,
   InvalidBankOtpError,
+  InvalidIbanError,
   sendBankChangeOtp,
   InvalidTcknError,
   lockedLegalIdentityFields,
   updateVendorAccount,
+  VendorApplicationRejectedError,
   VendorBannedError,
+  VendorHasWithdrawableBalanceError,
   VendorLegalIdentityLockedError,
   verifyVendorCredentials,
   WrongCurrentPasswordError,
@@ -154,7 +170,17 @@ describe("verifyVendorCredentials account status", () => {
     await expect(verifyVendorCredentials({ email: "a@example.com", password: "eski-kopya-sifre" })).resolves.toMatchObject({ status: "suspended" });
 
     vi.mocked(findVendorByEmail).mockResolvedValue(vendor({ status: "banned", passwordHash: vendorHash, emailVerifiedAt: new Date() }) as never);
+    vi.mocked(wasVendorEverApproved).mockResolvedValue(true);
     await expect(verifyVendorCredentials({ email: "a@example.com", password: "eski-kopya-sifre" })).rejects.toBeInstanceOf(VendorBannedError);
+  });
+
+  // Bekleyen başvuru admin panelinde "Yasakla" ile reddedilir (ayrı bir durum
+  // yok); hiç onaylanmamış hesaba "yasaklandı" yerine "başvurunuz onaylanmadı".
+  it("tells a never-approved banned account that its application was rejected", async () => {
+    vi.mocked(findVendorByEmail).mockResolvedValue(vendor({ status: "banned", passwordHash: vendorHash, emailVerifiedAt: new Date() }) as never);
+    vi.mocked(wasVendorEverApproved).mockResolvedValue(false);
+    await expect(verifyVendorCredentials({ email: "a@example.com", password: "eski-kopya-sifre" })).rejects.toBeInstanceOf(VendorApplicationRejectedError);
+    expect(wasVendorEverApproved).toHaveBeenCalledWith(5);
   });
 
   it("still hides the status behind invalid credentials for a wrong password", async () => {
@@ -238,5 +264,76 @@ describe("updateVendorAccount legal identity lock", () => {
     expect(lockedLegalIdentityFields(vendor(activeIndividual) as never)).toEqual(["fullName", "taxId", "legalAddress"]);
     expect(lockedLegalIdentityFields(vendor({ ...activeBusiness, legalAddress: "" }) as never)).toEqual(["storeName", "taxId"]);
     expect(lockedLegalIdentityFields(vendor({ ...activeBusiness, status: "pending" }) as never)).toEqual([]);
+  });
+});
+
+// 0104 öncesi kaydedilmiş, normalize edilmemiş IBAN (boşluklu/küçük harf):
+// form aynı hesabı normalize hâliyle yeniden gönderir; bu "değişiklik"
+// sayılıp yalnız telefon kaydında bile şifre istenmemeli.
+describe("updateVendorAccount with a legacy (non-normalized) stored IBAN", () => {
+  const legacy = { bankIban: "tr33 0006 1005 1978 6457 8413 26 ", bankAccountHolder: "Ayşe Yılmaz ", bankName: "Ziraat " };
+
+  it("saves a phone-only change without re-auth and normalizes the stored IBAN silently", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor(legacy) as never);
+    await expect(updateVendorAccount(5, {
+      phone: "05321234567",
+      bankIban: "TR330006100519786457841326",
+      bankAccountHolder: "Ayşe Yılmaz",
+      bankName: "Ziraat",
+    })).resolves.toBeTruthy();
+    const written = vi.mocked(updateVendorProfile).mock.calls[0]![1] as Record<string, unknown>;
+    expect(written).toMatchObject({ phone: "05321234567", bankIban: "TR330006100519786457841326" });
+    // Güvenlik beklemesi başlamaz: hesap değişmedi.
+    expect(written.bankAccountChangedAt).toBeUndefined();
+  });
+
+  it("still requires re-auth when the account really changes", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor(legacy) as never);
+    await expect(updateVendorAccount(5, {
+      bankIban: "TR280001009999901234567890",
+      bankAccountHolder: "Ayşe Yılmaz",
+      bankOwnershipConfirmed: true,
+    })).rejects.toBeInstanceOf(WrongCurrentPasswordError);
+    expect(updateVendorProfile).not.toHaveBeenCalled();
+  });
+
+  it("rejects a changed IBAN that fails the checksum before asking for re-auth", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor(legacy) as never);
+    await expect(updateVendorAccount(5, {
+      bankIban: "TR330006100519786457841327",
+      bankAccountHolder: "Ayşe Yılmaz",
+      currentPassword: "musteri-sifre",
+      bankOwnershipConfirmed: true,
+    })).rejects.toBeInstanceOf(InvalidIbanError);
+    expect(updateVendorProfile).not.toHaveBeenCalled();
+  });
+
+  it("does not block unrelated saves when an old stored IBAN is malformed", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor({ bankIban: "TR12 3456", bankAccountHolder: "Ayşe Yılmaz" }) as never);
+    await expect(updateVendorAccount(5, { phone: "05321234567", bankIban: "TR123456", bankAccountHolder: "Ayşe Yılmaz" })).resolves.toBeTruthy();
+  });
+});
+
+// Hesap kapatma, ödeme mantığının kullandığı ödenebilir tutara (cüzdan - açık
+// kesintiler) bakar; ham cüzdana değil.
+describe("closeVendorSelfAccount withdrawable balance", () => {
+  beforeEach(() => {
+    vi.mocked(countOpenOrderItemsForVendor).mockResolvedValue(0);
+    vi.mocked(countOpenRefundsForVendor).mockResolvedValue(0);
+    vi.mocked(deleteVendorIfNoBusinessHistory).mockResolvedValue({ status: "has_business_history" } as never);
+  });
+
+  it("closes when open deductions bring the payable amount under 50 TL", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor({ walletBalance: "80.00" }) as never);
+    vi.mocked(openAdjustmentsTotal).mockResolvedValue("40.00");
+    await expect(closeVendorSelfAccount(5)).resolves.toBeUndefined();
+    expect(closeVendorAccount).toHaveBeenCalledWith(5);
+  });
+
+  it("blocks when the payable amount is at least 50 TL and reports it", async () => {
+    vi.mocked(findVendorById).mockResolvedValue(vendor({ walletBalance: "80.00" }) as never);
+    vi.mocked(openAdjustmentsTotal).mockResolvedValue("20.00");
+    await expect(closeVendorSelfAccount(5)).rejects.toMatchObject({ constructor: VendorHasWithdrawableBalanceError, payable: "60.00" });
+    expect(closeVendorAccount).not.toHaveBeenCalled();
   });
 });

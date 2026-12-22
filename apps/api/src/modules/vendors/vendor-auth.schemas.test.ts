@@ -3,7 +3,7 @@ import { becomeIndividualSellerSchema, updateVendorProfileSchema, vendorRegister
 
 const base = {
   storeName: "Test Mağaza", storeSlug: "test-magaza", email: "MAGAZA@EXAMPLE.COM", password: "guvenli123",
-  fullName: "Ayşe Test", legalAddress: "Uzun ve geçerli bir açık adres", consentAccepted: true,
+  fullName: "Ayşe Test", phone: "0532 123 45 67", legalAddress: "Uzun ve geçerli bir açık adres", consentAccepted: true,
 };
 
 describe("vendor auth schemas", () => {
@@ -84,5 +84,57 @@ describe("updateVendorProfileSchema - length limits", () => {
     expect(updateVendorProfileSchema.safeParse({ storeName: "a".repeat(121) }).success).toBe(false);
     expect(updateVendorProfileSchema.safeParse({ phone: "5".repeat(31) }).success).toBe(false);
     expect(updateVendorProfileSchema.safeParse({ storeName: "a".repeat(120), phone: "0555 555 55 55" }).success).toBe(true);
+  });
+});
+
+// c6fa6c1 regresyonu: emailOtp deseni ters eğik çizgisini kaybetmişti
+// (/^d{6}$/ yalnız "dddddd" kabul ediyordu) - Google ile kayıtlı bireysel
+// satıcı IBAN ekleyemiyor, dolayısıyla hiç ödeme alamıyordu. Önceki testler
+// servisi doğrudan çağırdığı için şemayı hiç denemiyordu.
+describe("updateVendorProfileSchema - bank change e-mail OTP", () => {
+  it.each(["123456", "000000", " 987654 "])("accepts a 6-digit code %j", (code) => {
+    expect(updateVendorProfileSchema.parse({ emailOtp: code }).emailOtp).toBe(code.trim());
+  });
+
+  it.each(["dddddd", "12345", "1234567", "12a456", "１２３４５６", ""])("rejects %j", (code) => {
+    expect(updateVendorProfileSchema.safeParse({ emailOtp: code }).success).toBe(false);
+  });
+});
+
+// Kayıtlı IBAN değişmeden yeniden gönderildiğinde şema reddetmez; biçim/sağlama
+// yalnız DEĞİŞEN IBAN'da servis katmanında kontrol edilir (InvalidIbanError).
+describe("updateVendorProfileSchema - IBAN", () => {
+  it("normalizes spaces and case", () => {
+    expect(updateVendorProfileSchema.parse({ bankIban: "tr33 0006 1005 1978 6457 8413 26", bankAccountHolder: "Ayşe Test" }).bankIban)
+      .toBe("TR330006100519786457841326");
+  });
+
+  it("does not reject a resent legacy value at schema level", () => {
+    expect(updateVendorProfileSchema.safeParse({ bankIban: "TR12 3456", bankAccountHolder: "Ayşe Test" }).success).toBe(true);
+  });
+});
+
+// Admin onayı telefonsuz yapılamadığı için (admin-vendors.service.ts
+// assertVendorReadyToSell) kayıtta telefon zorunlu ve Türkiye biçiminde.
+describe("vendorRegisterSchema - phone", () => {
+  const withoutPhone = { ...base, taxId: "1234567890" } as Record<string, unknown>;
+  delete withoutPhone.phone;
+
+  it("requires a phone number", () => {
+    const result = vendorRegisterSchema.safeParse(withoutPhone);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toBe("Telefon numarası giriniz");
+  });
+
+  it.each([
+    ["0532 123 45 67", "05321234567"],
+    ["+90 (212) 123-45-67", "02121234567"],
+    ["5321234567", "05321234567"],
+  ])("accepts and normalizes %s", (phone, expected) => {
+    expect(vendorRegisterSchema.parse({ ...withoutPhone, phone }).phone).toBe(expected);
+  });
+
+  it.each(["", "12345", "0612 123 45 67", "abcdefghij"])("rejects %j", (phone) => {
+    expect(vendorRegisterSchema.safeParse({ ...withoutPhone, phone }).success).toBe(false);
   });
 });

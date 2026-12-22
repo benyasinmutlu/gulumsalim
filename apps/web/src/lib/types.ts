@@ -582,6 +582,37 @@ export interface VendorWallet {
   bankIban: string | null;
   bankAccountHolder: string | null;
   bankAccountChangedAt: string | null;
+  // Yeni IBAN'a ödeme bu ana kadar kapalı (24 saat güvenlik beklemesi).
+  bankAccountCoolingOffUntil?: string | null;
+  minimumPayout?: string;
+  payoutPeriod?: VendorPayoutPeriodState;
+}
+
+// 15 günlük ödeme dönemi (ayın 1-15'i / 16-sonu, İstanbul): dönem başına tek
+// canlı ödeme; reddedilen talep dönemi kilitlemez.
+export interface VendorPayoutPeriodState {
+  periodKey: string;
+  periodLabel: string;
+  nextPeriodStartsAt: string;
+  livePayout: { id: number; amount: string; status: "pending" | "paid"; requestedAt: string; automatic: boolean } | null;
+  rejectedPayout: { id: number; amount: string; rejectionReason: string | null; processedAt: string | null } | null;
+  autoPayoutPossible: boolean;
+}
+
+// Satıcı panelinde salt okunur: mağazayı etkileyen aktif/yaklaşan kampanyalar.
+export interface VendorCampaign {
+  id: number;
+  name: string;
+  type: "percent" | "free_shipping";
+  scope: "all" | "category" | "vendor" | "product";
+  scopeLabel: string | null;
+  value: number;
+  minOrderAmount: number | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  fundedBy: "vendor" | "platform";
+  state: "active" | "upcoming";
+  activeProductCount: number;
 }
 
 export interface AdminCampaign {
@@ -631,8 +662,12 @@ export interface VendorEarning {
   createdAt: string;
   // bkz. mağaza denetimi VU-23: iade edildi, tutar bakiyeden düşüldü.
   refunded?: boolean;
+  // Brüt = kalem tutarı - satıcı finansmanlı kampanya indirimi.
   grossAmount?: string;
   commissionRate?: string | null;
+  commissionAmount?: string;
+  itemTotal?: string;
+  campaignDiscount?: string;
   // Escrow: pending = 14 günlük cayma süresinde, frozen = açık iade/şikâyet,
   // released = ödenebilir bakiyeye geçti.
   escrowState?: "pending" | "frozen" | "released" | "refunded";
@@ -727,10 +762,12 @@ export interface VendorPayout {
   processedAt: string | null;
   rejectionReason: string | null;
   transferReference: string | null;
-  // Dönemsel otomatik hakedişte "2026-12-A" gibi; satıcının elle talebinde null.
+  // Ödeme dönemi ("2026-12-A" gibi); 0090 öncesi elle taleplerde null.
   periodKey?: string | null;
   // Talep oluşurken mahsup edilen kesinti toplamı.
   deductedAmount?: string;
+  // true = zamanlayıcının oluşturduğu dönem hakedişi, false = satıcı talebi.
+  automatic?: boolean;
 }
 
 export interface AdminProfile {
@@ -1006,6 +1043,9 @@ export interface PublicVendorProfile {
   // türetilmiş successRate gösteriliyordu.
   salesCount: number;
   answeredQuestionCount: number;
+  // Yalnız satıcının kendi önizlemesinde (mağaza henüz herkese açık değil).
+  ownerPreview?: boolean;
+  ownerPreviewStatus?: "pending" | "suspended";
 }
 
 export interface VendorPromoBanner {

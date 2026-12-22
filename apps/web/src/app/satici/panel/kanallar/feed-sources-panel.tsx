@@ -49,7 +49,7 @@ const LABELS: Record<Provider, string> = {
 };
 
 function formatDate(value: string | null) {
-  return value ? new Date(value).toLocaleString("tr-TR") : "Henüz yok";
+  return value ? new Date(value).toLocaleString("tr-TR", { timeZone: "Europe/Istanbul" }) : "Henüz yok";
 }
 
 export default function FeedSourcesPanel() {
