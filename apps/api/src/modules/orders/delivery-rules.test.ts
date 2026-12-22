@@ -169,6 +169,16 @@ describe("PTT iade tespiti", () => {
     }
   });
 
+  it("İADELİ hizmet adını (İADELİ TAAHHÜTLÜ) iade saymaz", () => {
+    for (const description of ["İADELİ TAAHHÜTLÜ KABUL EDİLDİ", "IADELI TAAHHUTLU GONDERI TESLIM EDILDI", "Kabul (İadeli Taahhütlü)"]) {
+      expect(isPttReturnEvent({ description })).toBe(false);
+    }
+    const events = [event(1, "İADELİ TAAHHÜTLÜ KABUL EDİLDİ", "05/12/2026 10:00"), event(2, "Alıcısına Teslim Edildi", "07/12/2026 12:00")];
+    expect(pttTrackingIndicatesReturn(events)).toBe(false);
+    // Gerçek iade hareketi yine yakalanır.
+    expect(isPttReturnEvent({ description: "İADELİ TAAHHÜTLÜ - GÖNDERİCİYE İADE EDİLDİ" })).toBe(true);
+  });
+
   it("hareket listesinde tek bir iade hareketi gönderiyi iade sayar", () => {
     const delivered = [event(1, "Kabul Edildi", "05/12/2026 10:00"), event(2, "Alıcısına Teslim Edildi", "07/12/2026 12:00")];
     expect(pttTrackingIndicatesReturn(delivered)).toBe(false);

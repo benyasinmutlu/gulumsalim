@@ -140,9 +140,14 @@ export function parsePttDate(
 // EDİLDİ" gibi. Metin Türkçe karakterli ya da ASCII ("IADE") gelebilir
 // (bkz. foldPttText). TESALAN (teslim alan) iadede de dolu olabildiği için
 // teslim kararı yalnız ona bakmaz (bkz. ptt-rules.ts pttTrackingOutcome).
+// "İADELİ" (İADELİ TAAHHÜTLÜ gibi hizmet/ürün adları) iade DEĞİLDİR: bu adı
+// taşıyan her normal gönderi iade sayılırsa hiçbiri teslim edilmiş olmaz ve
+// satıcı hakedişi hiç serbest kalmaz.
+const PTT_RETURN_WORD = /(^|[^a-z])iade(?!li)/;
+
 export function isPttReturnEvent(event: Pick<PttTrackingEvent, "description">): boolean {
   const text = foldPttText(event.description);
-  return text.includes("iade") || text.includes("gondericiye");
+  return PTT_RETURN_WORD.test(text) || text.includes("gondericiye");
 }
 
 export function pttTrackingIndicatesReturn(events: readonly Pick<PttTrackingEvent, "description">[] | null | undefined): boolean {
