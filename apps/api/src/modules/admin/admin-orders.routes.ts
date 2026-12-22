@@ -38,7 +38,7 @@ const adminOrdersRoutes: FastifyPluginAsync = async (app) => {
         throw err;
       }
 
-      const { item, orderNumber, customerId, pttProviderStatus } = result;
+      const { item, orderNumber, customerId, pttProviderStatus, refundAmount, shippingRefundAmount } = result;
       // Denetim kaydı bilerek beklenir (bkz. admin-audit.repository.ts); iptal
       // zaten commit edildiği için yazılamazsa yanıt bozulmaz, hata loglanır.
       try {
@@ -71,6 +71,8 @@ const adminOrdersRoutes: FastifyPluginAsync = async (app) => {
           quantity: item.quantity,
           total: item.total,
           paidAmount: item.paidAmount,
+          refundAmount,
+          shippingRefundAmount,
         }, "admin"),
       ]).then((results) => {
         for (const failed of results.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {

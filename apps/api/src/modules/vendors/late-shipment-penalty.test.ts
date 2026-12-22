@@ -4,11 +4,21 @@ import { effectiveShippedAt, isShipmentLate, latePenaltyAmount, LATE_SHIPMENT_PE
 const ist = (iso: string) => new Date(`${iso}+03:00`);
 
 describe("late shipment penalty", () => {
-  it("is 25% of the paid amount (falls back to the line total), rounded to kuruş", () => {
+  it("is 25% of the vendor's sale value (line total minus vendor-funded campaign share), rounded to kuruş", () => {
     expect(LATE_SHIPMENT_PENALTY_PERCENT).toBe(25);
-    expect(latePenaltyAmount("200.00", "250.00")).toBe("50.00");
-    expect(latePenaltyAmount(null, "149.90")).toBe("37.48"); // 37.475 → 37.48
-    expect(latePenaltyAmount(null, "0.01")).toBe("0.00");
+    expect(latePenaltyAmount("250.00", "50.00")).toBe("50.00");
+    expect(latePenaltyAmount("149.90", null)).toBe("37.48"); // 37.475 → 37.48
+    expect(latePenaltyAmount("149.90", "0.00")).toBe("37.48");
+    expect(latePenaltyAmount("0.01", null)).toBe("0.00");
+    // Satıcı kampanyası kalemi tamamen karşıladıysa ceza tabanı 0, asla negatif değil.
+    expect(latePenaltyAmount("10.00", "15.00")).toBe("0.00");
+  });
+
+  // Eskiden paid_amount kullanılıyordu: v1 sepette kargo payı (sipariş 44:
+  // 200 TL kalem, 259.90 TL tahsilat) cezayı şişiriyor, platformun kuponu
+  // cezayı düşürüyordu. Taban artık yalnız kalem toplamı - satıcı payıdır.
+  it("ignores the shipping share and platform coupons that the old paid-amount base carried", () => {
+    expect(latePenaltyAmount("200.00", "0.00")).toBe("50.00"); // 259.90 * %25 = 64.98 DEĞİL
   });
 
   it("is not late before the 48 business-hour deadline", () => {

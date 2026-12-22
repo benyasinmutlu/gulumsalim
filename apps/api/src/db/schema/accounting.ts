@@ -23,8 +23,12 @@ export const ACCOUNTING_EVENT_TYPES = [
   "vendor_adjustment.reversed",
   // Satıcıya kullandıkça öde yapay zekâ ücreti (bkz. modules/ai-media).
   "ai_usage.charged",
+  // Ödeme sepeti v2: satıcının son kalemi iptal/iade olunca müşteriye iade
+  // edilen kargo ücreti (bkz. order_shipping_charges). Kargo platformundur;
+  // satıcı carisine dokunmaz.
+  "shipping_refund.completed",
 ] as const;
-export const ACCOUNTING_AGGREGATE_TYPES = ["order", "order_item", "refund", "payout", "vendor_adjustment", "ai_generation_job"] as const;
+export const ACCOUNTING_AGGREGATE_TYPES = ["order", "order_item", "refund", "payout", "vendor_adjustment", "ai_generation_job", "order_shipping_charge"] as const;
 // pending: işlenmeyi bekliyor | processing: bir worker lease ile işliyor |
 // done: sağlayıcıya yansıdı | failed: kalıcı hata, admin incelemeli |
 // unknown_outcome: dış çağrının sonucu belirsiz, tekrar göndermeden ÖNCE

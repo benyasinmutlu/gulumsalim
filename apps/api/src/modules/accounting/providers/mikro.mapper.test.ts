@@ -79,6 +79,11 @@ describe("planMikroEvent", () => {
     expect(planMikroEvent(event("vendor_adjustment.recorded", adjustment), { ...config, hizmet: { komisyon: "HZM-KOM" } })).toMatchObject({ action: "review", reason: "MIKRO_HIZMET_YAPAY_ZEKA_TANIMSIZ" });
   });
 
+  it("sends a basket v2 shipping refund to the accountant instead of guessing a document", () => {
+    expect(planMikroEvent(event("shipping_refund.completed", { shippingChargeId: 70, refundedAmount: "59.90" }), config))
+      .toEqual({ action: "review", reason: "KARGO_IADESI_MUHASEBECI_KARARI" });
+  });
+
   it("does not block an order with penalties by default, and invoices them when asked to", () => {
     const penalty = { adjustmentId: 4, vendorId: 7, kind: "late_shipment_penalty", amount: "25.00", orderItemId: 55, refType: null, refId: null, reason: "48 saat", createdByAdminId: null, recordedAt: "2026-12-14T08:00:00.000Z", currency: "TRY" };
     expect(planMikroEvent(event("vendor_adjustment.recorded", penalty), config)).toEqual({ action: "skip", reason: "CEZA_MIKROYA_GONDERILMIYOR" });

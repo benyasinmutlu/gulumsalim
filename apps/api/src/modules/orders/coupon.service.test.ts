@@ -15,6 +15,7 @@ import {
   CouponMinOrderError,
   CouponNotFoundError,
   CouponUsageLimitError,
+  couponDiscountAmount,
   validateAndComputeDiscount,
 } from "./coupon.service";
 import { countCustomerRedemptions, findCouponByCode, isMemberCustomer } from "./coupon.repository";
@@ -90,6 +91,16 @@ describe("validateAndComputeDiscount", () => {
     vi.mocked(findCouponByCode).mockResolvedValue({ ...baseCoupon, type: "percent", value: "10" } as never);
     const result = await validateAndComputeDiscount("GULUM100", MEMBER, 500);
     expect(result.discountAmount).toBe(50);
+  });
+
+  // Float Math.round(20.70 * 0.05 * 100) = 103 (1.03) veriyordu; tam kuruşta
+  // yarım kuruş yukarı: 1.035 → 1.04.
+  it("computes the percent discount in integer kuruş, rounding half up", async () => {
+    vi.mocked(findCouponByCode).mockResolvedValue({ ...baseCoupon, type: "percent", value: "5.00" } as never);
+    expect((await validateAndComputeDiscount("GULUM100", MEMBER, 20.7)).discountAmount).toBe(1.04);
+    expect(couponDiscountAmount({ type: "percent", value: "5.00" }, 20.7)).toBe(1.04);
+    expect(couponDiscountAmount({ type: "percent", value: "12.50" }, 0.1 + 0.2)).toBe(0.04); // 0.0375 → 0.04
+    expect(couponDiscountAmount({ type: "fixed", value: "20.00" }, 19.99)).toBe(19.99);
   });
 
   it("allows a valid coupon within limits for a first-time customer", async () => {

@@ -62,6 +62,19 @@ const attributesSchema = z
   .refine((attributes) => Object.keys(attributes).length <= 20, "En fazla 20 ürün özelliği eklenebilir")
   .optional();
 
+// Satış fiyatı (basePrice / varyant priceOverride) kuruş hassasiyetindedir:
+// en fazla 2 ondalık ve en az 0,01 TL. Daha fazla ondalık (ör. 19.999)
+// numeric(10,2)'ye yuvarlanarak sessizce değişiyor, sepet/ödeme toplamlarında
+// kuruş farkı doğuruyordu.
+export function hasAtMostTwoDecimals(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
+}
+
+const salePriceSchema = z.coerce
+  .number()
+  .min(0.01, "Fiyat en az 0,01 TL olmalıdır")
+  .refine(hasAtMostTwoDecimals, "Fiyat en fazla 2 ondalık basamak (kuruş) içerebilir");
+
 const optionalQueryEnum = <T extends [string, ...string[]]>(values: T) =>
   z.preprocess((value) => (value === "" ? undefined : value), z.enum(values).optional());
 
@@ -88,7 +101,7 @@ export const createProductSchema = z
     brand: z.string().min(1).optional(),
     // bkz. denetim raporu madde 1: her yeni ürün için zorunlu.
     condition: productConditionSchema,
-    basePrice: z.coerce.number().positive(),
+    basePrice: salePriceSchema,
     compareAtPrice: z.coerce.number().positive().optional(),
     // bkz. kullanıcı isteği: "bireysel olarak ... 2. el ürün letgo dolap
     // gibi" ve sonrasında "normal kurumsal satıcılar için 2.el seçeneği
@@ -123,7 +136,7 @@ export const updateProductSchema = z
     attributes: attributesSchema,
     brand: z.string().min(1).optional(),
     condition: productConditionSchema.optional(),
-    basePrice: z.coerce.number().positive().optional(),
+    basePrice: salePriceSchema.optional(),
     // bkz. listeleme denetimi PL-5: null = eski (üstü çizili) fiyatı kaldır.
     // Önceden alan boşaltılınca hiçbir şey gönderilmiyordu ve indirim
     // sonsuza dek kalıyordu; satıcı sahte bir eski fiyat yazmaya itiliyordu.
@@ -164,7 +177,7 @@ export const createVariantSchema = z.object({
   sku: z.string().min(1).optional(),
   size: z.string().min(1).optional(),
   color: z.string().min(1).optional(),
-  priceOverride: z.coerce.number().positive().optional(),
+  priceOverride: salePriceSchema.optional(),
   stock: z.coerce.number().int().min(0).max(1_000_000).default(0),
   ...shippingDimensionFields,
 });
@@ -173,7 +186,7 @@ export const updateVariantSchema = z.object({
   sku: z.string().min(1).optional(),
   size: z.string().min(1).optional(),
   color: z.string().min(1).optional(),
-  priceOverride: z.coerce.number().positive().nullable().optional(),
+  priceOverride: salePriceSchema.nullable().optional(),
   stock: z.coerce.number().int().min(0).max(1_000_000).optional(),
   ...shippingDimensionFields,
 });

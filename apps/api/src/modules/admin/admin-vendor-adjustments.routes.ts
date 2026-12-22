@@ -15,6 +15,7 @@ import {
   type VendorAdjustmentKind,
 } from "../vendors/vendor-adjustments";
 import { recordAdminAction } from "./admin-audit.repository";
+import { formatKurus, toKurus, vendorSaleValue } from "../accounting/accounting-money";
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 const reasonBody = z.object({
@@ -27,12 +28,21 @@ const listQuery = z.object({
 
 export const DECEPTION_PENALTY_PERCENT = 100;
 
+// Taban = satıcının satış değeri (kalem toplamı - satıcı finansmanlı kampanya
+// payı, bkz. accounting-money.ts vendorSaleValue). Eskiden paid_amount
+// kullanılıyordu: v1 sepette kargo payı taşıyordu, kuponda platformun
+// karşıladığı indirim satıcının cezasını düşürüyordu.
+export function deceptionPenaltyAmount(total: string, vendorFundedCampaignDiscount: string | null | undefined): string {
+  const base = toKurus(vendorSaleValue(total, vendorFundedCampaignDiscount)) ?? 0n;
+  return formatKurus((base * BigInt(DECEPTION_PENALTY_PERCENT) + 50n) / 100n);
+}
+
 function formatTl(value: string) {
   return `${Number(value).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺`;
 }
 
 // Satıcı sözleşmesi §4/§9 ve kullanıcı kararı (2026-11-30): müşteriyi
-// aldatma odaklı satışta kalemin ödenen tutarının %100'ü cezai şart olarak
+// aldatma odaklı satışta kalemin satış değerinin (deceptionPenaltyAmount) %100'ü cezai şart olarak
 // kesilir. Kararı admin verir (gerekçe zorunlu, işlem loguna yazılır); iptal
 // edilebilir. Kalem başına tek canlı ceza (kısmi benzersiz indeks).
 const adminVendorAdjustmentsRoutes: FastifyPluginAsync = async (app) => {
@@ -53,7 +63,7 @@ const adminVendorAdjustmentsRoutes: FastifyPluginAsync = async (app) => {
           id: orderItems.id,
           vendorId: orderItems.vendorId,
           total: orderItems.total,
-          paidAmount: orderItems.paidAmount,
+          campaignDiscount: orderItems.campaignDiscount,
           productName: orderItems.productNameSnapshot,
           orderNumber: orders.orderNumber,
           paymentStatus: orders.paymentStatus,
@@ -66,7 +76,10 @@ const adminVendorAdjustmentsRoutes: FastifyPluginAsync = async (app) => {
       if (item.paymentStatus !== "paid") {
         return reply.status(409).send({ error: { message: "Yalnız ödenmiş sipariş kalemine ceza uygulanabilir" } });
       }
-      const amount = item.paidAmount ?? item.total;
+      const amount = deceptionPenaltyAmount(item.total, item.campaignDiscount);
+      if ((toKurus(amount) ?? 0n) <= 0n) {
+        return reply.status(409).send({ error: { message: "Bu kalemin satıcıya düşen satış tutarı 0; ceza uygulanamaz" } });
+      }
       let adjustment;
       try {
         adjustment = await db.transaction((tx) => recordVendorAdjustmentTx(tx, {

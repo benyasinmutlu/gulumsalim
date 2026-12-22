@@ -1547,6 +1547,24 @@ export interface AdminRefundRow {
   refundAmount: string;
 }
 
+// Ödeme sepeti v2: satıcının son kalemi iptal/iade olunca müşteriye iade
+// edilen kargo ücreti (bkz. API orders/shipping-refunds.repository.ts).
+export interface AdminShippingRefundRow {
+  id: number;
+  orderNumber: string;
+  vendorStoreName: string;
+  customerName: string;
+  amount: string;
+  paidAmount: string | null;
+  refundStatus: "pending" | "refunding" | "refunded";
+  refundRequestedAt: string | null;
+  refundedAmount: string | null;
+  providerRefundRef: string | null;
+  refundedAt: string | null;
+  // Gönderilecek (ya da gönderilmiş) kargo ücreti iadesi.
+  refundAmount: string;
+}
+
 export interface AdminOrphanedPayment {
   id: number;
   orderId: number | null;

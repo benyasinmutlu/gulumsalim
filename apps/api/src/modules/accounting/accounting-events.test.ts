@@ -11,6 +11,7 @@ import {
   aiUsageChargedEvent,
   payoutPaidEvent,
   refundCompletedEvent,
+  shippingRefundCompletedEvent,
 } from "./accounting-events";
 
 const paidAt = new Date("2026-11-27T21:30:00.000Z");
@@ -102,7 +103,29 @@ describe("accounting event builders", () => {
       vendorAdjustmentRecordedEvent({ adjustmentId: 1, vendorId: 1, kind: "late_shipment_penalty", amount: "25.00", orderItemId: 1, orderId: 1, refType: null, refId: null, reason: "x", createdByAdminId: null, recordedAt: paidAt }).eventType,
       vendorAdjustmentReversedEvent({ adjustmentId: 1, vendorId: 1, kind: "late_shipment_penalty", amount: "25.00", settledAmountRefunded: "0.00", orderId: 1, reversedByAdminId: 1, reason: "x", reversedAt: paidAt }).eventType,
       aiUsageChargedEvent({ jobId: 1, vendorId: 1, productId: 1, model: "fal-ai/magi-2/image-to-video", costUsd: "0.500000", fxRate: "40.0000", costTry: "20.00", chargeTry: "30.00", chargedAt: paidAt }).eventType,
+      shippingRefundCompletedEvent({ shippingChargeId: 1, orderId: 1, vendorId: 1, customerId: 1, refundedAmount: "59.90", amountSource: "provider_response", providerRefundRef: null, providerPaymentId: null, confirmation: "provider_response", refundedAt: paidAt }).eventType,
     ];
     expect([...builtTypes].sort()).toEqual([...ACCOUNTING_EVENT_TYPES].sort());
+  });
+
+  // Ödeme sepeti v2: kargo satıcı başına ayrı tahsil edilir ve ayrı iade edilir.
+  it("represents v2 shipping charges on order.paid and shipping refunds as their own event", () => {
+    const paid = orderPaidEvent({
+      orderId: 44, orderNumber: "GS44", customerId: 7, paidAt, paymentProvider: "iyzico", paymentId: "pay-44",
+      subtotal: "200.00", discountAmount: "0.00", shippingFee: "59.90", total: "259.90", couponId: null, campaignId: null,
+      items: [{ id: 1, vendorId: 3, productId: 10, variantId: null, quantity: 1, unitPrice: "200.00", total: "200.00", paidAmount: "200.00", paymentTransactionId: "tx-1" }],
+      shippingCharges: [{ id: 70, vendorId: 3, amount: "59.9", paidAmount: "59.90", paymentTransactionId: "tx-ship" }],
+    });
+    expect(paid.payload.shippingCharges).toEqual([{ shippingChargeId: 70, vendorId: 3, amount: "59.90", paidAmount: "59.90", paymentTransactionId: "tx-ship" }]);
+    expect(orderPaidEvent({ ...paid.payload, paidAt, items: [], shippingCharges: undefined }).payload.shippingCharges).toEqual([]);
+
+    const refund = shippingRefundCompletedEvent({
+      shippingChargeId: 70, orderId: 44, vendorId: 3, customerId: 7, refundedAmount: "59.9", amountSource: "provider_response",
+      providerRefundRef: "conv-ship", providerPaymentId: "pay-44", confirmation: "provider_response", refundedAt: paidAt,
+    });
+    expect(refund.idempotencyKey).toBe("shipping_refund.completed:70");
+    expect(refund).toMatchObject({ eventType: "shipping_refund.completed", aggregateType: "order_shipping_charge", aggregateId: 70, orderId: 44, vendorId: 3 });
+    expect(refund.payload.refundedAmount).toBe("59.90");
+    expect(roundTrip(refund.payload)).toEqual(refund.payload);
   });
 });

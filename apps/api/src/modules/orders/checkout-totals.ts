@@ -1,4 +1,5 @@
 import { getShippingConfig, shippingProvider } from "../../lib/shipping";
+import { allocateKurusLargestRemainder, kurusToNumber, numberToKurus, toKurus } from "../accounting/accounting-money";
 import { listActiveCampaigns } from "./campaign.repository";
 import { computeCampaigns, pickBestDiscount } from "./campaign.service";
 import {
@@ -33,6 +34,24 @@ export interface ResolvedCheckoutTotals {
   // sırasıyla hizalı); kupon ya da platform finansmanlı kampanyada hepsi 0.
   // order_items.campaign_discount'a yazılır ve hakediş brütünden düşülür.
   vendorFundedItemDiscounts?: number[];
+  // Platform finansmanlı indirimin (kupon ya da platform kampanyası) kalem
+  // payı (girdi sırasıyla hizalı, tam kuruş, toplamı discountAmount'a eşit).
+  // order_items.platform_discount'a yazılır; hakedişi etkilemez. Ödeme
+  // sepeti v2'de kalemin net tutarını belirler (bkz. payment-basket.ts).
+  platformFundedItemDiscounts?: number[];
+  // Satıcı başına kargo ücreti (shippingBreakdown ile aynı hesap, satıcı
+  // kimliğiyle); ücret > 0 olan her satıcı için ayrı kargo sepet kalemi açılır.
+  vendorShipping?: Array<{ vendorId: number; storeName?: string; fee: number }>;
+}
+
+// Kupon indirimi tüm kalemlere satır tutarıyla orantılı, tam kuruşta (en
+// büyük kalan) dağıtılır; paylar toplamı indirime eşittir.
+export function allocateCouponDiscount(lineTotals: string[], discountAmount: number): number[] {
+  const weights = lineTotals.map((line) => toKurus(line) ?? numberToKurus(Number(line)));
+  const discountKurus = numberToKurus(discountAmount);
+  const weightSum = weights.reduce((sum, weight) => sum + weight, 0n);
+  if (discountKurus <= 0n || weightSum === 0n) return lineTotals.map(() => 0);
+  return allocateKurusLargestRemainder(discountKurus > weightSum ? weightSum : discountKurus, weights).map(kurusToNumber);
 }
 
 // Sepet, ödeme özeti, sözleşme ve gerçek sipariş aynı fiyat motorunu kullanır.
@@ -99,12 +118,16 @@ export async function resolveCheckoutTotals(
   }
   const best = pickBestDiscount(
     { discount: couponDiscount, id: couponId, code: appliedCouponCode },
-    { discount: campaigns.discountAmount, id: campaigns.appliedCampaignId },
+    { discount: campaigns.discountAmount, id: campaigns.appliedCampaignId, fundedBy: campaigns.appliedCampaignFundedBy },
   );
   const total = Math.round((subtotal - best.discountAmount + shipping.total + Number.EPSILON) * 100) / 100;
-  const vendorFundedItemDiscounts = best.campaignId !== null && campaigns.appliedCampaignFundedBy === "vendor"
+  const campaignWon = best.campaignId !== null;
+  const vendorFundedItemDiscounts = campaignWon && campaigns.appliedCampaignFundedBy === "vendor"
     ? campaigns.itemDiscounts
     : items.map(() => 0);
+  const platformFundedItemDiscounts = campaignWon
+    ? (campaigns.appliedCampaignFundedBy === "platform" ? campaigns.itemDiscounts : items.map(() => 0))
+    : allocateCouponDiscount(items.map((item) => item.lineTotal), best.discountAmount);
 
   return {
     subtotal,
@@ -118,6 +141,8 @@ export async function resolveCheckoutTotals(
     total,
     couponIgnored,
     vendorFundedItemDiscounts,
+    platformFundedItemDiscounts,
+    vendorShipping: shipping.breakdown.map((row) => ({ vendorId: row.vendorId, storeName: row.storeName, fee: row.fee })),
     ...best,
   };
 }

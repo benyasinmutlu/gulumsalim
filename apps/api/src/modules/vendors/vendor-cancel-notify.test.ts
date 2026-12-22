@@ -35,6 +35,17 @@ describe("vendor cancel notifies the customer", () => {
     );
   });
 
+  it("passes the refund amounts computed by the cancellation (incl. the vendor's shipping fee)", async () => {
+    repo.updateVendorOrderItemStatus.mockResolvedValue({
+      id: 7, vendorStatus: "cancelled", paidAmount: "475.00", refundAmount: "475.00", shippingRefundAmount: "59.90",
+    });
+    await transitionOrderItemStatus(5, 7, "cancelled");
+    expect(notify.notifyCustomerItemCancelled).toHaveBeenCalledWith(
+      expect.objectContaining({ refundAmount: "475.00", shippingRefundAmount: "59.90" }),
+      "vendor",
+    );
+  });
+
   it("does not send it for other transitions", async () => {
     repo.updateVendorOrderItemStatus.mockResolvedValue({ id: 7, vendorStatus: "processing", paidAmount: null });
     await transitionOrderItemStatus(5, 7, "processing");

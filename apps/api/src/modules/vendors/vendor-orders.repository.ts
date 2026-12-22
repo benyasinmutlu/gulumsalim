@@ -10,7 +10,9 @@ import {
 import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
 import { orderItemCancelledAfterPaymentEvent } from "../accounting/accounting-events";
+import { resolveItemRefundAmount } from "../accounting/accounting-money";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
+import { markVendorShippingRefundDueTx } from "../orders/shipping-refunds.repository";
 import { CONTACT_VISIBLE_ITEM_STATUSES, redactClosedOrderContact } from "./vendor-orders.privacy";
 import { shipByDeadline } from "./late-shipment-penalty";
 import { autoDeliveryDueAt, deliveryModeOf, isPttTrackedShipment } from "../orders/delivery-rules";
@@ -315,18 +317,21 @@ export function cancelledByForRefundSource(source: ItemCancellationRefund["sourc
 
 const VENDOR_CANCEL_REFUND: ItemCancellationRefund = { source: "vendor_cancel", reason: VENDOR_CANCEL_REFUND_REASON };
 
+// Dönüş: müşteriye iade edilecek kalem tutarı (bkz. accounting-money.ts
+// resolveItemRefundAmount - sepet v2'de net tutar, v1'de mevcut kural);
+// sipariş ödenmemişse null.
 async function recordPaidItemCancellation(
   tx: Tx,
   item: typeof orderItems.$inferSelect,
   cancelledAt: Date,
   refundInfo: ItemCancellationRefund = VENDOR_CANCEL_REFUND,
-) {
+): Promise<string | null> {
   const [order] = await tx
-    .select({ customerId: orders.customerId, paymentStatus: orders.paymentStatus })
+    .select({ customerId: orders.customerId, paymentStatus: orders.paymentStatus, paymentBasketVersion: orders.paymentBasketVersion })
     .from(orders)
     .where(eq(orders.id, item.orderId))
     .limit(1);
-  if (order?.paymentStatus !== "paid") return;
+  if (order?.paymentStatus !== "paid") return null;
   // Aynı kalem için aktif bir iade zaten varsa (uniq_active_refund_per_order_item)
   // ikinci yükümlülük açılmaz; olay yine yazılır.
   const [refund] = await tx
@@ -353,6 +358,24 @@ async function recordPaidItemCancellation(
     refundId: refund?.id ?? null,
     cancelledBy: cancelledByForRefundSource(refundInfo.source),
   }));
+  return resolveItemRefundAmount({
+    total: item.total,
+    paidAmount: item.paidAmount,
+    campaignDiscount: item.campaignDiscount,
+    platformDiscount: item.platformDiscount,
+    paymentBasketVersion: order.paymentBasketVersion,
+  }).amount;
+}
+
+// İptalin para sonuçları (müşteri bildiriminde söylenen tutarlar).
+export interface ItemCancellationOutcome {
+  // Commit sonrası arama indeksi güncellenecek ürünler (PL-7).
+  reindex: number[];
+  // Ödenmiş kalemde müşteriye iade edilecek kalem tutarı; ödenmemişse null.
+  itemRefundAmount: string | null;
+  // Bu iptal satıcının siparişteki SON canlı kalemiyse iade edilecek kargo
+  // ücreti (sepet v2, bkz. shipping-refunds.repository.ts); yoksa null.
+  shippingRefundAmount: string | null;
 }
 
 // bkz. satıcı denetimi VB-5: PTT ön kabulü oluşmuş (ya da oluşma sonucu
@@ -383,23 +406,33 @@ export function isPttLocked(providerStatus: string | null): boolean {
 // için iade yükümlülüğü + muhasebe olayı açılır (recordPaidItemCancellation),
 // genel sipariş durumu yeniden hesaplanır ve bağlı Shipment senkronlanır.
 // Çağıran, sipariş satırını önceden kilitlemiş olmalıdır (VB-9, lockOrderRow).
-// Dönüş: commit sonrası arama indeksi güncellenecek ürünler (PL-7).
+// Satıcının siparişteki son canlı kalemi iptal edildiyse o satıcının kargo
+// ücreti iade borcu da aynı transaction'da açılır (Mesafeli Sözleşmeler
+// Yönetmeliği md.15; kısmi iptalde kargo iade edilmez).
 export async function finalizeOrderItemCancellationTx(
   tx: Tx,
   row: typeof orderItems.$inferSelect,
   cancelledAt: Date,
   refundInfo: ItemCancellationRefund = VENDOR_CANCEL_REFUND,
-): Promise<number[]> {
+): Promise<ItemCancellationOutcome> {
   // bkz. kullanıcı isteği: "iptal ederse ... satıcının ürününü koruyoruz" -
   // satıcı stok fazlasını elinde tutmasın diye, ürün hiç kargolanmadan
   // iptal edildiğinde stok o an geri yüklenir (bkz. restoreOrderItemStockSingle
   // yorumu - sadece BU kalem, siparişteki diğer satıcı kalemleri etkilenmez).
   const reindex = await restoreOrderItemStockSingle(tx, row.id);
-  await recordPaidItemCancellation(tx, row, cancelledAt, refundInfo);
+  const itemRefundAmount = await recordPaidItemCancellation(tx, row, cancelledAt, refundInfo);
+  const shippingRefund = await markVendorShippingRefundDueTx(tx, row.orderId, row.vendorId, cancelledAt);
   await recomputeOrderStatus(tx, row.orderId);
   await syncShipmentAfterItemStatusChange(tx, row.shipmentId, "cancelled");
-  return reindex;
+  return { reindex, itemRefundAmount, shippingRefundAmount: shippingRefund?.amount ?? null };
 }
+
+// İptalde müşteriye söylenecek iade tutarları da döner (bkz.
+// ItemCancellationOutcome); diğer geçişlerde bu alanlar yoktur.
+export type UpdatedVendorOrderItem = typeof orderItems.$inferSelect & {
+  refundAmount?: string | null;
+  shippingRefundAmount?: string | null;
+};
 
 // bkz. kullanıcı isteği: "satıcı takip kodunu sisteme girecek hem müşteri
 // hem de admin görebilecek" - kalem güncellemesi + genel sipariş
@@ -413,7 +446,7 @@ export async function updateVendorOrderItemStatus(
   tracking?: { carrier: string; number: string },
 ) {
   let reindex: number[] = [];
-  const result = await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx): Promise<UpdatedVendorOrderItem | null> => {
     const changedAt = new Date();
     // bkz. satıcı denetimi VB-9: aynı siparişin kalem geçişleri sıraya girer.
     if (!(await lockOrderRowForItem(tx, orderItemId))) return null;
@@ -444,8 +477,9 @@ export async function updateVendorOrderItemStatus(
       .returning();
     if (!row) return null;
     if (status === "cancelled") {
-      reindex = await finalizeOrderItemCancellationTx(tx, row, changedAt, VENDOR_CANCEL_REFUND);
-      return row;
+      const outcome = await finalizeOrderItemCancellationTx(tx, row, changedAt, VENDOR_CANCEL_REFUND);
+      reindex = outcome.reindex;
+      return { ...row, refundAmount: outcome.itemRefundAmount, shippingRefundAmount: outcome.shippingRefundAmount };
     }
     await recomputeOrderStatus(tx, row.orderId);
     // bkz. kargo/PTT denetim raporu Faz 2 (2026-09-10) bölüm 11: satıcı

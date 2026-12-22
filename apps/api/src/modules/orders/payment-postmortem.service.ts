@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { recordOrphanedPayment } from "../accounting/accounting-outbox.repository";
 import { classifyCheckoutFormResult, retrieveCheckoutForm, verifyCheckoutFormSignature, type CheckoutFormRetrieveResult } from "./iyzico.client";
-import { findOrderItemsForPayment, findRecentlyFailedOrdersForPaymentCheck } from "./order.repository";
-import { isVerifiedSuccessfulPayment, verifyPaymentItemTransactions } from "./order-security";
+import { findOrderItemsForPayment, findRecentlyFailedOrdersForPaymentCheck, findShippingChargesForPayment } from "./order.repository";
+import { isVerifiedSuccessfulPayment, verifyPaymentBasketTransactions } from "./order-security";
 
 // =============================================================================
 // bkz. satın alma denetimi PF-1 takibi: "failed" kapanmış siparişin sonradan
@@ -51,6 +51,8 @@ export interface PostmortemDeps {
   claimCheck: (orderId: number) => Promise<boolean>;
   retrieve: (token: string) => Promise<CheckoutFormRetrieveResult>;
   findPaymentItems: typeof findOrderItemsForPayment;
+  // Ödeme sepeti v2'nin kargo kalemleri (v1 siparişlerde boş).
+  findShippingCharges?: typeof findShippingChargesForPayment;
   recordOrphan: typeof recordOrphanedPayment;
   verifySignature: (result: CheckoutFormRetrieveResult) => boolean;
 }
@@ -59,6 +61,7 @@ const defaultDeps: Omit<PostmortemDeps, "claimCheck"> = {
   findCandidates: (opts) => findRecentlyFailedOrdersForPaymentCheck(opts),
   retrieve: retrieveCheckoutForm,
   findPaymentItems: findOrderItemsForPayment,
+  findShippingCharges: findShippingChargesForPayment,
   recordOrphan: recordOrphanedPayment,
   verifySignature: (result) => verifyCheckoutFormSignature(result),
 };
@@ -66,7 +69,7 @@ const defaultDeps: Omit<PostmortemDeps, "claimCheck"> = {
 export async function inspectFailedOrderPayment(
   app: FastifyInstance,
   order: FailedOrder,
-  deps: Pick<PostmortemDeps, "retrieve" | "findPaymentItems" | "recordOrphan" | "verifySignature"> = defaultDeps,
+  deps: Pick<PostmortemDeps, "retrieve" | "findPaymentItems" | "findShippingCharges" | "recordOrphan" | "verifySignature"> = defaultDeps,
   now: () => Date = () => new Date(),
 ): Promise<FailedOrderPaymentCheck> {
   if (order.paymentStatus !== "failed" || !order.paymentRef) return "not_captured";
@@ -75,8 +78,14 @@ export async function inspectFailedOrderPayment(
   if (classification === "failure") return "not_captured";
   if (classification !== "success") return "inconclusive";
 
-  const paymentItems = verifyPaymentItemTransactions(result.itemTransactions, await deps.findPaymentItems(order.id));
-  const verified = deps.verifySignature(result) && paymentItems !== null && isVerifiedSuccessfulPayment(result, order);
+  // Sepet v1 ve v2 aynı kuralla doğrulanır (bkz. checkout.service.ts
+  // handlePaymentCallback): kalem kümesi kayıtlı satırlara, tutar sürüme göre.
+  const paymentBasket = verifyPaymentBasketTransactions(
+    result.itemTransactions,
+    await deps.findPaymentItems(order.id),
+    deps.findShippingCharges ? await deps.findShippingCharges(order.id) : [],
+  );
+  const verified = deps.verifySignature(result) && paymentBasket !== null && isVerifiedSuccessfulPayment(result, order);
   app.log.error(
     {
       orderId: order.id,

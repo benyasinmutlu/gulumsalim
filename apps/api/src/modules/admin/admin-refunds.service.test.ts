@@ -11,23 +11,45 @@ vi.mock("./admin-refunds.repository", () => ({
   resetRefundReleaseClaim: vi.fn(),
   MissingPaymentInfoError: class extends Error {},
 }));
+vi.mock("../orders/shipping-refunds.repository", () => ({
+  claimShippingRefundForRelease: vi.fn(),
+  commitShippingRefundRelease: vi.fn(),
+  findPendingShippingRefund: vi.fn(),
+  resetShippingRefundClaim: vi.fn(),
+}));
+vi.mock("../orders/cancellation-notifications", () => ({ notifyCustomerRefundCompleted: vi.fn().mockResolvedValue(undefined) }));
 
 import { refundItemPayment, refundPayment } from "../orders/iyzico.client";
 import { claimRefundForRelease, commitRefundRelease, resetRefundReleaseClaim } from "./admin-refunds.repository";
-import { confirmedRefund, RefundApiError, releaseRefund } from "./admin-refunds.service";
+import {
+  claimShippingRefundForRelease,
+  commitShippingRefundRelease,
+  findPendingShippingRefund,
+  resetShippingRefundClaim,
+} from "../orders/shipping-refunds.repository";
+import { notifyCustomerRefundCompleted } from "../orders/cancellation-notifications";
+import { confirmedRefund, RefundApiError, releaseRefund, releaseShippingRefund, ShippingRefundUncertainError } from "./admin-refunds.service";
 
 // Sipariş geneli indirim yüzünden iyzico bu kalem için 45.00 tahsil etti;
 // kalem toplamı 50.00 (bkz. muhasebe denetim raporu B4).
 const info = {
-  refundId: 1, orderItemId: 2, vendorId: 3, itemTotal: "50.00",
+  refundId: 1, orderItemId: 2, orderId: 9, orderNumber: "GS9", customerId: 11, productNameSnapshot: "Şal", vendorId: 3, itemTotal: "50.00",
   refundAmount: "45.00", refundAmountBasis: "paid_amount" as const, conversationId: "conv-1",
   refundTarget: { mode: "item" as const, id: "item-tx" }, vendorNetEarning: "40.00",
+};
+
+const shippingClaim = {
+  shippingChargeId: 70, orderId: 9, orderNumber: "GS9", vendorId: 3, customerId: 11,
+  paymentTransactionId: "ship-tx", refundAmount: "59.90", conversationId: "conv-ship",
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(claimRefundForRelease).mockResolvedValue(info);
   vi.mocked(commitRefundRelease).mockResolvedValue({ id: 1 } as never);
+  vi.mocked(findPendingShippingRefund).mockResolvedValue(null);
+  vi.mocked(claimShippingRefundForRelease).mockResolvedValue(shippingClaim);
+  vi.mocked(commitShippingRefundRelease).mockResolvedValue({ id: 70 } as never);
 });
 
 describe("releaseRefund", () => {
@@ -62,6 +84,63 @@ describe("releaseRefund", () => {
     vi.mocked(refundItemPayment).mockResolvedValue({ status: "failure", retryable: true, errorMessage: "retry" });
     await expect(releaseRefund(1, "1.2.3.4")).rejects.toBeInstanceOf(RefundApiError);
     expect(resetRefundReleaseClaim).toHaveBeenCalledWith(1);
+  });
+
+  it("tells the customer the amount actually refunded when no shipping refund is due", async () => {
+    vi.mocked(refundItemPayment).mockResolvedValue({ status: "success", price: "45.00", paymentId: "pay-1", conversationId: "conv-1" } as never);
+    await expect(releaseRefund(1, "1.2.3.4")).resolves.toEqual({ id: 1 });
+    expect(findPendingShippingRefund).toHaveBeenCalledWith(9, 3);
+    expect(claimShippingRefundForRelease).not.toHaveBeenCalled();
+    expect(notifyCustomerRefundCompleted).toHaveBeenCalledWith({
+      customerId: 11, orderNumber: "GS9", productNameSnapshot: "Şal", itemAmount: "45.00", shippingAmount: null,
+    });
+  });
+
+  // Satıcının son kalemi: kalem iadesinin hemen ardından aynı satıcının kargo
+  // ücreti, kargo kaleminin kendi iyzico işlem kimliğiyle iade edilir.
+  it("refunds the vendor's shipping charge right after the last item and reports both amounts", async () => {
+    vi.mocked(findPendingShippingRefund).mockResolvedValue({ id: 70 });
+    vi.mocked(refundItemPayment)
+      .mockResolvedValueOnce({ status: "success", price: "45.00", paymentId: "pay-1", conversationId: "conv-1" } as never)
+      .mockResolvedValueOnce({ status: "success", price: "59.9", paymentId: "pay-1", conversationId: "conv-ship" } as never);
+    const out = await releaseRefund(1, "1.2.3.4");
+    expect(out).toEqual({ id: 1, shippingRefund: { shippingChargeId: 70, status: "refunded", amount: "59.90" } });
+    expect(refundItemPayment).toHaveBeenNthCalledWith(2, { paymentTransactionId: "ship-tx", price: "59.90", ip: "1.2.3.4", conversationId: "conv-ship" });
+    expect(commitShippingRefundRelease).toHaveBeenCalledWith(70, {
+      refundedAmount: "59.90", amountSource: "provider_response", providerRefundRef: "conv-ship", providerPaymentId: "pay-1",
+    });
+    expect(notifyCustomerRefundCompleted).toHaveBeenCalledTimes(1);
+    expect(notifyCustomerRefundCompleted).toHaveBeenCalledWith(expect.objectContaining({ itemAmount: "45.00", shippingAmount: "59.90" }));
+  });
+
+  it("keeps the item refund when the shipping refund outcome is uncertain", async () => {
+    vi.mocked(findPendingShippingRefund).mockResolvedValue({ id: 70 });
+    vi.mocked(refundItemPayment)
+      .mockResolvedValueOnce({ status: "success", price: "45.00", paymentId: "pay-1", conversationId: "conv-1" } as never)
+      .mockRejectedValueOnce(new Error("timeout"));
+    const out = await releaseRefund(1, "1.2.3.4");
+    expect(out).toMatchObject({ id: 1, shippingRefund: { shippingChargeId: 70, status: "needs_check", amount: null } });
+    expect(commitShippingRefundRelease).not.toHaveBeenCalled();
+    expect(resetShippingRefundClaim).not.toHaveBeenCalled();
+    expect(notifyCustomerRefundCompleted).toHaveBeenCalledWith(expect.objectContaining({ itemAmount: "45.00", shippingAmount: null }));
+  });
+});
+
+describe("releaseShippingRefund", () => {
+  it("refunds the shipping basket item and notifies the customer with the shipping amount", async () => {
+    vi.mocked(refundItemPayment).mockResolvedValue({ status: "success", price: "59.90", paymentId: "pay-1", conversationId: "conv-ship" } as never);
+    await expect(releaseShippingRefund(70, "1.2.3.4")).resolves.toMatchObject({ refundedAmount: "59.90" });
+    expect(notifyCustomerRefundCompleted).toHaveBeenCalledWith({ customerId: 11, orderNumber: "GS9", shippingAmount: "59.90" });
+  });
+
+  it("never retries an ambiguous result and reopens only an explicit retryable failure", async () => {
+    vi.mocked(refundItemPayment).mockRejectedValueOnce(new Error("timeout"));
+    await expect(releaseShippingRefund(70, "1.2.3.4")).rejects.toBeInstanceOf(ShippingRefundUncertainError);
+    expect(resetShippingRefundClaim).not.toHaveBeenCalled();
+    vi.mocked(refundItemPayment).mockResolvedValueOnce({ status: "failure", retryable: true, errorMessage: "retry" });
+    await expect(releaseShippingRefund(70, "1.2.3.4")).rejects.toBeInstanceOf(RefundApiError);
+    expect(resetShippingRefundClaim).toHaveBeenCalledWith(70);
+    expect(commitShippingRefundRelease).not.toHaveBeenCalled();
   });
 });
 
