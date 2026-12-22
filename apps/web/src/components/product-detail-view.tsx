@@ -10,6 +10,7 @@ import ReviewForm from "@/app/(site)/urun/[slug]/review-form";
 import QuestionForm from "@/app/(site)/urun/[slug]/question-form";
 import ProductGallery from "@/components/product-gallery";
 import VirtualTryOn from "@/components/virtual-tryon";
+import { tryOnPlacementFor } from "@/lib/tryon";
 import FitPanel from "@/components/fit-panel";
 import StarRating from "@/components/star-rating";
 import ProductCard from "@/components/product-card";
@@ -155,6 +156,7 @@ export default async function ProductDetailView({
   if (!product) return null;
 
   const category = categories.find((c) => c.id === product.categoryId);
+  const tryOnPlacement = tryOnPlacementFor(product.categoryId, categories);
   // bkz. listeleme denetimi PL-4: 0076 kategori birleştirmesi (elbiseler ->
   // elbise vb.), satıcının kategori değişikliği ya da admin slug değişikliği
   // sonrası eski /{kategori}/{ürün} adresleri 404 veriyordu (Google'daki ve
@@ -380,9 +382,11 @@ export default async function ProductDetailView({
                 </p>
               )}
 
-              <div style={{ marginTop: "0.8rem" }}>
-                <VirtualTryOn productImage={product.images[0]?.url ?? null} productName={product.name} />
-              </div>
+              {tryOnPlacement && (
+                <div style={{ marginTop: "0.8rem" }}>
+                  <VirtualTryOn productImage={product.images[0]?.url ?? null} productName={product.name} placement={tryOnPlacement} />
+                </div>
+              )}
 
               {summary.total > 0 && (
                 <p style={{ marginTop: "0.6rem", fontSize: "0.85rem" }}>

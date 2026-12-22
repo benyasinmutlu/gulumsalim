@@ -24,6 +24,10 @@
 # production
 /build
 
+# MediaPipe WASM: build sırasında node_modules'tan kopyalanır
+# (scripts/copy-mediapipe-wasm.mjs)
+/public/mediapipe/
+
 # misc
 .DS_Store
 *.pem
