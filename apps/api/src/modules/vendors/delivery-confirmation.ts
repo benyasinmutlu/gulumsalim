@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { orderItems, orders, shipments } from "../../db/schema/index";
 import { env } from "../../config/env";
@@ -9,7 +9,10 @@ import {
   PTT_DELIVERY_AUTOMATIC_MESSAGE,
   PTT_TRACKED_PROVIDER_STATUSES,
   pttDeliveryDate,
+  pttHandoverDate,
 } from "../orders/delivery-rules";
+import { lockOrderRow, recomputeOrderStatus } from "../orders/order.repository";
+import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
 import { findPaidOrderItemForAction } from "./vendor-orders.repository";
 import { deliverOrderItem, InvalidStatusTransitionError, OrderItemNotFoundError } from "./vendor-orders.service";
 
@@ -41,7 +44,7 @@ export async function confirmDeliveryByCustomer(orderNumber: string, orderItemId
   if (item.vendorStatus !== "shipped") {
     throw new DeliveryNotAllowedError("Teslim onayı yalnız kargoya verilmiş ürünler için verilebilir");
   }
-  if (isPttTrackedShipment(item.shipmentProvider, item.shipmentProviderStatus)) {
+  if (isPttTrackedShipment(item.shipmentProvider, item.shipmentProviderStatus, item.trackingCarrier)) {
     throw new DeliveryNotAllowedError(PTT_DELIVERY_AUTOMATIC_MESSAGE);
   }
   try {
@@ -69,26 +72,75 @@ export async function confirmDeliveryByAdmin(orderItemId: number) {
   }
 }
 
-// PTT "teslim edildi" dediğinde gönderideki tüm "shipped" kalemleri PTT'nin
-// teslim tarihiyle teslim edilir. Henüz kargoya verilmemiş kalemlere
-// dokunulmaz (satıcı sonradan "kargoya verdi" derse tarama onları da alır).
+const PTT_DELIVERABLE_ITEM_STATUSES: Array<(typeof orderItems.$inferSelect)["vendorStatus"]> = ["pending", "processing", "shipped"];
+
+// PTT gönderiyi teslim ettiyse paket PTT'ye verilmiştir: satıcının hiç
+// "kargoya verildi" demediği (pending/processing) kalemler, PTT'nin gönderiyi
+// teslim aldığı an (ilk kabul hareketi, bkz. pttHandoverDate) ile kargoya
+// verildi sayılır; yoksa teslim anı kullanılır. Satıcı akışıyla aynı kilit
+// ve yeniden hesaplama (sipariş + gönderi durumu); müşteriye ayrıca
+// "kargoya verildi" bildirimi gitmez (hemen ardından teslim bildirimi gider).
+async function markPttHandedOverItemsShipped(
+  shipmentId: number,
+  orderId: number,
+  shippedAt: Date,
+  barcode: string | null,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await lockOrderRow(tx, orderId);
+    const updated = await tx
+      .update(orderItems)
+      .set({
+        vendorStatus: "shipped",
+        shippedAt,
+        ...(barcode ? { trackingCarrier: "PTT Kargo", trackingNumber: barcode } : {}),
+      })
+      .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, ["pending", "processing"])))
+      .returning({ id: orderItems.id });
+    if (updated.length === 0) return;
+    await recomputeOrderStatus(tx, orderId);
+    await tx
+      .update(shipments)
+      .set({ shippedAt: sql`COALESCE(${shipments.shippedAt}, ${shippedAt})`, updatedAt: new Date() })
+      .where(eq(shipments.id, shipmentId));
+    await syncShipmentAfterItemStatusChange(tx, shipmentId, "shipped");
+  });
+}
+
+// PTT "teslim edildi" dediğinde gönderideki kalemler PTT'nin teslim
+// tarihiyle teslim edilir. Satıcının hiç kargoya vermediği kalemler önce PTT
+// kabul anıyla kargoya verildi sayılır (markPttHandedOverItemsShipped);
+// aksi halde PTT teslimi gelse de teslim/hakediş hiç yazılmazdı.
+// İptal edilmiş kalemlere dokunulmaz.
 export async function deliverPttShipmentItems(
   shipmentId: number,
   events?: readonly PttTrackingEvent[] | null,
   now = new Date(),
 ): Promise<{ delivered: number; skipped: number }> {
   const [shipment] = await db
-    .select({ provider: shipments.provider, providerStatus: shipments.providerStatus, providerEvents: shipments.providerEvents })
+    .select({
+      orderId: shipments.orderId,
+      provider: shipments.provider,
+      providerStatus: shipments.providerStatus,
+      providerEvents: shipments.providerEvents,
+      trackingNumber: shipments.trackingNumber,
+    })
     .from(shipments)
     .where(eq(shipments.id, shipmentId))
     .limit(1);
   if (!shipment || shipment.provider !== "ptt" || shipment.providerStatus !== "delivered") return { delivered: 0, skipped: 0 };
-  const deliveredAt = pttDeliveryDate(events ?? (shipment.providerEvents as PttTrackingEvent[] | null), now);
+  const pttEvents = events ?? (shipment.providerEvents as PttTrackingEvent[] | null);
+  const deliveredAt = pttDeliveryDate(pttEvents, now);
   const items = await db
-    .select({ id: orderItems.id })
+    .select({ id: orderItems.id, vendorStatus: orderItems.vendorStatus })
     .from(orderItems)
-    .where(and(eq(orderItems.shipmentId, shipmentId), eq(orderItems.vendorStatus, "shipped")))
+    .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_DELIVERABLE_ITEM_STATUSES)))
     .orderBy(asc(orderItems.id));
+  if (items.some((item) => item.vendorStatus !== "shipped")) {
+    const handedOverAt = pttHandoverDate(pttEvents, now);
+    const shippedAt = handedOverAt && handedOverAt.getTime() <= deliveredAt.getTime() ? handedOverAt : deliveredAt;
+    await markPttHandedOverItemsShipped(shipmentId, shipment.orderId, shippedAt, shipment.trackingNumber);
+  }
   let delivered = 0;
   let skipped = 0;
   for (const { id } of items) {
@@ -103,17 +155,21 @@ export async function deliverPttShipmentItems(
   return { delivered, skipped };
 }
 
-// PTT "teslim edildi" yazılmış ama kalemi hâlâ "shipped" kalan gönderiler:
-// takip anında kalem işaretlemesi yarıda kaldıysa ya da satıcı kalemi PTT
-// tesliminden SONRA "kargoya verdi" yaptıysa. Takip worker'ı teslim edilmiş
-// gönderiyi bir daha sorgulamadığı için bu tarama saklanan PTT hareketleriyle
+// PTT "teslim edildi" yazılmış ama kalemi hâlâ teslim edilmemiş (kargoda ya
+// da satıcının hiç kargoya vermediği) gönderiler: takip anında kalem
+// işaretlemesi yarıda kaldıysa. Takip worker'ı teslim edilmiş gönderiyi bir
+// daha sorgulamadığı için bu tarama saklanan PTT hareketleriyle
 // (providerEvents) tamamlar; PTT'ye istek atmaz.
 export async function syncPttDeliveredShipments(now = new Date(), limit = 50): Promise<{ delivered: number; failed: number }> {
   const candidates = await db
     .selectDistinct({ id: shipments.id })
     .from(shipments)
     .innerJoin(orderItems, eq(orderItems.shipmentId, shipments.id))
-    .where(and(eq(shipments.provider, "ptt"), eq(shipments.providerStatus, "delivered"), eq(orderItems.vendorStatus, "shipped")))
+    .where(and(
+      eq(shipments.provider, "ptt"),
+      eq(shipments.providerStatus, "delivered"),
+      inArray(orderItems.vendorStatus, PTT_DELIVERABLE_ITEM_STATUSES),
+    ))
     .orderBy(asc(shipments.id))
     .limit(limit);
   let delivered = 0;
@@ -132,7 +188,9 @@ export async function syncPttDeliveredShipments(now = new Date(), limit = 50): P
 // varsayılan 10) geçmiş ve müşteri onaylamamış kalemler teslim sayılır
 // (delivered_at = şimdi). Kargoya verilme anı bilinmeyen eski kalemlerde
 // gönderinin, o da yoksa ödemenin anı esas alınır. PTT ile takip edilen
-// kalemler PTT teslim kaydını bekler ve burada hiç seçilmez.
+// kalemler PTT teslim kaydını bekler ve burada hiç seçilmez - PTT ön kaydı
+// kabul edilmeden (registered) başka kargoyla gönderilen kalem hariç
+// (bkz. delivery-rules.ts isPttTrackedShipment; aynı kural SQL'de).
 export function autoConfirmCandidateFilter(now: Date, days: number) {
   const shippedAtSql = sql`COALESCE(${orderItems.shippedAt}, ${shipments.shippedAt}, ${orders.paidAt}, ${orders.createdAt})`;
   return and(
@@ -144,6 +202,12 @@ export function autoConfirmCandidateFilter(now: Date, days: number) {
       isNull(shipments.provider),
       ne(shipments.provider, "ptt"),
       notInArray(shipments.providerStatus, [...PTT_TRACKED_PROVIDER_STATUSES]),
+      and(
+        eq(shipments.providerStatus, "registered"),
+        isNotNull(orderItems.trackingCarrier),
+        sql`btrim(${orderItems.trackingCarrier}) <> ''`,
+        sql`${orderItems.trackingCarrier} NOT ILIKE '%ptt%'`,
+      ),
     ),
   );
 }

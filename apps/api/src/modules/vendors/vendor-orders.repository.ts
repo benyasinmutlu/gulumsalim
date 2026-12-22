@@ -108,11 +108,11 @@ export async function listVendorOrderItems(vendorId: number) {
     // Owner kararı (2026-12-15): teslimi satıcı işaretlemez. PTT gönderisi PTT
     // teslim kaydıyla, diğerleri müşteri onayıyla ya da bu tarihte otomatik
     // teslim sayılır (bkz. orders/delivery-rules.ts).
-    deliveryMode: deliveryModeOf(row.shipmentProvider, row.shipmentProviderStatus),
+    deliveryMode: deliveryModeOf(row.shipmentProvider, row.shipmentProviderStatus, row.trackingCarrier),
     autoDeliveryAt: autoDeliveryDueAt({
       vendorStatus: row.vendorStatus,
       shippedAt: row.shippedAt,
-      pttTracked: isPttTrackedShipment(row.shipmentProvider, row.shipmentProviderStatus),
+      pttTracked: isPttTrackedShipment(row.shipmentProvider, row.shipmentProviderStatus, row.trackingCarrier),
       days: env.DELIVERY_AUTO_CONFIRM_DAYS,
     })?.toISOString() ?? null,
   }));

@@ -201,7 +201,54 @@ describe.runIf(Boolean(integrationDatabaseUrl))("delivery rules integration", ()
 
     const { orderNumber: pttOrder, item: pttItem } = await shippedItem(new Date());
     await markPtt(pttItem.shipmentId!, "registered");
+    await db.update(schema.orderItems).set({ trackingCarrier: "PTT Kargo", trackingNumber: "2750365698456" }).where(eq(schema.orderItems.id, pttItem.id));
     await expect(delivery.confirmDeliveryByCustomer(pttOrder, pttItem.id)).rejects.toThrow(/PTT/);
     expect((await reload(pttItem.id)).vendorStatus).toBe("shipped");
+
+    // PTT ön kaydı kabul edilmeden ürün başka kargoyla (Aras) gönderildi:
+    // müşteri onayı açık.
+    const { orderNumber: otherCarrierOrder, item: otherCarrierItem } = await shippedItem(new Date());
+    await markPtt(otherCarrierItem.shipmentId!, "registered");
+    await delivery.confirmDeliveryByCustomer(otherCarrierOrder, otherCarrierItem.id);
+    expect((await reload(otherCarrierItem.id)).vendorStatus).toBe("delivered");
+  });
+
+  it("PTT ön kaydı varken başka kargoyla gönderilen kalemi otomatik onaylar, PTT ile gönderileni bekletir", async () => {
+    const now = new Date();
+    const { item: aras } = await shippedItem(new Date(now.getTime() - 11 * DAY));
+    await markPtt(aras.shipmentId!, "registered");
+    const { item: ptt } = await shippedItem(new Date(now.getTime() - 11 * DAY));
+    await markPtt(ptt.shipmentId!, "registered");
+    await db.update(schema.orderItems).set({ trackingCarrier: "PTT Kargo", trackingNumber: "2750365698456" }).where(eq(schema.orderItems.id, ptt.id));
+
+    await delivery.autoConfirmShippedItems(now, { days: 10, maxPages: 100 });
+
+    expect((await reload(aras.id)).vendorStatus).toBe("delivered");
+    expect((await reload(ptt.id)).vendorStatus).toBe("shipped");
+  });
+
+  it("PTT teslim ettiğinde satıcının kargoya vermediği kalemi PTT kabul anıyla kargoya verip teslim eder", async () => {
+    const { item } = await shippedItem(new Date());
+    // Satıcı hiç "kargoya verildi" demedi.
+    await db
+      .update(schema.orderItems)
+      .set({ vendorStatus: "processing", shippedAt: null, trackingCarrier: null, trackingNumber: null })
+      .where(eq(schema.orderItems.id, item.id));
+    const events = [
+      { sequence: 1, statusId: "1", description: "KABUL EDİLDİ", location: "ANKARA", date: "05/12/2026 10:00" },
+      { sequence: 2, statusId: "9", description: "ALICISINA TESLİM EDİLDİ", location: "İSTANBUL", date: "09/12/2026 14:35" },
+    ];
+    await markPtt(item.shipmentId!, "delivered", events);
+
+    expect(await delivery.deliverPttShipmentItems(item.shipmentId!, events, new Date("2026-12-15T09:00:00Z")))
+      .toEqual({ delivered: 1, skipped: 0 });
+
+    const row = await reload(item.id);
+    expect(row.vendorStatus).toBe("delivered");
+    expect(row.shippedAt!.toISOString()).toBe("2026-12-05T07:00:00.000Z");
+    expect(row.deliveredAt!.toISOString()).toBe("2026-12-09T11:35:00.000Z");
+    expect(row.trackingCarrier).toBe("PTT Kargo");
+    expect(row.trackingNumber).toBe("2750365698456");
+    expect(await earningsFor(item.id)).toHaveLength(1);
   });
 });

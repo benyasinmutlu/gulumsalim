@@ -808,18 +808,21 @@ async function toCustomerOrderView(row: OrderRow) {
       shipmentProviderStatus,
     }),
     // Owner kararı (2026-12-15): "Teslim aldım" onayı ve otomatik teslim tarihi.
-    deliveryMode: deliveryModeOf(shipmentProvider, shipmentProviderStatus),
+    // PTT ön kaydı kabul edilmeden başka kargoyla gönderilen kalem diğer
+    // kargolar gibi teslim edilir (bkz. delivery-rules.ts isPttTrackedShipment).
+    deliveryMode: deliveryModeOf(shipmentProvider, shipmentProviderStatus, item.trackingCarrier),
     deliveryConfirmable: isCustomerDeliveryConfirmable({
       paymentStatus: row.paymentStatus,
       vendorStatus: item.vendorStatus,
       shipmentProvider,
       shipmentProviderStatus,
+      trackingCarrier: item.trackingCarrier,
     }),
     autoDeliveryAt: row.paymentStatus === "paid"
       ? autoDeliveryDueAt({
         vendorStatus: item.vendorStatus,
         shippedAt: item.shippedAt,
-        pttTracked: isPttTrackedShipment(shipmentProvider, shipmentProviderStatus),
+        pttTracked: isPttTrackedShipment(shipmentProvider, shipmentProviderStatus, item.trackingCarrier),
         days: env.DELIVERY_AUTO_CONFIRM_DAYS,
       })?.toISOString() ?? null
       : null,

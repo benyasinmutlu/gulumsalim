@@ -67,6 +67,10 @@ export interface PttRegistrationResult {
 export interface PttDeletionResult {
   code: number;
   description: string;
+  // true: PTT kaydı sildi (hataKodu=1). false: PTT bu referansla silinecek
+  // bir kayıt olmadığını söyledi (açıklama "bulunamadı" vb.). Diğer bütün
+  // yanıtlar PttError olarak atılır.
+  deleted: boolean;
 }
 
 export interface PttTrackingEvent {
@@ -168,6 +172,85 @@ function asNumber(value: unknown, fallback = -1): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function asOptionalNumber(value: unknown): number | null {
+  const text = asString(value);
+  if (text === null) return null;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function asBoolean(value: unknown): boolean | null {
+  if (value === true || value === false) return value;
+  const text = asString(value)?.toLowerCase();
+  if (text === "true") return true;
+  if (text === "false") return false;
+  return null;
+}
+
+// fast-xml-parser öznitelikli öğeyi (SOAP 1.2 <Text xml:lang="..">) bir
+// { "#text": ... } nesnesi olarak, birden çok dil varsa dizi olarak döndürür.
+function textOf(value: unknown): string | null {
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const text = textOf(entry);
+      if (text) return text;
+    }
+    return null;
+  }
+  if (value && typeof value === "object") return asString((value as Record<string, unknown>)["#text"]);
+  return asString(value);
+}
+
+// Fault Detail içindeki ilk Message (WSDL: SorguException > Exception.Message).
+function detailMessage(value: unknown, depth = 0): string | null {
+  if (!value || typeof value !== "object" || depth > 6) return null;
+  const record = value as Record<string, unknown>;
+  for (const key of ["Message", "message"]) {
+    const text = textOf(record[key]);
+    if (text) return text;
+  }
+  for (const child of Object.values(record)) {
+    const text = detailMessage(child, depth + 1);
+    if (text) return text;
+  }
+  return null;
+}
+
+function soapFaultMessage(fault: Record<string, any>): string {
+  const reason = textOf(fault?.Reason?.Text) ?? textOf(fault?.faultstring);
+  const detail = detailMessage(fault?.Detail ?? fault?.detail);
+  if (reason && detail && !reason.includes(detail) && !detail.includes(reason)) return `${reason}: ${detail}`;
+  return detail ?? reason ?? "PTT SOAP hatası";
+}
+
+// PTT metinleri hem Türkçe karakterli ("ŞİFRE") hem ASCII büyük harfli
+// ("SIFRE", "TESLIM EDILDI") gelebilir: karşılaştırma için küçük harfe
+// çevrilip Türkçe harfler ASCII karşılığına indirgenir.
+export function foldPttText(value: string | null | undefined): string {
+  return (value ?? "")
+    .toLocaleLowerCase("tr-TR")
+    .replace(/\u0307/g, "")
+    .replace(/ı/g, "i")
+    .replace(/ç/g, "c")
+    .replace(/ğ/g, "g")
+    .replace(/ö/g, "o")
+    .replace(/ş/g, "s")
+    .replace(/ü/g, "u");
+}
+
+const AUTH_FAILURE_PATTERN = /sifre|parola|yetki|kullanici adi|password|unauthori[sz]ed|authenticat/;
+const NOT_FOUND_PATTERN = /bulunamad|bulunmamakta|bulunmuyor|kayit yok|kaydi yok|mevcut degil|not found/;
+
+// Kimlik doğrulama reddi (yanlış/ayrı takip şifresi gibi): kayıt sonucu
+// belirsiz sayılmaz, takip turunda error seviyesinde loglanır.
+export function isPttAuthFailureText(value: string): boolean {
+  return AUTH_FAILURE_PATTERN.test(foldPttText(value));
+}
+
+function isPttNotFoundText(value: string): boolean {
+  return NOT_FOUND_PATTERN.test(foldPttText(value));
+}
+
 const parser = new XMLParser({
   removeNSPrefix: true,
   ignoreAttributes: false,
@@ -175,25 +258,44 @@ const parser = new XMLParser({
   trimValues: true,
 });
 
-function responsePayload(xml: string, responseName: string): Record<string, unknown> {
-  let parsed: Record<string, any>;
+function parseXml(xml: string): Record<string, any> | null {
   try {
-    parsed = parser.parse(xml);
+    const parsed = parser.parse(xml);
+    return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
-    throw new PttError("PTT geçersiz XML yanıtı döndürdü", "PTT_INVALID_XML", false, true);
+    return null;
   }
-  const body = parsed?.Envelope?.Body;
-  const fault = body?.Fault;
-  if (fault) {
-    const reason = asString(fault?.Reason?.Text) ?? asString(fault?.faultstring) ?? "PTT SOAP hatası";
-    throw new PttError(reason.slice(0, 300), "PTT_SOAP_FAULT");
-  }
-  const result = body?.[responseName]?.return;
-  if (!result || typeof result !== "object") {
-    throw new PttError("PTT yanıtında beklenen sonuç alanı yok", "PTT_INVALID_RESPONSE", false, true);
-  }
-  return result as Record<string, unknown>;
 }
+
+// PTT takip hareketinde tarih (ITARIH) ve saat (ISAAT, WSDL OutputDongu)
+// ayrı alanlardır. Saat "SS:dd(:ss)" ya da sayıya çevrilmiş "SSdd(ss)"
+// gelebilir; okunabiliyorsa tarihe eklenir (bkz. delivery-rules parsePttDate).
+function eventTime(value: unknown): string | null {
+  const text = asString(value);
+  if (!text) return null;
+  if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(text)) return text;
+  if (/^\d{3,6}$/.test(text)) {
+    const padded = text.padStart(text.length <= 4 ? 4 : 6, "0");
+    return padded.match(/\d{2}/g)!.join(":");
+  }
+  return null;
+}
+
+function eventDate(event: Record<string, unknown>): string | null {
+  const date = asString(event.ITARIH);
+  if (!date) return null;
+  const time = eventTime(event.ISAAT);
+  return time && !/\d{1,2}:\d{2}/.test(date) ? `${date} ${time}` : date;
+}
+
+interface PttHttpResponse {
+  ok: boolean;
+  status: number;
+  text: string;
+}
+
+// PttClientOptions.customerId: WSDL'de musteriId xs:int.
+export const PTT_CUSTOMER_ID_MAX = 2_147_483_647;
 
 export class PttClient {
   private readonly fetchImpl: typeof fetch;
@@ -202,7 +304,9 @@ export class PttClient {
   private readonly trackingUrl: string;
 
   constructor(private readonly options: PttClientOptions) {
-    if (!/^\d{9,10}$/.test(options.customerId)) throw new PttError("PTT müşteri numarası 9-10 haneli olmalı", "PTT_INVALID_CUSTOMER_ID");
+    if (!/^\d{9,10}$/.test(options.customerId) || Number(options.customerId) > PTT_CUSTOMER_ID_MAX) {
+      throw new PttError(`PTT müşteri numarası 9-10 haneli ve en fazla ${PTT_CUSTOMER_ID_MAX} olmalı`, "PTT_INVALID_CUSTOMER_ID");
+    }
     if (!options.password) throw new PttError("PTT şifresi yapılandırılmamış", "PTT_NOT_CONFIGURED");
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 15_000;
@@ -216,18 +320,35 @@ export class PttClient {
       .replaceAll(this.options.password, "[PTT_SECRET]");
   }
 
-  private payload(xml: string, responseName: string): Record<string, unknown> {
-    try {
-      return responsePayload(xml, responseName);
-    } catch (error) {
-      if (error instanceof PttError) {
-        throw new PttError(this.safeMessage(error.message), error.code, error.unknownOutcome, error.retryable);
-      }
-      throw error;
+  // Yanıt gövdesi HTTP durumundan ÖNCE okunur: SOAP 1.2 / Axis2, WSDL'deki
+  // SorguException fault'unu HTTP 500 ile döndürür. Fault, PTT'nin isteği
+  // işleyip reddettiği kesin bir sonuçtur (unknownOutcome=false); PTT'nin
+  // metni (kimlik bilgileri maskelenmiş) hataya taşınır. Fault olmayan 5xx,
+  // zaman aşımı ya da çözülemeyen/eksik 200 yanıtı ise kayıt çağrısında
+  // (mayHaveCommitted) sonucu belirsiz sayılır ve referansla uzlaştırılır.
+  private interpret(response: PttHttpResponse, responseName: string, mayHaveCommitted: boolean): Record<string, unknown> {
+    const parsed = parseXml(response.text);
+    const fault = parsed?.Envelope?.Body?.Fault;
+    if (fault && typeof fault === "object") {
+      const message = this.safeMessage(soapFaultMessage(fault)).slice(0, 300);
+      throw new PttError(message, isPttAuthFailureText(message) ? "PTT_AUTH_FAILED" : "PTT_SOAP_FAULT");
     }
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        throw new PttError(`PTT servisi HTTP ${response.status} döndürdü (kimlik doğrulama reddedildi)`, "PTT_AUTH_FAILED");
+      }
+      const retryable = response.status >= 500 || response.status === 408 || response.status === 429;
+      throw new PttError(`PTT servisi HTTP ${response.status} döndürdü`, "PTT_HTTP_ERROR", mayHaveCommitted && retryable, retryable);
+    }
+    if (!parsed?.Envelope) throw new PttError("PTT geçersiz XML yanıtı döndürdü", "PTT_INVALID_XML", mayHaveCommitted, true);
+    const result = parsed.Envelope.Body?.[responseName]?.return;
+    if (!result || typeof result !== "object") {
+      throw new PttError("PTT yanıtında beklenen sonuç alanı yok", "PTT_INVALID_RESPONSE", mayHaveCommitted, true);
+    }
+    return result as Record<string, unknown>;
   }
 
-  private async call(url: string, action: string, body: string, mayHaveCommitted: boolean): Promise<string> {
+  private async call(url: string, action: string, body: string, mayHaveCommitted: boolean): Promise<PttHttpResponse> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
@@ -241,11 +362,7 @@ export class PttClient {
         signal: controller.signal,
       });
       const text = await response.text();
-      if (!response.ok) {
-        const retryable = response.status >= 500 || response.status === 408 || response.status === 429;
-        throw new PttError(`PTT servisi HTTP ${response.status} döndürdü`, "PTT_HTTP_ERROR", mayHaveCommitted && retryable, retryable);
-      }
-      return text;
+      return { ok: response.ok, status: response.status, text };
     } catch (error) {
       if (error instanceof PttError) throw error;
       const timedOut = error instanceof Error && error.name === "AbortError";
@@ -272,7 +389,8 @@ export class PttClient {
     const recipientName = requiredText(input.recipient.name, "Alıcı adı", 5, 100);
     const recipientAddress = requiredText(input.recipient.address, "Alıcı adresi", 5, 255);
     const recipientCity = requiredText(input.recipient.city, "Alıcı ili", 3, 100);
-    const recipientDistrict = requiredText(input.recipient.district, "Alıcı ilçesi", 3, 100);
+    // İki harfli ilçeler var (Trabzon "Of"); alt sınır 2.
+    const recipientDistrict = requiredText(input.recipient.district, "Alıcı ilçesi", 2, 100);
     const recipientEmail = optionalText(input.recipient.email, "Alıcı e-postası", 100);
     const senderName = requiredText(input.sender.name, "Gönderici adı", 1, 100);
     const senderAddress = requiredText(input.sender.address, "Gönderici adresi", 1, 255);
@@ -291,7 +409,9 @@ export class PttClient {
     const width = input.package.widthCm == null ? undefined : positiveInteger(input.package.widthCm, "En");
     const length = input.package.lengthCm == null ? undefined : positiveInteger(input.package.lengthCm, "Boy");
     const height = input.package.heightCm == null ? undefined : positiveInteger(input.package.heightCm, "Yükseklik");
-    const calculatedDesi = width && length && height ? Math.max(1, Math.ceil((width * length * height) / 3000 * 100) / 100) : undefined;
+    // desi = max(1, ⌈en×boy×yükseklik / 3000 × 100⌉ / 100); cm³/30 yüzde-desi
+    // (epsilon kayan nokta artığını yutar, bkz. ptt-rules.ts pttDesiFromVolume).
+    const calculatedDesi = width && length && height ? Math.max(1, Math.ceil((width * length * height) / 30 - 1e-9) / 100) : undefined;
     const desi = input.package.desi ?? calculatedDesi;
     if (desi !== undefined && (!Number.isFinite(desi) || desi <= 0 || desi > 99_999_999.99)) {
       throw new PttError("Desi 0'dan büyük ve en fazla 10,2 basamaklı olmalı", "PTT_INVALID_PACKAGE");
@@ -318,20 +438,48 @@ export class PttClient {
       UPLOAD_NS,
       UPLOAD_XSD_NS,
     );
-    const xml = await this.call(this.uploadUrl, "urn:kabulEkle2", payload, true);
-    const result = this.payload(xml, "kabulEkle2Response");
-    const overallCode = asNumber(result.hataKodu);
-    const overallDescription = asString(result.aciklama) ?? "PTT kayıt sonucu alınamadı";
+    const result = this.interpret(await this.call(this.uploadUrl, "urn:kabulEkle2", payload, true), "kabulEkle2Response", true);
+    const overallCode = asOptionalNumber(result.hataKodu);
+    const overallDescription = asString(result.aciklama);
+    const safeOverall = this.safeMessage(overallDescription ?? "açıklama yok").slice(0, 200);
+    const definitiveOverallFailure = () => new PttError(
+      safeOverall,
+      isPttAuthFailureText(safeOverall) ? "PTT_AUTH_FAILED" : `PTT_REGISTER_${overallCode}`,
+    );
     const row = asArray(result.dongu as Record<string, unknown> | Record<string, unknown>[])[0];
-    if (!row) throw new PttError("PTT kabul yanıtında gönderi sonucu yok", "PTT_INVALID_RESPONSE", false, true);
-    const rowCode = asNumber(row?.donguHataKodu, overallCode);
-    const rowDescription = asString(row?.donguAciklama) ?? overallDescription;
-    const barcode = asString(row?.barkod) ?? asString(row?.barkodNo);
-    const success = row?.donguSonuc === true || String(row?.donguSonuc).toLowerCase() === "true" || rowCode === 1;
-    if (!success) {
-      throw new PttError(this.safeMessage(rowDescription).slice(0, 300), `PTT_REGISTER_${rowCode}`);
+    if (!row) {
+      // Satır sonucu yok. Açık bir genel hata kodu (≠1, ör. kimlik doğrulama)
+      // isteğin bütünüyle reddedildiğini söyler; kod yoksa ya da 1 ise PTT'nin
+      // kaydı oluşturup oluşturmadığı bilinmez: tekrar gönderilmez, referansla
+      // uzlaştırılır.
+      if (overallCode !== null && overallCode !== 1) throw definitiveOverallFailure();
+      throw new PttError(
+        `PTT kabul yanıtında gönderi sonucu yok (genel kod ${overallCode ?? "yok"}: ${safeOverall})`,
+        "PTT_INVALID_RESPONSE",
+        true,
+        true,
+      );
     }
-    return { barcode, code: rowCode, description: rowDescription };
+    const rowResult = asBoolean(row.donguSonuc);
+    const rowCode = asOptionalNumber(row.donguHataKodu);
+    const rowDescription = asString(row.donguAciklama) ?? overallDescription ?? "PTT kayıt sonucu alınamadı";
+    const barcode = asString(row.barkod) ?? asString(row.barkodNo);
+    // donguSonuc=false her zaman hatadır (genel hataKodu 1 olsa bile). Satır
+    // sonucu yoksa satır kodu belirler; o da yoksa genel kod 1 iken bile
+    // sonuç belirsiz sayılır.
+    if (rowResult === false || (rowResult === null && rowCode !== null && rowCode !== 1)) {
+      throw new PttError(this.safeMessage(rowDescription).slice(0, 300), `PTT_REGISTER_${rowCode ?? "REJECTED"}`);
+    }
+    if (rowResult === null && rowCode === null) {
+      if (overallCode !== null && overallCode !== 1) throw definitiveOverallFailure();
+      throw new PttError(
+        `PTT kabul satırının sonucu belirsiz (genel kod ${overallCode ?? "yok"}: ${safeOverall})`,
+        "PTT_INVALID_RESPONSE",
+        true,
+        true,
+      );
+    }
+    return { barcode, code: rowCode ?? 1, description: rowDescription };
   }
 
   async deleteByReference(fileName: string, reference: string): Promise<PttDeletionResult> {
@@ -346,12 +494,17 @@ export class PttClient {
       UPLOAD_NS,
       UPLOAD_XSD_NS,
     );
-    const xml = await this.call(this.uploadUrl, "urn:referansVeriSil", payload, true);
-    const result = this.payload(xml, "referansVeriSilResponse");
-    const code = asNumber(result.hataKodu);
-    const description = asString(result.aciklama) ?? "PTT silme sonucu alınamadı";
-    if (code !== 1) throw new PttError(this.safeMessage(description).slice(0, 300), `PTT_DELETE_${code}`);
-    return { code, description };
+    const result = this.interpret(await this.call(this.uploadUrl, "urn:referansVeriSil", payload, true), "referansVeriSilResponse", true);
+    const code = asOptionalNumber(result.hataKodu);
+    const description = this.safeMessage(asString(result.aciklama) ?? "PTT silme sonucu alınamadı").slice(0, 300);
+    if (code === 1) return { code, description, deleted: true };
+    if (code === null) {
+      throw new PttError(`PTT silme yanıtında sonuç kodu yok: ${description}`, "PTT_INVALID_RESPONSE", true, true);
+    }
+    if (isPttAuthFailureText(description)) throw new PttError(description, "PTT_AUTH_FAILED");
+    // PTT'nin "silinecek kayıt bulunamadı" yanıtı: bu referansla canlı kayıt yok.
+    if (isPttNotFoundText(description)) return { code, description, deleted: false };
+    throw new PttError(description, `PTT_DELETE_${code}`);
   }
 
   async trackByReference(reference: string): Promise<PttTrackingResult> {
@@ -360,8 +513,8 @@ export class PttClient {
       TRACKING_NS,
       TRACKING_XSD_NS,
     );
-    const xml = await this.call(this.trackingUrl, "urn:gonderiSorgu_referansNo2", payload, false);
-    return this.parseTracking(xml, "gonderiSorgu_referansNo2Response", reference);
+    const response = await this.call(this.trackingUrl, "urn:gonderiSorgu_referansNo2", payload, false);
+    return this.parseTracking(response, "gonderiSorgu_referansNo2Response", reference);
   }
 
   async trackByBarcode(barcode: string): Promise<PttTrackingResult> {
@@ -370,24 +523,30 @@ export class PttClient {
       TRACKING_NS,
       TRACKING_XSD_NS,
     );
-    const xml = await this.call(this.trackingUrl, "urn:gonderiSorgu2", payload, false);
-    return this.parseTracking(xml, "gonderiSorgu2Response", null);
+    const response = await this.call(this.trackingUrl, "urn:gonderiSorgu2", payload, false);
+    return this.parseTracking(response, "gonderiSorgu2Response", null);
   }
 
-  private parseTracking(xml: string, responseName: string, reference: string | null): PttTrackingResult {
-    const result = this.payload(xml, responseName);
+  private parseTracking(response: PttHttpResponse, responseName: string, reference: string | null): PttTrackingResult {
+    const result = this.interpret(response, responseName, false);
     const code = asNumber(result.sonucKodu);
-    const description = asString(result.sonucAciklama) ?? "";
+    const description = this.safeMessage(asString(result.sonucAciklama) ?? "");
     const barcode = asString(result.BARNO);
+    const found = Boolean(barcode) && code >= 0;
+    // Takip servisi kabul servisinden ayrı bir şifre isteyebilir; reddi
+    // "henüz görünmüyor" ile karıştırılmaz.
+    if (!found && isPttAuthFailureText(description)) {
+      throw new PttError(`PTT takip servisi kimlik bilgilerini reddetti: ${description}`.slice(0, 300), "PTT_AUTH_FAILED");
+    }
     const events = asArray(result.dongu as Record<string, unknown> | Record<string, unknown>[]).map((event) => ({
       sequence: event.siraNo == null ? null : asNumber(event.siraNo),
       statusId: asString(event.gonderiDurumId) ?? asString(event.IKODU),
       description: asString(event.ISLEM) ?? "",
       location: asString(event.IMERK),
-      date: asString(event.ITARIH),
+      date: eventDate(event),
     }));
     return {
-      found: Boolean(barcode) && code >= 0,
+      found,
       barcode,
       reference: reference ?? asString(result.reserve2),
       resultCode: code,

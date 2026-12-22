@@ -154,7 +154,7 @@ export async function transitionOrderItemStatus(
   // sayılır (bkz. orders/delivery-rules.ts, vendors/delivery-confirmation.ts).
   if (nextStatus === "delivered") {
     throw new SellerDeliveryNotAllowedError(sellerDeliveryBlockedMessage(
-      isPttTrackedShipment(item.shipmentProvider, item.shipmentProviderStatus),
+      isPttTrackedShipment(item.shipmentProvider, item.shipmentProviderStatus, item.trackingCarrier),
       env.DELIVERY_AUTO_CONFIRM_DAYS,
     ));
   }

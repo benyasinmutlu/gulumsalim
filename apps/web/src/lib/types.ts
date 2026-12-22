@@ -1346,6 +1346,8 @@ export interface AdminOrderDetail extends AdminOrderRow {
     shippedAt: string | null;
     // bkz. satıcı denetimi VB-1/VB-5: PTT kayıt durumu (shipment yoksa null).
     shipmentProviderStatus: string | null;
+    // PTT'nin son hata/uyarı notu (ör. PTT_RETURNED: gönderi iade edildi).
+    shipmentProviderLastError?: string | null;
     paidAmount?: string | null;
     campaignDiscount?: string;
     // Bu kaleme yazılmış satıcı kesintileri (geç kargo / aldatıcı satış cezası).
