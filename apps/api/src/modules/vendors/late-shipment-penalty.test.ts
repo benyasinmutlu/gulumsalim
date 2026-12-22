@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isShipmentLate, latePenaltyAmount, LATE_SHIPMENT_PENALTY_PERCENT } from "./late-shipment-penalty";
+import { effectiveShippedAt, isShipmentLate, latePenaltyAmount, LATE_SHIPMENT_PENALTY_PERCENT } from "./late-shipment-penalty";
 
 const ist = (iso: string) => new Date(`${iso}+03:00`);
 
@@ -33,5 +33,38 @@ describe("late shipment penalty", () => {
     expect(isShipmentLate({ paidAt, shippedAt: ist("2026-12-08T17:00:00") }, ist("2026-12-10T00:00:00"))).toBe(false);
     expect(isShipmentLate({ paidAt, shippedAt: null }, ist("2026-12-08T17:59:00"))).toBe(false);
     expect(isShipmentLate({ paidAt, shippedAt: null }, ist("2026-12-08T18:01:00"))).toBe(true);
+  });
+});
+
+describe("PTT kabul anı (effectiveShippedAt)", () => {
+  const now = ist("2026-12-12T10:00:00");
+  const kabul = { sequence: 1, statusId: null, description: "KABUL EDİLDİ", location: "ANKARA", date: "08/12/2026 16:30" };
+  const dagitim = { sequence: 2, statusId: null, description: "DAĞITIMA ÇIKARILDI", location: "İSTANBUL", date: "10/12/2026 09:00" };
+
+  it("satıcı hiç 'kargoya verildi' demediyse PTT kabul anını kullanır", () => {
+    expect(effectiveShippedAt({ shippedAt: null, shipmentProvider: "ptt", providerEvents: [kabul, dagitim] }, now))
+      .toEqual(ist("2026-12-08T16:30:00"));
+  });
+
+  it("PTT kabulü satıcının tıklamasından önceyse PTT kabulünü, sonraysa tıklamayı kullanır", () => {
+    const lateClick = ist("2026-12-10T11:00:00");
+    expect(effectiveShippedAt({ shippedAt: lateClick, shipmentProvider: "ptt", providerEvents: [kabul] }, now))
+      .toEqual(ist("2026-12-08T16:30:00"));
+    const earlyClick = ist("2026-12-08T09:00:00");
+    expect(effectiveShippedAt({ shippedAt: earlyClick, shipmentProvider: "ptt", providerEvents: [kabul] }, now)).toEqual(earlyClick);
+  });
+
+  it("PTT dışı gönderide ya da hareket yokken satıcının tıklamasını kullanır", () => {
+    const click = ist("2026-12-10T11:00:00");
+    expect(effectiveShippedAt({ shippedAt: click, shipmentProvider: null, providerEvents: [kabul] }, now)).toEqual(click);
+    expect(effectiveShippedAt({ shippedAt: click, shipmentProvider: "ptt", providerEvents: [] }, now)).toEqual(click);
+    expect(effectiveShippedAt({ shippedAt: null, shipmentProvider: "ptt", providerEvents: null }, now)).toBeNull();
+  });
+
+  it("zamanında PTT'ye verilip sisteme geç işlenen kalem geç sayılmaz", () => {
+    const paidAt = ist("2026-12-07T10:00:00"); // son tarih Çarşamba 2026-12-09 10:00
+    const shippedAt = effectiveShippedAt({ shippedAt: ist("2026-12-10T11:00:00"), shipmentProvider: "ptt", providerEvents: [kabul] }, now);
+    expect(isShipmentLate({ paidAt, shippedAt }, now)).toBe(false);
+    expect(isShipmentLate({ paidAt, shippedAt: ist("2026-12-10T11:00:00") }, now)).toBe(true);
   });
 });

@@ -4,9 +4,13 @@ import {
   autoDeliveryDueAt,
   deliveryModeOf,
   isCustomerDeliveryConfirmable,
+  isPttCarrierName,
+  isPttReturnEvent,
   isPttTrackedShipment,
   parsePttDate,
   pttDeliveryDate,
+  pttHandoverDate,
+  pttTrackingIndicatesReturn,
   sellerDeliveryBlockedMessage,
 } from "./delivery-rules";
 
@@ -26,6 +30,23 @@ describe("PTT takibi kapsamı", () => {
     expect(isPttTrackedShipment(null, "tracking")).toBe(false);
     expect(isPttTrackedShipment(null, null)).toBe(false);
     expect(deliveryModeOf(null, null)).toBe("customer_or_auto");
+  });
+
+  it("PTT kabul etmeden başka kargoyla gönderilen kalemde PTT bekleme kuralını kaldırır", () => {
+    expect(isPttCarrierName("PTT Kargo")).toBe(true);
+    expect(isPttCarrierName("ptt")).toBe(true);
+    expect(isPttCarrierName("Aras Kargo")).toBe(false);
+    expect(isPttCarrierName(null)).toBe(false);
+    // Ön kayıt (registered) + başka kargo: müşteri onayı / otomatik onay.
+    expect(isPttTrackedShipment("ptt", "registered", "Aras Kargo")).toBe(false);
+    expect(deliveryModeOf("ptt", "registered", "Yurtiçi Kargo")).toBe("customer_or_auto");
+    // Ön kayıt + PTT ya da taşıyıcı henüz yok: PTT bekleme kuralı sürer.
+    expect(isPttTrackedShipment("ptt", "registered", "PTT Kargo")).toBe(true);
+    expect(isPttTrackedShipment("ptt", "registered", null)).toBe(true);
+    expect(isPttTrackedShipment("ptt", "registered")).toBe(true);
+    // PTT gönderiyi kabul ettiyse PTT kaydı belirleyicidir.
+    expect(isPttTrackedShipment("ptt", "tracking", "Aras Kargo")).toBe(true);
+    expect(isPttTrackedShipment("ptt", "delivered", "Aras Kargo")).toBe(true);
   });
 
   it("satıcıya PTT ve diğer kargolar için ayrı, açıklayıcı ret mesajı verir", () => {
@@ -50,6 +71,12 @@ describe("müşteri teslim onayı", () => {
     }
     expect(isCustomerDeliveryConfirmable({ ...base, paymentStatus: "pending" })).toBe(false);
     expect(isCustomerDeliveryConfirmable({ ...base, shipmentProvider: "ptt", shipmentProviderStatus: "tracking" })).toBe(false);
+  });
+
+  it("PTT ön kaydı varken başka kargoyla gönderilen kalemde açıktır", () => {
+    const registered = { ...base, shipmentProvider: "ptt", shipmentProviderStatus: "registered" };
+    expect(isCustomerDeliveryConfirmable({ ...registered, trackingCarrier: "MNG Kargo" })).toBe(true);
+    expect(isCustomerDeliveryConfirmable({ ...registered, trackingCarrier: "PTT Kargo" })).toBe(false);
   });
 });
 
@@ -119,5 +146,67 @@ describe("PTT teslim tarihi", () => {
 
   it("bugün saatsiz teslimde günün sonu gelecekte kalır ve şimdiye çekilir", () => {
     expect(pttDeliveryDate([event(1, "Teslim edildi", "15/12/2026")], now)).toEqual(now);
+  });
+
+  it("göndericiye iade teslimini alıcıya teslim saymaz; ASCII büyük harfli metni de tanır", () => {
+    const returned = [
+      event(1, "KABUL EDİLDİ", "05/12/2026 10:00"),
+      event(2, "Alıcısına Teslim Edildi", "06/12/2026 12:00"),
+      event(3, "İADE - GÖNDERİCİYE TESLİM EDİLDİ", "12/12/2026 15:00"),
+    ];
+    expect(pttDeliveryDate(returned, now).toISOString()).toBe("2026-12-06T09:00:00.000Z");
+    expect(pttDeliveryDate([event(1, "TESLIM EDILDI", "09/12/2026 14:35")], now).toISOString()).toBe("2026-12-09T11:35:00.000Z");
+  });
+});
+
+describe("PTT iade tespiti", () => {
+  it("iade ve göndericiye hareketlerini Türkçe ya da ASCII yazımla tanır", () => {
+    for (const description of ["İADE EDİLDİ", "IADE EDILDI", "Göndericiye iade", "GONDERICIYE TESLIM EDILDI", "İade Sürecinde"]) {
+      expect(isPttReturnEvent({ description })).toBe(true);
+    }
+    for (const description of ["KABUL EDİLDİ", "Alıcısına Teslim Edildi", "Dağıtıma çıkarıldı", "TESLİM EDİLEMEDİ"]) {
+      expect(isPttReturnEvent({ description })).toBe(false);
+    }
+  });
+
+  it("İADELİ hizmet adını (İADELİ TAAHHÜTLÜ) iade saymaz", () => {
+    for (const description of ["İADELİ TAAHHÜTLÜ KABUL EDİLDİ", "IADELI TAAHHUTLU GONDERI TESLIM EDILDI", "Kabul (İadeli Taahhütlü)"]) {
+      expect(isPttReturnEvent({ description })).toBe(false);
+    }
+    const events = [event(1, "İADELİ TAAHHÜTLÜ KABUL EDİLDİ", "05/12/2026 10:00"), event(2, "Alıcısına Teslim Edildi", "07/12/2026 12:00")];
+    expect(pttTrackingIndicatesReturn(events)).toBe(false);
+    // Gerçek iade hareketi yine yakalanır.
+    expect(isPttReturnEvent({ description: "İADELİ TAAHHÜTLÜ - GÖNDERİCİYE İADE EDİLDİ" })).toBe(true);
+  });
+
+  it("hareket listesinde tek bir iade hareketi gönderiyi iade sayar", () => {
+    const delivered = [event(1, "Kabul Edildi", "05/12/2026 10:00"), event(2, "Alıcısına Teslim Edildi", "07/12/2026 12:00")];
+    expect(pttTrackingIndicatesReturn(delivered)).toBe(false);
+    expect(pttTrackingIndicatesReturn([...delivered.slice(0, 1), event(2, "Alıcı adreste yok - iade", "07/12/2026 12:00")])).toBe(true);
+    expect(pttTrackingIndicatesReturn([])).toBe(false);
+    expect(pttTrackingIndicatesReturn(null)).toBe(false);
+  });
+});
+
+describe("PTT'nin paketi teslim aldığı an", () => {
+  const now = new Date("2026-12-15T09:00:00.000Z");
+
+  it("saatsiz tarihi startOfDay ile günün başı okur", () => {
+    expect(parsePttDate("09/12/2026", "startOfDay")?.toISOString()).toBe("2026-12-08T21:00:00.000Z");
+    expect(parsePttDate("09/12/2026 14:35", "startOfDay")?.toISOString()).toBe("2026-12-09T11:35:00.000Z");
+  });
+
+  it("kabul hareketini, yoksa en erken hareketi seçer; gelecekteki ve okunamayan tarihleri yok sayar", () => {
+    const events = [
+      event(1, "Bilgi alındı", "04/12/2026 08:00"),
+      event(2, "KABUL EDİLDİ", "05/12/2026 10:00"),
+      event(3, "Dağıtımda", "06/12/2026 12:00"),
+    ];
+    expect(pttHandoverDate(events, now)?.toISOString()).toBe("2026-12-05T07:00:00.000Z");
+    expect(pttHandoverDate([event(2, "Dağıtımda", "06/12/2026 12:00"), event(1, "Transfer", "05/12/2026")], now)?.toISOString())
+      .toBe("2026-12-04T21:00:00.000Z");
+    expect(pttHandoverDate([event(1, "Kabul", "20/12/2026 10:00"), event(2, "Kabul", null)], now)).toBeNull();
+    expect(pttHandoverDate([], now)).toBeNull();
+    expect(pttHandoverDate(null, now)).toBeNull();
   });
 });

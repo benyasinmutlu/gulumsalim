@@ -528,6 +528,9 @@ export default function OrdersTable() {
                             {item.shipmentProviderStatus && PTT_REGISTERED_STATUSES.has(item.shipmentProviderStatus) && (
                               <div style={{ color: "var(--admin-text-muted)" }}>PTT kaydı var</div>
                             )}
+                            {item.shipmentProviderLastError && (
+                              <div style={{ color: "var(--admin-error)" }}>PTT: {item.shipmentProviderLastError}</div>
+                            )}
                             {(item.adjustments ?? []).map((adjustment) => (
                               <div key={adjustment.id} style={{ marginTop: 4, color: adjustment.status === "reversed" ? "var(--admin-text-muted)" : "var(--admin-error)" }}>
                                 {VENDOR_ADJUSTMENT_KIND_LABEL[adjustment.kind]}: {formatMoney(adjustment.amount)} ({VENDOR_ADJUSTMENT_STATUS_LABEL[adjustment.status]})

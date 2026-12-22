@@ -141,6 +141,8 @@ export async function findOrderDetail(id: number) {
       variantSize: productVariants.size,
       variantColor: productVariants.color,
       shipmentProviderStatus: shipments.providerStatus,
+      // PTT iade tespiti / silinemeyen ön kayıt gibi durumlar admin'e görünsün.
+      shipmentProviderLastError: shipments.providerLastError,
       paidAmount: orderItems.paidAmount,
       campaignDiscount: orderItems.campaignDiscount,
     })

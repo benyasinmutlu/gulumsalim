@@ -3,18 +3,22 @@
 // =============================================================================
 // Ödenmiş bir kalem, ödemeden (orders.paid_at) itibaren 48 İŞ SAATİ içinde
 // kargoya verilmezse (order_items.shipped_at - satıcı takip numarasıyla
-// "kargoya verildi" yaptığında yazılır) kalemin ödenen tutarının %25'i bir
+// "kargoya verildi" yaptığında yazılır; PTT'ye kayıtlı gönderide PTT'nin
+// paketi teslim aldığı an daha erkense o esas alınır, bkz. effectiveShippedAt)
+// kalemin ödenen tutarının %25'i bir
 // kez ceza olarak kesinti defterine yazılır. Hafta sonu ve resmi tatiller
 // sayılmaz (bkz. business-hours.ts). Sipariş İPTAL EDİLMEZ, akış devam eder.
 // Kalem başına tek ceza: vendor_adjustments üzerindeki kısmi benzersiz indeks
 // (iptal edilmemiş late_shipment_penalty) ikinci kaydı reddeder.
 import { and, asc, eq, gt, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "../../db/client";
-import { orderItems, orders } from "../../db/schema/index";
+import { orderItems, orders, shipments } from "../../db/schema/index";
 import { env } from "../../config/env";
 import { isUniqueViolation } from "../../lib/pg-errors";
 import { formatKurus, toKurus } from "../accounting/accounting-money";
 import { createNotification } from "../notifications/notifications.repository";
+import { pttHandoverDate } from "../orders/delivery-rules";
+import type { PttTrackingEvent } from "../shipping/ptt.client";
 import { lateShipmentDeadline } from "./business-hours";
 import { recordVendorAdjustmentTx } from "./vendor-adjustments";
 
@@ -39,6 +43,25 @@ export function isShipmentLate(candidate: LatePenaltyCandidate, now: Date): bool
   const deadline = lateShipmentDeadline(candidate.paidAt);
   if (now.getTime() <= deadline.getTime()) return false;
   return candidate.shippedAt === null || candidate.shippedAt.getTime() > deadline.getTime();
+}
+
+// Kalemin kargoya verildiği an: satıcının "Kargoya verildi" tıklaması
+// (order_items.shipped_at) ile, gönderi PTT'ye kayıtlıysa PTT'nin paketi
+// teslim aldığı an (ilk kabul hareketi, bkz. delivery-rules.ts
+// pttHandoverDate) hangisi ÖNCEYSE o. Satıcı paketi zamanında PTT'ye verip
+// sisteme geç işlediyse ya da hiç işlemediyse ceza PTT kaydına göre yazılır.
+export function effectiveShippedAt(input: {
+  shippedAt: Date | null;
+  shipmentProvider?: string | null;
+  providerEvents?: unknown;
+}, now: Date): Date | null {
+  const events = input.shipmentProvider === "ptt" && Array.isArray(input.providerEvents)
+    ? (input.providerEvents as PttTrackingEvent[])
+    : null;
+  const handedOverAt = events && events.length > 0 ? pttHandoverDate(events, now) : null;
+  if (!handedOverAt) return input.shippedAt;
+  if (!input.shippedAt) return handedOverAt;
+  return handedOverAt.getTime() < input.shippedAt.getTime() ? handedOverAt : input.shippedAt;
 }
 
 function formatIstanbul(date: Date): string {
@@ -83,9 +106,13 @@ function findLatePenaltyCandidates(lowerBound: Date, now: Date, afterId: number,
       paidAmount: orderItems.paidAmount,
       shippedAt: orderItems.shippedAt,
       paidAt: orders.paidAt,
+      // PTT kabul anı (effectiveShippedAt) için.
+      shipmentProvider: shipments.provider,
+      providerEvents: shipments.providerEvents,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .leftJoin(shipments, eq(shipments.id, orderItems.shipmentId))
     .where(and(
       eq(orders.paymentStatus, "paid"),
       gte(orders.paidAt, lowerBound),
@@ -93,7 +120,9 @@ function findLatePenaltyCandidates(lowerBound: Date, now: Date, afterId: number,
       // İptal/iade edilen kalemler cezalandırılmaz (iptal ayrı süreç).
       inArray(orderItems.vendorStatus, ["pending", "processing", "shipped", "delivered"]),
       // 48 takvim saati içinde kargolanan kalem son tarihten önce kargolanmıştır
-      // (MIN_ELAPSED_MS ile aynı 48 saat).
+      // (MIN_ELAPSED_MS ile aynı 48 saat). PTT kabul anı yalnız daha ERKEN
+      // bir an verebildiği için bu ön eleme PTT verisiyle de geçerlidir;
+      // kalan adaylarda kesin an JS'te (effectiveShippedAt) hesaplanır.
       sql`(${orderItems.shippedAt} IS NULL OR ${orderItems.shippedAt} > ${orders.paidAt} + interval '48 hours')`,
       sql`NOT EXISTS (
         SELECT 1 FROM "vendor_adjustments" va
@@ -111,7 +140,7 @@ type LatePenaltyRow = Awaited<ReturnType<typeof findLatePenaltyCandidates>>[numb
 
 async function applyLatePenaltyToRow(row: LatePenaltyRow, now: Date): Promise<boolean> {
   if (!row.paidAt) return false;
-  if (!isShipmentLate({ paidAt: row.paidAt, shippedAt: row.shippedAt }, now)) return false;
+  if (!isShipmentLate({ paidAt: row.paidAt, shippedAt: effectiveShippedAt(row, now) }, now)) return false;
   const deadline = lateShipmentDeadline(row.paidAt);
   const amount = latePenaltyAmount(row.paidAmount, row.total);
   if ((toKurus(amount) ?? 0n) <= 0n) return false;

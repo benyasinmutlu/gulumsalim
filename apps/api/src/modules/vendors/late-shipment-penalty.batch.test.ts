@@ -99,6 +99,27 @@ describe("applyLateShipmentPenalties paging", () => {
     expect(database.state.queries[0]!.find((c) => c.method === "limit")!.args[0]).toBe(200);
   });
 
+  it("uses the PTT acceptance time when the vendor marked shipped late or never", async () => {
+    const monday = ist("2026-12-07T10:00:00"); // son tarih Çarşamba 2026-12-09 10:00
+    const kabul = (date: string) => [{ sequence: 1, statusId: null, description: "KABUL EDİLDİ", location: "ANKARA", date }];
+    database.state.pages = [[
+      // PTT Salı kabul etti, satıcı hiç işlemedi: zamanında.
+      { ...row(1, monday, null), shipmentProvider: "ptt", providerEvents: kabul("08/12/2026 16:30") },
+      // PTT Salı kabul etti, satıcı Perşembe işledi: zamanında.
+      { ...row(2, monday, ist("2026-12-10T11:00:00")), shipmentProvider: "ptt", providerEvents: kabul("08/12/2026 16:30") },
+      // PTT de geç kabul etti: geç.
+      { ...row(3, monday, null), shipmentProvider: "ptt", providerEvents: kabul("10/12/2026 09:00") },
+      // PTT dışı, hiç kargolanmadı: geç.
+      { ...row(4, monday, null), shipmentProvider: null, providerEvents: [] },
+    ]];
+    expect(await applyLateShipmentPenalties(now, 10)).toEqual({ checked: 4, applied: 2 });
+    expect(recordVendorAdjustmentTx.mock.calls.map((call) => call[1].orderItemId)).toEqual([3, 4]);
+    const query = database.state.queries[0]!;
+    const join = query.find((c) => c.method === "leftJoin");
+    expect(join).toBeDefined();
+    expect(dialect.sqlToQuery(join!.args[1] as never).sql).toBe('"shipments"."id" = "order_items"."shipment_id"');
+  });
+
   it("stops after an empty page following a full one", async () => {
     const monday = ist("2026-12-07T10:00:00");
     database.state.pages = [[row(1, monday, null), row(2, monday, null)], []];

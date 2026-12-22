@@ -17,6 +17,8 @@ const fake = vi.hoisted(() => {
     earnings: [] as Record<string, unknown>[],
     events: [] as Record<string, unknown>[],
     transactions: 0,
+    // PTT teslim ettiğinde hiç kargoya verilmemiş kalemleri "shipped" yapan UPDATE.
+    shippedMarks: [] as { ids: number[]; values: Record<string, unknown> }[],
   };
   function chain(calls: { method: string; args: unknown[] }[]): unknown {
     const proxy: unknown = new Proxy(function () {}, {
@@ -40,6 +42,14 @@ const fake = vi.hoisted(() => {
         },
         where: () => builder,
         returning: async () => {
+          if (values.vendorStatus === "shipped") {
+            const ids = [...state.itemStatus.entries()]
+              .filter(([, status]) => status === "pending" || status === "processing")
+              .map(([itemId]) => itemId);
+            for (const itemId of ids) state.itemStatus.set(itemId, "shipped");
+            state.shippedMarks.push({ ids, values });
+            return ids.map((itemId) => ({ id: itemId }));
+          }
           const id = state.lockedOrderId;
           if (state.itemStatus.get(id) !== "shipped") return [];
           state.itemStatus.set(id, "delivered");
@@ -110,6 +120,8 @@ vi.mock("../notifications/customer-notifications.repository", () => ({ createCus
 vi.mock("../auth/auth.repository", () => ({ findCustomerById: vi.fn().mockResolvedValue(null) }));
 vi.mock("../orders/cancellation-notifications", () => ({ notifyCustomerItemCancelled: vi.fn() }));
 
+import { lockOrderRow, recomputeOrderStatus } from "../orders/order.repository";
+import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository";
 import vendorOrdersRoutes from "./vendor-orders.routes";
 import { deliverOrderItem, SellerDeliveryNotAllowedError, transitionOrderItemStatus } from "./vendor-orders.service";
 import {
@@ -156,6 +168,7 @@ beforeEach(() => {
   fake.state.earnings = [];
   fake.state.events = [];
   fake.state.transactions = 0;
+  fake.state.shippedMarks = [];
   mocks.createCustomerNotification.mockResolvedValue(undefined);
   mocks.findPaidOrderItemForAction.mockImplementation(async (id: number) => item(id));
 });
@@ -213,7 +226,8 @@ describe("PTT teslimi", () => {
   it("gönderinin kargodaki her kalemini PTT tarihiyle teslim eder, ikinci tur kredi yazmaz", async () => {
     fake.state.itemStatus.set(21, "shipped");
     fake.state.itemStatus.set(22, "shipped");
-    fake.state.selectResults.push([{ provider: "ptt", providerStatus: "delivered", providerEvents: events }], [{ id: 21 }, { id: 22 }]);
+    const shippedRows = [{ id: 21, vendorStatus: "shipped" }, { id: 22, vendorStatus: "shipped" }];
+    fake.state.selectResults.push([{ provider: "ptt", providerStatus: "delivered", providerEvents: events }], shippedRows);
     const first = await deliverPttShipmentItems(900, events, new Date("2026-12-15T09:00:00Z"));
     expect(first).toEqual({ delivered: 2, skipped: 0 });
     expect(fake.state.earnings).toHaveLength(2);
@@ -223,12 +237,38 @@ describe("PTT teslimi", () => {
     expect(mocks.createCustomerNotification).toHaveBeenCalledTimes(2);
 
     // Takip ikinci kez çalışır (ör. eşzamanlı iki instance aynı listeyi okudu).
-    fake.state.selectResults.push([{ provider: "ptt", providerStatus: "delivered", providerEvents: events }], [{ id: 21 }, { id: 22 }]);
+    fake.state.selectResults.push([{ provider: "ptt", providerStatus: "delivered", providerEvents: events }], shippedRows);
     const second = await deliverPttShipmentItems(900, events, new Date("2026-12-15T09:00:00Z"));
     expect(second).toEqual({ delivered: 0, skipped: 2 });
     expect(fake.state.earnings).toHaveLength(2);
     expect(fake.state.events).toHaveLength(2);
     expect(mocks.createCustomerNotification).toHaveBeenCalledTimes(2);
+    expect(fake.state.shippedMarks).toHaveLength(0);
+  });
+
+  it("satıcının hiç kargoya vermediği kalemi PTT kabul anıyla kargoya verir, sonra teslim eder", async () => {
+    fake.state.itemStatus.set(24, "processing");
+    fake.state.itemStatus.set(25, "shipped");
+    fake.state.selectResults.push(
+      [{ orderId: 24, provider: "ptt", providerStatus: "delivered", providerEvents: events, trackingNumber: "2750365698456" }],
+      [{ id: 24, vendorStatus: "processing" }, { id: 25, vendorStatus: "shipped" }],
+    );
+    const result = await deliverPttShipmentItems(900, events, new Date("2026-12-15T09:00:00Z"));
+    expect(result).toEqual({ delivered: 2, skipped: 0 });
+
+    expect(fake.state.shippedMarks).toHaveLength(1);
+    const mark = fake.state.shippedMarks[0]!;
+    expect(mark.ids).toEqual([24]);
+    expect(mark.values).toMatchObject({ vendorStatus: "shipped", trackingCarrier: "PTT Kargo", trackingNumber: "2750365698456" });
+    // "Kabul Edildi" 05/12/2026 10:00 İstanbul = 07:00 UTC.
+    expect((mark.values.shippedAt as Date).toISOString()).toBe("2026-12-05T07:00:00.000Z");
+    expect(lockOrderRow).toHaveBeenCalledWith(expect.anything(), 24);
+    expect(recomputeOrderStatus).toHaveBeenCalledWith(expect.anything(), 24);
+    expect(syncShipmentAfterItemStatusChange).toHaveBeenCalledWith(expect.anything(), 900, "shipped");
+
+    expect(fake.state.earnings.map((e) => e.orderItemId)).toEqual([24, 25]);
+    const payload = fake.state.events[0]!.payload as { deliveredAt: string };
+    expect(payload.deliveredAt).toBe("2026-12-09T11:35:00.000Z");
   });
 
   it("PTT henüz teslim etmediyse kalemlere dokunmaz", async () => {
@@ -259,9 +299,19 @@ describe("müşterinin 'Teslim aldım' onayı", () => {
     fake.state.itemStatus.set(32, "processing");
     await expect(confirmDeliveryByCustomer("GS-32", 32)).rejects.toBeInstanceOf(DeliveryNotAllowedError);
     fake.state.itemStatus.set(33, "shipped");
-    mocks.findPaidOrderItemForAction.mockResolvedValueOnce(item(33, { shipmentProvider: "ptt", shipmentProviderStatus: "registered" }));
+    mocks.findPaidOrderItemForAction.mockResolvedValueOnce(item(33, { shipmentProvider: "ptt", shipmentProviderStatus: "registered", trackingCarrier: "PTT Kargo" }));
+    await expect(confirmDeliveryByCustomer("GS-33", 33)).rejects.toThrow(/PTT/);
+    mocks.findPaidOrderItemForAction.mockResolvedValueOnce(item(33, { shipmentProvider: "ptt", shipmentProviderStatus: "tracking", trackingCarrier: "Aras Kargo" }));
     await expect(confirmDeliveryByCustomer("GS-33", 33)).rejects.toThrow(/PTT/);
     expect(fake.state.transactions).toBe(0);
+  });
+
+  it("PTT ön kaydı kabul edilmeden başka kargoyla gönderilen kalemi teslim alabilir", async () => {
+    fake.state.itemStatus.set(35, "shipped");
+    mocks.findPaidOrderItemForAction.mockResolvedValueOnce(item(35, { shipmentProvider: "ptt", shipmentProviderStatus: "registered", trackingCarrier: "Aras Kargo" }));
+    const updated = await confirmDeliveryByCustomer("GS-35", 35);
+    expect(updated.vendorStatus).toBe("delivered");
+    expect(fake.state.earnings).toHaveLength(1);
   });
 
   it("kargodaki kalemi şimdi teslim eder; ikinci tıklama 409 olur", async () => {
@@ -295,6 +345,8 @@ describe("otomatik teslim", () => {
     expect(query.params).toContain("shipped");
     expect(query.params).toContain("paid");
     expect(query.params).toEqual(expect.arrayContaining(["registered", "tracking", "delivered"]));
+    // PTT ön kaydı (registered) varken başka kargoyla gönderilen kalem otomatik onaya girer.
+    expect(query.sql).toContain("\"order_items\".\"tracking_carrier\" NOT ILIKE '%ptt%'");
     const cutoff = query.params.find((p) => p instanceof Date || (typeof p === "string" && p.startsWith("2026-12-05")));
     expect(cutoff instanceof Date ? cutoff.toISOString() : cutoff).toMatch(/^2026-12-05T09:00:00/);
   });

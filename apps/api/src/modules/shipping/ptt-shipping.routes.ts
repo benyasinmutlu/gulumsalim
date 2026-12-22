@@ -30,6 +30,9 @@ function sendError(reply: FastifyReply, error: unknown) {
   if (error instanceof PttShipmentValidationError) return reply.status(400).send({ error: { message: error.message, code: "PTT_VALIDATION" } });
   if (error instanceof PttShipmentBusyError) return reply.status(409).send({ error: { message: error.message, code: "PTT_RECONCILING" } });
   if (error instanceof PttError) {
+    if (error.code === "PTT_AUTH_FAILED") {
+      reply.log.error({ code: error.code, message: error.message }, "PTT servisi kimlik bilgilerini reddetti; PTT_CUSTOMER_ID / PTT_PASSWORD kontrol edilmeli");
+    }
     return reply.status(error.retryable ? 503 : 422).send({ error: { message: error.message, code: error.code } });
   }
   throw error;
