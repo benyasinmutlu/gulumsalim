@@ -48,6 +48,7 @@ export async function listVendorProducts(vendorId: number) {
       description: products.description,
       attributes: products.attributes,
       brand: products.brand,
+      trendyolModelCode: products.trendyolModelCode,
       basePrice: products.basePrice,
       compareAtPrice: products.compareAtPrice,
       videoUrl: products.videoUrl,
@@ -173,6 +174,7 @@ interface ProductCreateInput {
   // Ürün-zeka yakın-kopya parmak izi (product-intelligence/dedupe). Kopya
   // tespiti için insert'te saklanır; opsiyonel (eski akışlar boş bırakabilir).
   fingerprint?: string;
+  trendyolModelCode?: string;
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10) - bkz. catalog.ts yorumu.
   weightGrams?: number;
   widthCm?: string;
@@ -260,7 +262,8 @@ export async function deleteVendorProduct(
 }
 
 export async function listProductImages(productId: number) {
-  return db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder, productImages.id);
+  const rows = await db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder, productImages.id);
+  return rows.map(({ marketplaceVariantColor, ...image }) => ({ ...image, variantColor: marketplaceVariantColor }));
 }
 
 export async function reorderVendorProductImages(vendorId: number, productId: number, imageIds: number[]) {
@@ -413,6 +416,8 @@ export async function listProductVariants(productId: number) {
 
 interface VariantWriteInput {
   sku?: string;
+  barcode?: string;
+  supplierStockCode?: string;
   size?: string;
   color?: string;
   priceOverride?: string;
@@ -458,13 +463,26 @@ export async function insertVendorProductWithVariants(
   vendorId: number,
   data: ProductCreateInput,
   variants: VariantWriteInput[],
+  deduplicate = false,
+  images: { url: string; variantColor: string | null; sortOrder: number }[] = [],
 ) {
   return db.transaction(async (tx) => {
+    if (deduplicate && data.fingerprint) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${data.fingerprint}, 0))`);
+      const [existing] = await tx.select({ id: products.id }).from(products)
+        .where(and(eq(products.vendorId, vendorId), eq(products.fingerprint, data.fingerprint))).limit(1);
+      if (existing) return null;
+    }
     const [product] = await tx.insert(products).values({ ...data, vendorId }).returning();
     if (!product) throw new Error("Ürün oluşturulamadı");
     for (const variant of variants) {
       const sku = variant.sku?.trim() || generateVariantSku(product.id, variant.size, variant.color);
       await tx.insert(productVariants).values({ ...variant, sku, productId: product.id });
+    }
+    if (images.length > 0) {
+      await tx.insert(productImages).values(images.map(({ variantColor, ...image }, index) => ({
+        ...image, marketplaceVariantColor: variantColor, productId: product.id, isPrimary: index === 0,
+      })));
     }
     return product;
   });

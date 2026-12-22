@@ -115,26 +115,25 @@ export async function putObject(key: string, body: Buffer, contentType: string):
   return `/uploads/${cleanKey}`;
 }
 
-// Bir objeyi (görsel/video) depodan siler - ürün görseli/videosu silinince ya
-// da değişince eski dosya arkada "orphan" kalmasın diye. En iyi çaba (best
-// effort): silme başarısız olsa bile çağıran isteği bozmaz. Hem eski local
-// (/uploads/..) hem S3 (http) URL'lerini ele alır, böylece sürücü S3'e
-// geçtikten sonra bile eski local dosyalar temizlenebilir. Bu sitenin
-// deposuna ait olmayan URL'ler (başka host, beklenmeyen anahtar) sessizce
-// atlanır (bkz. storedObjectKey).
-export async function deleteObject(publicUrl: string): Promise<void> {
+export function storedObjectUrl(key: string): string {
+  if (!SAFE_STORAGE_KEY.test(key)) throw new Error("Geçersiz storage anahtarı");
+  return env.STORAGE_DRIVER === "s3" ? s3PublicUrl(key) : `/uploads/${key}`;
+}
+
+// The batch ledger retries failures. Other callers keep best-effort deletion.
+export async function deleteStoredObject(publicUrl: string): Promise<void> {
   const key = storedObjectKey(publicUrl);
   if (!key) return;
-  try {
-    if (publicUrl.startsWith("/uploads/")) {
-      await rm(localObjectPath(key), { force: true });
-      return;
-    }
-    const cfg = requireS3Config();
-    const { DeleteObjectCommand } = await import("@aws-sdk/client-s3");
-    const client = await getS3();
-    await client.send(new DeleteObjectCommand({ Bucket: cfg.S3_BUCKET, Key: key }));
-  } catch {
-    /* orphan kalması kritik değil; isteği bozma */
+  if (publicUrl.startsWith("/uploads/")) {
+    await rm(localObjectPath(key), { force: true });
+    return;
   }
+  const cfg = requireS3Config();
+  const { DeleteObjectCommand } = await import("@aws-sdk/client-s3");
+  const client = await getS3();
+  await client.send(new DeleteObjectCommand({ Bucket: cfg.S3_BUCKET, Key: key }));
+}
+
+export async function deleteObject(publicUrl: string): Promise<void> {
+  await deleteStoredObject(publicUrl).catch(() => undefined);
 }

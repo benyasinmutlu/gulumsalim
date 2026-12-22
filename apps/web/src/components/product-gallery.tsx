@@ -7,7 +7,8 @@ import FavoriteButton from "./favorite-button";
 interface Props {
   productId: number;
   productName: string;
-  images: { url: string }[];
+  initialColor?: string | null;
+  images: { url: string; variantColor?: string | null; isDefectPhoto?: boolean }[];
 }
 
 const SNAP_THRESHOLD_RATIO = 0.18;
@@ -19,7 +20,28 @@ const SNAP_THRESHOLD_RATIO = 0.18;
 // hem dokunmatik hem fare ile (Pointer Events) parmak/imleç hareket ettikçe
 // track anında takip eder, bırakınca en yakın slayta yapışır - masaüstünde
 // de mobilde de aynı davranış (bkz. kullanıcı isteği).
-export default function ProductGallery({ productId, productName, images }: Props) {
+export default function ProductGallery({ productId, productName, images, initialColor }: Props) {
+  const firstGalleryColor = images.find((image) => image.variantColor)?.variantColor ?? null;
+  const [color, setColor] = useState(initialColor ?? firstGalleryColor);
+  useEffect(() => {
+    if (!firstGalleryColor) return;
+    function onColorChange(event: Event) {
+      const selection = (event as CustomEvent<{ productId: number; color: string }>).detail;
+      if (selection?.productId === productId) setColor(selection.color);
+    }
+    window.addEventListener("product-color-change", onColorChange);
+    return () => window.removeEventListener("product-color-change", onColorChange);
+  }, [firstGalleryColor, productId]);
+
+  const selected = color ? images.filter((image) => image.variantColor === color) : [];
+  const visible = firstGalleryColor && selected.length > 0
+    ? [...selected, ...images.filter((image) => !image.variantColor)]
+    : images;
+  return <Gallery key={JSON.stringify([productId, color])} productId={productId} productName={productName}
+    images={firstGalleryColor ? [...new Map(visible.map((image) => [image.url, image])).values()] : visible} />;
+}
+
+function Gallery({ productId, productName, images }: Props) {
   const [active, setActive] = useState(0);
   const [dragPx, setDragPx] = useState(0);
   const [dragWidth, setDragWidth] = useState(1);

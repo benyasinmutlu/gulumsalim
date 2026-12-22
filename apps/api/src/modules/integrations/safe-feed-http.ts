@@ -53,8 +53,8 @@ export function validateFeedUrl(raw: string): URL {
   return url;
 }
 
-async function resolvePublicHost(hostname: string): Promise<{ address: string; family: number }> {
-  const addresses = await lookup(hostname, { all: true, verbatim: true });
+async function resolvePublicHost(hostname: string, ipv4Only = false): Promise<{ address: string; family: number }> {
+  const addresses = await lookup(hostname, { all: true, verbatim: true, ...(ipv4Only ? { family: 4 } : {}) });
   if (addresses.length === 0 || addresses.some((entry) => isPrivateAddress(entry.address))) {
     throw new Error("Feed adresi güvenli bir genel internet adresine çözülmüyor");
   }
@@ -76,8 +76,12 @@ export function createPinnedLookup(resolved: { address: string; family: number }
   }) as LookupFunction;
 }
 
-async function requestOnce(url: URL, headers: Record<string, string>): Promise<FeedHttpResult & { location?: string }> {
-  const resolved = await resolvePublicHost(url.hostname);
+async function requestOnce(
+  url: URL,
+  headers: Record<string, string>,
+  download?: { maxBytes: number; signal: AbortSignal },
+): Promise<FeedHttpResult & { location?: string }> {
+  const resolved = await resolvePublicHost(url.hostname, Boolean(download));
   const pinnedLookup = createPinnedLookup(resolved);
 
   return new Promise((resolve, reject) => {
@@ -89,18 +93,28 @@ async function requestOnce(url: URL, headers: Record<string, string>): Promise<F
         "User-Agent": "GulumSalim-FeedSync/1.0 (+https://gulumsalim.com)",
         ...headers,
       },
+      agent: download ? false : undefined,
+      signal: download?.signal,
       lookup: pinnedLookup,
       servername: url.hostname,
       timeout: REQUEST_TIMEOUT_MS,
     }, (response) => {
       const status = response.statusCode ?? 0;
+      const maxBytes = download?.maxBytes ?? MAX_FEED_BYTES;
+      if (download && status !== 200) {
+        resolve({ status, body: Buffer.alloc(0) });
+        response.destroy();
+        return;
+      }
       const chunks: Buffer[] = [];
       let bytes = 0;
       response.on("data", (chunk: Buffer | string) => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         bytes += buffer.length;
-        if (bytes > MAX_FEED_BYTES) {
-          response.destroy(new Error("Feed dosyası 10 MB sınırını aşıyor"));
+        if (bytes > maxBytes) {
+          const error = new Error(download ? "Görsel dosyası 8 MB sınırını aşıyor" : "Feed dosyası 10 MB sınırını aşıyor");
+          reject(error);
+          response.destroy();
           return;
         }
         chunks.push(buffer);
@@ -115,6 +129,7 @@ async function requestOnce(url: URL, headers: Record<string, string>): Promise<F
         location: typeof response.headers.location === "string" ? response.headers.location : undefined,
       }));
       response.on("error", reject);
+      response.on("aborted", () => reject(new Error("İndirme yarıda kesildi")));
     });
     req.on("timeout", () => req.destroy(new Error("Feed sunucusu zaman aşımına uğradı")));
     req.on("error", reject);
@@ -138,4 +153,12 @@ export async function fetchFeed(
     url = validateFeedUrl(new URL(result.location, url).toString());
   }
   throw new Error("Feed bağlantısı alınamadı");
+}
+
+// Tek istek. Çağıran kaynak adresini kendi izin listesiyle doğrular.
+export function downloadPublicImage(url: URL): Promise<FeedHttpResult> {
+  return requestOnce(url, { Accept: "image/jpeg,image/png,image/webp" }, {
+    maxBytes: 8 * 1024 * 1024,
+    signal: AbortSignal.timeout(12_000),
+  });
 }

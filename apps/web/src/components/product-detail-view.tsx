@@ -277,7 +277,8 @@ export default async function ProductDetailView({
       <section className="product-detail-section">
         <div className="container-hero">
           <div className="product-detail-grid">
-            <ProductGallery productId={product.id} productName={product.name} images={product.images} />
+            <ProductGallery key={product.id} productId={product.id} productName={product.name} images={product.images}
+              initialColor={product.variants.find((variant) => variant.color)?.color} />
 
             <div className="product-detail-info">
               <h1 className="detail-name">{product.name}</h1>

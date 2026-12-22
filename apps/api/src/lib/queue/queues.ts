@@ -1,3 +1,4 @@
+import type { ImportRow } from "../../modules/vendors/vendor-bulk-import.service";
 import { Queue } from "bullmq";
 import { createQueueConnection } from "./connection";
 
@@ -8,7 +9,7 @@ export const QUEUE_BULK_IMPORT = "bulk-import";
 // bunları importRows ile DB'ye yazar. Büyük dosyalar isteği bloklamaz.
 export interface BulkImportJobData {
   vendorId: number;
-  rows: Record<string, string>[];
+  rows: ImportRow[];
   enrichMissing?: boolean;
 }
 

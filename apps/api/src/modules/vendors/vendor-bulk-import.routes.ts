@@ -1,7 +1,8 @@
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  applyTrendyolStock,
   detectImportColumns,
   importProductsFromCsv,
   importProductsFromFile,
@@ -34,6 +35,13 @@ const pasteImportSchema = z.object({
   mapping: mappingSchema.optional(),
   enrichMissing: z.boolean().optional(),
 });
+
+const stockQuantity = z.number().int().min(0).max(1_000_000);
+const trendyolStockSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("draft") }),
+  z.object({ mode: z.literal("bulk"), quantity: stockQuantity }),
+  z.object({ mode: z.literal("variant"), quantities: z.record(z.string().regex(/^[1-9][0-9]*$/), stockQuantity) }),
+]);
 
 function q(query: unknown, key: string): string | undefined {
   return (query as Record<string, string | undefined> | undefined)?.[key];
@@ -97,7 +105,7 @@ const vendorBulkImportRoutes: FastifyPluginAsync = async (app) => {
   // ASYNC toplu içe-aktarma (yüklü dosyalar için): dosyayı parse edip kuyruğa
   // koyar, hemen jobId döner. Worker arka planda işler - HTTP isteği beklemez.
   app.post("/vendor/products/bulk-import/async", { preHandler: [app.requireVendor, requireBusinessVendor, app.csrfProtection] }, async (request, reply) => {
-    const file = await request.file({ limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+    const file = await request.file({ limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 1, fieldSize: 128 * 1024 } });
     if (!file) return reply.status(400).send({ error: { message: "Dosya bulunamadı" } });
     const buffer = await file.toBuffer();
     try {
@@ -107,6 +115,19 @@ const vendorBulkImportRoutes: FastifyPluginAsync = async (app) => {
       if (rows.length === 0) return reply.status(400).send({ error: { message: "Dosyada satır bulunamadı" } });
       if (rows.length > MAX_ASYNC_IMPORT_ROWS)
         return reply.status(400).send({ error: { message: `En fazla ${MAX_ASYNC_IMPORT_ROWS} satır yüklenebilir (dosyada ${rows.length}).` } });
+      const trendyol = rows.some((row) => row.trendyol);
+      const field = file.fields.stockOptions;
+      if (field !== undefined) {
+        if (!trendyol || Array.isArray(field) || field.type !== "field" ||
+            field.valueTruncated || typeof field.value !== "string") {
+          return reply.status(400).send({ error: { message: "Trendyol stok seçenekleri geçersiz." } });
+        }
+        const stock = trendyolStockSchema.safeParse(JSON.parse(field.value));
+        if (!stock.success) {
+          return reply.status(400).send({ error: { message: "Stok adedi 0 ile 1.000.000 arasında bir tam sayı olmalı." } });
+        }
+        applyTrendyolStock(rows, stock.data);
+      }
       const serializedRows = JSON.stringify(rows);
       const payloadBytes = Buffer.byteLength(serializedRows, "utf8");
       if (payloadBytes > 5 * 1024 * 1024) {
@@ -115,8 +136,14 @@ const vendorBulkImportRoutes: FastifyPluginAsync = async (app) => {
       // Aynı dosyanın normal ve AI-zenginleştirmeli işleri aynı BullMQ jobId'yi
       // paylaşmasın; aksi halde önceki tamamlanmış sonuç yanlışlıkla dönebilir.
       const contentHash = createHash("sha256").update(`${enrichMissing ? "ai" : "plain"}:${serializedRows}`).digest("hex");
-      const jobId = `bulk-${request.session.vendorId!}-${contentHash}`;
-      const job = await getBulkImportQueue().add("import", { vendorId: request.session.vendorId!, rows, enrichMissing }, { jobId });
+      const vendorId = request.session.vendorId!;
+      const deduplicationId = `bulk-${vendorId}-${contentHash}`;
+      // Aktif tekrarlar aynı işi izler. Tamamlanan Trendyol işi yeniden yüklenirse
+      // başarısız modeller yeniden denenir, kaydedilen modeller DB'de atlanır.
+      const jobId = trendyol ? `bulk-${vendorId}-${createHash("sha256").update(randomUUID()).digest("hex")}` : deduplicationId;
+      const job = await getBulkImportQueue().add("import", { vendorId, rows, enrichMissing }, {
+        jobId, ...(trendyol ? { deduplication: { id: deduplicationId } } : {}),
+      });
       return reply.status(202).send({ jobId: job.id, total: rows.length });
     } catch (err) {
       return reply.status(400).send({ error: { message: err instanceof Error ? err.message : "Dosya işlenemedi" } });
@@ -131,7 +158,11 @@ const vendorBulkImportRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(404).send({ error: { message: "İş bulunamadı" } });
     }
     const state = await job.getState();
-    return reply.send({ jobId: job.id, state, total: job.data.rows.length, result: job.returnvalue ?? null });
+    return reply.send({
+      jobId: job.id, state, total: job.data.rows.length,
+      progress: state === "completed" ? 100 : typeof job.progress === "number" ? job.progress : 0,
+      result: job.returnvalue ?? null,
+    });
   });
 };
 
