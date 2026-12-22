@@ -8,7 +8,7 @@ import { pgErrorInfo } from "../vendors/vendor-products.rules";
 import { findVendorById } from "../vendors/vendor.repository";
 import { validateFeedUrl } from "./safe-feed-http";
 import { feedPreviewInputSchema, feedSourceInputSchema, feedStatusSchema } from "./merchant-feed.types";
-import { inspectMerchantFeed, previewMerchantFeed, syncOwnedFeedSource } from "./merchant-feed.service";
+import { inspectMerchantFeed, previewMerchantFeed, startOwnedFeedSync } from "./merchant-feed.service";
 import {
   createFeedSource,
   getOwnedFeedSource,
@@ -144,13 +144,16 @@ const merchantFeedRoutes: FastifyPluginAsync = async (app) => {
     const owned = await getOwnedFeedSource(request.session.vendorId!, id);
     if (!owned) return reply.status(404).send({ error: { message: "Feed kaynağı bulunamadı" } });
     if (owned.status === "paused") return reply.status(409).send({ error: { message: "Kontrolü çalıştırmadan önce feed kaynağını etkinleştirin" } });
-    try {
-      return reply.send(await syncOwnedFeedSource(request.session.vendorId!, id));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Feed senkronizasyonu başarısız";
-      const busy = message.includes("başka bir senkron");
-      return reply.status(busy ? 409 : 502).send({ error: { message } });
+    // bkz. satıcı paneli denetimi I6: senkron artık arka planda sürer (5.000
+    // ürünlük feed nginx'in 30 sn sınırını aşıyordu). Yanıt hemen döner; panel
+    // runId ile /vendor/feed-sources/:id/runs üzerinden sonucu izler.
+    const started = await startOwnedFeedSync(request.session.vendorId!, id, (error) => {
+      request.log.warn({ sourceId: id, error: error instanceof Error ? error.message : "feed error" }, "merchant feed elle senkronu başarısız");
+    });
+    if (!started) {
+      return reply.status(409).send({ error: { message: "Kaynak şu anda başka bir senkron işlemi tarafından kullanılıyor; kısa süre sonra tekrar deneyin" } });
     }
+    return reply.status(202).send({ started: true, runId: started.runId });
   });
 
   app.get("/vendor/feed-sources/:id/runs", { preHandler: [app.requireVendor, requireBusinessVendor] }, async (request, reply) => {

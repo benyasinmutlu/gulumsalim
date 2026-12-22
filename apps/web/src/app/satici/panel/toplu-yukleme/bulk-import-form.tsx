@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
 import type { BulkImportRowResult } from "@/lib/types";
 
@@ -31,13 +32,29 @@ interface DetectResult {
   sample: Record<string, string>[];
   rowCount: number;
   trendyol?: boolean;
+  aiEnabled?: boolean;
 }
 
 interface AsyncImportStatus {
   progress?: number;
   state: "waiting" | "active" | "completed" | "failed" | string;
   result: { results: BulkImportRowResult[] } | null;
+  failedReason?: string;
 }
+
+// bkz. satıcı paneli denetimi I6: sunucu küçük onaylı yüklemeyi hemen işler
+// (201 { results }), büyüğünü kuyruğa alır (202 { jobId, queued: true }).
+type ImportResponse = { results: BulkImportRowResult[]; dryRun?: boolean } | { jobId: string; total: number; queued?: true };
+
+interface ImportCapabilities {
+  aiEnabled: boolean;
+  aiRowsPerImport: number;
+  aiRowsPerDay: number;
+  syncRowLimit: number;
+  maxRows: number;
+}
+
+const DEFAULT_CAPABILITIES: ImportCapabilities = { aiEnabled: false, aiRowsPerImport: 50, aiRowsPerDay: 200, syncRowLimit: 200, maxRows: 5000 };
 
 type StockMode = "draft" | "bulk" | "variant";
 const QUEUED_JOB_KEY = "vendor-bulk-import-job";
@@ -115,7 +132,7 @@ function TrendyolPreview({ data, stockMode, bulkQuantity, quantities, onStock }:
 }
 
 function statusMeta(s: BulkImportRowResult["status"]): { cls: string; label: string } {
-  if (s === "created") return { cls: "st-success", label: "Eklendi" };
+  if (s === "created") return { cls: "st-success", label: "Taslak eklendi" };
   if (s === "valid") return { cls: "st-info", label: "Geçerli" };
   return { cls: "st-warn", label: "Atlandı" };
 }
@@ -137,7 +154,7 @@ function ResultsTable({ results, preview, stockMode, bulkQuantity, quantities, o
     <div className="card">
       <div className="ch">
         <h3>
-          {preview ? "Önizleme" : "Sonuçlar"} — {ok} {preview ? "geçerli" : "eklendi"}
+          {preview ? "Önizleme" : "Sonuçlar"} — {ok} {preview ? "geçerli" : "taslak olarak eklendi"}
           {skipped > 0 && `, ${skipped} atlandı`}
         </h3>
         {issues.length > 0 && (
@@ -214,9 +231,13 @@ export default function BulkImportForm() {
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [progress, setProgress] = useState<number | null>(null);
   const [queuedJob, setQueuedJob] = useState<string | null>(null);
+  // Canlıda AI anahtarı yoksa seçenek "AI ile" vaat etmez (bkz. denetim M7);
+  // bilgi alınamazsa güvenli varsayılan: AI kapalı.
+  const [capabilities, setCapabilities] = useState<ImportCapabilities>(DEFAULT_CAPABILITIES);
 
   useEffect(() => {
     setQueuedJob(window.sessionStorage.getItem(QUEUED_JOB_KEY));
+    fetchJson<ImportCapabilities>("/vendor/products/bulk-import/capabilities").then(setCapabilities).catch(() => {});
   }, []);
 
   function rememberJob(jobId: string | null) {
@@ -264,6 +285,7 @@ export default function BulkImportForm() {
       setMapping(d.autoMap ?? {});
       setRowCount(d.rowCount ?? 0);
       setTrendyol(d.trendyol === true);
+      if (typeof d.aiEnabled === "boolean") setCapabilities((current) => ({ ...current, aiEnabled: d.aiEnabled === true }));
     } catch (err) {
       setError(err instanceof ClientApiError ? err.message : "Dosya okunamadı");
     } finally {
@@ -296,11 +318,17 @@ export default function BulkImportForm() {
       }
       if (status.state === "failed") {
         rememberJob(null);
-        throw new Error("Arka plan işi tamamlanamadı. Dosyayı yeniden yükleyebilirsiniz.");
+        throw new Error(status.failedReason ?? "Arka plan işi tamamlanamadı. Dosyayı yeniden yükleyebilirsiniz.");
       }
       await new Promise((resolve) => window.setTimeout(resolve, 3000));
     }
     throw new Error("Kuyruk beklemesi sürüyor. İlerlemeyi tekrar kontrol edebilirsiniz.");
+  }
+
+  // Onaylı yükleme yanıtı: küçük yükleme sonuçla, büyük yükleme iş kimliğiyle döner.
+  async function finishCommit(response: ImportResponse): Promise<BulkImportRowResult[]> {
+    if ("jobId" in response) return waitForAsyncImport(response.jobId);
+    return response.results;
   }
 
   async function resumeQueue() {
@@ -336,24 +364,25 @@ export default function BulkImportForm() {
     setError(null);
     try {
       const mq = encodeURIComponent(JSON.stringify(mapping));
-      // AI işlemleri birkaç saniye sürebilir; HTTP isteğini açık tutmak yerine
-      // küçük dosyalarda da güvenilir arka plan kuyruğuna bırakılır.
-      if (!dryRun && (trendyol || enrichMissing || rowCount > 1000)) {
-        const stockOptions = stockMode === "bulk" ? { mode: stockMode, quantity: bulkQuantity }
-          : stockMode === "variant" ? { mode: stockMode, quantities } : { mode: stockMode };
-        const queued = await uploadFile<{ jobId: string }>(
-          `/vendor/products/bulk-import/async?mapping=${mq}${enrichMissing ? "&enrichMissing=1" : ""}`,
-          file, trendyol ? { stockOptions: JSON.stringify(stockOptions) } : undefined,
-        );
-        const asyncResults = await waitForAsyncImport(queued.jobId);
-        setResults(asyncResults);
-        setIsPreview(false);
+      if (dryRun) {
+        const data = await uploadFile<{ results: BulkImportRowResult[] }>(`/vendor/products/bulk-import?mapping=${mq}&dryRun=1`, file);
+        setResults(data.results);
+        setIsPreview(true);
         return;
       }
-      const url = `/vendor/products/bulk-import?mapping=${mq}${dryRun ? "&dryRun=1" : ""}${enrichMissing ? "&enrichMissing=1" : ""}`;
-      const data = await uploadFile<{ results: BulkImportRowResult[] }>(url, file);
-      setResults(data.results);
-      setIsPreview(dryRun);
+      // Trendyol dosyası (görseller + eksik stok seçeneği) her zaman kuyrukta
+      // işlenir. Diğer dosyalarda sunucu karar verir: küçük yükleme hemen
+      // biter, büyük yükleme ya da AI tamamlama kuyruğa alınır (bkz. denetim I6).
+      const stockOptions = stockMode === "bulk" ? { mode: stockMode, quantity: bulkQuantity }
+        : stockMode === "variant" ? { mode: stockMode, quantities } : { mode: stockMode };
+      const response = trendyol
+        ? await uploadFile<ImportResponse>(
+          `/vendor/products/bulk-import/async?mapping=${mq}${enrichMissing ? "&enrichMissing=1" : ""}`,
+          file, { stockOptions: JSON.stringify(stockOptions) },
+        )
+        : await uploadFile<ImportResponse>(`/vendor/products/bulk-import?mapping=${mq}${enrichMissing ? "&enrichMissing=1" : ""}`, file);
+      setResults(await finishCommit(response));
+      setIsPreview(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "İşlem başarısız oldu");
     } finally {
@@ -369,31 +398,25 @@ export default function BulkImportForm() {
     setBusy(true);
     setError(null);
     try {
-      if (!dryRun && enrichMissing) {
-        const pastedFile = new File([pasteText], "yapistirilan-urunler.csv", { type: "text/csv;charset=utf-8" });
-        const queued = await uploadFile<{ jobId: string }>("/vendor/products/bulk-import/async?enrichMissing=1", pastedFile);
-        const asyncResults = await waitForAsyncImport(queued.jobId);
-        setResults(asyncResults);
-        setIsPreview(false);
-        setPasteText("");
-        return;
-      }
-      const data = await mutateJson<{ results: BulkImportRowResult[] }>("/vendor/products/bulk-import/paste", "POST", {
+      // Sunucu büyük yapıştırmayı (ya da AI tamamlamayı) kuyruğa alır ve iş
+      // kimliği döner; küçük yapıştırma hemen sonuçlanır (bkz. denetim I6).
+      const data = await mutateJson<ImportResponse>("/vendor/products/bulk-import/paste", "POST", {
         csvText: pasteText,
         dryRun,
-        enrichMissing,
+        enrichMissing: dryRun ? false : enrichMissing,
       });
-      setResults(data.results);
+      setResults(await finishCommit(data));
       setIsPreview(dryRun);
       if (!dryRun) setPasteText("");
     } catch (err) {
-      setError(err instanceof ClientApiError ? err.message : "İşlem başarısız oldu");
+      setError(err instanceof Error ? err.message : "İşlem başarısız oldu");
     } finally {
       setBusy(false);
     }
   }
 
   const validCount = results?.filter((r) => r.status === "valid").length ?? 0;
+  const createdCount = results?.filter((r) => r.status === "created").length ?? 0;
 
   return (
     <div>
@@ -408,9 +431,21 @@ export default function BulkImportForm() {
           <p style={{ fontSize: "0.85rem", color: "var(--tx3)", marginBottom: 12 }}>
             <strong>CSV, Excel (.xlsx), JSON, JSONL</strong> kabul edilir (eski <strong>.xls</strong> desteklenmez, .xlsx olarak kaydedin).
             Dosyanı seç → sütunlar otomatik eşlenir (gerekiyorsa elle değiştir) → <strong>Önizle</strong> → <strong>Onayla ve Yükle</strong>.
-            Sütun adların ne olursa olsun eşleyebilirsin. <strong>Stok</strong> girersen ürün hemen satılabilir. <strong>Bedenler</strong>{" "}
+            Sütun adların ne olursa olsun eşleyebilirsin; Türkçe Excel&apos;in noktalı virgüllü CSV dosyaları da okunur. <strong>Bedenler</strong>{" "}
             (ör. <code>S,M,L</code>) girilmişse stok değeri <strong>her beden için ayrı ayrı</strong> uygulanır; örneğin stok 3 ve üç beden toplam 9 adettir.
           </p>
+          {/* bkz. satıcı paneli denetimi I3: eski metin "Stok girersen ürün hemen
+              satılabilir" diyordu; oysa yüklenen ürünler taslak olarak eklenir ve
+              yayına almak için en az bir fotoğraf gerekir. */}
+          <div className="alert alert-wa" role="note" style={{ fontSize: "0.85rem", marginBottom: 12 }}>
+            <i className="fas fa-circle-info" />
+            <span>
+              Yüklenen ürünler <strong>taslak</strong> olarak eklenir, hemen satışa çıkmaz. Ürün yayına alınmadan önce en az bir fotoğraf
+              gerekir; Trendyol Excel&apos;i dışındaki dosyalarda fotoğraf bulunmadığından her ürüne fotoğraf ekleyin. Ardından{" "}
+              <Link href="/satici/panel/urunler?status=draft">Ürünlerim › Taslaklar</Link> listesinden ürünleri seçip toplu olarak yayına alabilirsiniz.
+              {` ${capabilities.syncRowLimit} satırdan büyük yüklemeler arka planda işlenir; sayfadan ayrılsanız da devam eder.`}
+            </span>
+          </div>
           {/* bkz. listeleme denetimi PL-12: eski fiyat / indirimli fiyat ayrımı. */}
           <p style={{ fontSize: "0.85rem", color: "var(--tx3)", marginBottom: 12 }}>
             <strong>Eski Fiyat (üstü çizili)</strong>: indirimden önceki fiyat; satış fiyatından yüksek ve en fazla 5 katı olmalı.
@@ -429,10 +464,26 @@ export default function BulkImportForm() {
 
           <label className="ga-consent bulk-ai-option">
             <input type="checkbox" checked={enrichMissing} onChange={(event) => setEnrichMissing(event.target.checked)} />
-            <span>
-              <strong>Eksik alanları AI ile tamamla</strong>
-              <small>Açıklama ve tanınmayan kategori önerileri onaylı yükleme sırasında hazırlanır: yüklemedeki ilk 50 ürün (günde en fazla 200) AI ile, kalanı kural tabanlı tamamlanır. Önizleme ek AI çağrısı yapmaz.</small>
-            </span>
+            {/* bkz. satıcı paneli denetimi M7: AI yapılandırılmamışken (canlıda
+                anahtar yok) seçenek AI vaadinde bulunmaz, kural tabanlı olduğunu söyler. */}
+            {capabilities.aiEnabled ? (
+              <span>
+                <strong>Eksik alanları AI ile tamamla</strong>
+                <small>
+                  Açıklama ve tanınmayan kategori önerileri onaylı yükleme sırasında hazırlanır: yüklemedeki ilk {capabilities.aiRowsPerImport} ürün
+                  (günde en fazla {capabilities.aiRowsPerDay}) AI ile, kalanı kural tabanlı tamamlanır. AI ile tamamlama arka planda çalışır.
+                  Önizleme ek AI çağrısı yapmaz.
+                </small>
+              </span>
+            ) : (
+              <span>
+                <strong>Eksik açıklama ve kategoriyi kural tabanlı tamamla</strong>
+                <small>
+                  Açıklaması boş ya da kategorisi tanınmayan satırlara onaylı yükleme sırasında kural tabanlı öneri eklenir (yapay zekâ kullanılmaz).
+                  Önizleme bu önerileri göstermez.
+                </small>
+              </span>
+            )}
           </label>
 
           {tab === "file" ? (
@@ -540,6 +591,15 @@ export default function BulkImportForm() {
           )}
           {queuedJob && !busy && <button type="button" className="btn btn-sec" onClick={resumeQueue}>İlerlemeyi tekrar kontrol et</button>}
           {error && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: 8 }}>{error}</p>}
+          {results && !isPreview && createdCount > 0 && (
+            <div className="alert alert-ok" role="status" style={{ marginTop: 12 }}>
+              <i className="fas fa-circle-check" />
+              <span>
+                {createdCount} ürün taslak olarak eklendi. Fotoğraflarını ekleyip yayına almak için taslaklarınızı açın.{" "}
+                <Link href="/satici/panel/urunler?status=draft" className="btn btn-pr btn-sm">Taslak ürünlerimi aç</Link>
+              </span>
+            </div>
+          )}
         </div>
       </div>
 

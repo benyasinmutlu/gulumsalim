@@ -11,7 +11,7 @@ import { defaultProviders, enrichProduct } from "../product-intelligence/enrichm
 import type { EnrichmentProvider } from "../product-intelligence/enrichment/providers/provider";
 import { AI_BUDGET_FALLBACK_WARNING, bulkAiBudgetRedis, reserveBulkAiBudget } from "./bulk-import-ai-budget";
 import { bulkProductNameProblem, resolveBulkPricing } from "./vendor-bulk-import.pricing";
-import { productSlugBase, withSlugSuffix } from "./vendor-products.rules";
+import { pgErrorInfo, productSlugBase, withSlugSuffix } from "./vendor-products.rules";
 import {
   discardTrendyolImages, discardUncommittedTrendyolImages, stageTrendyolImages, trendyolImageUrl,
   type TrendyolImage, type TrendyolImageError,
@@ -19,6 +19,48 @@ import {
 
 // Tek seferde işlenecek azami satır (timeout/aşırı yük koruması).
 const MAX_IMPORT_ROWS = 5000;
+
+// bkz. satıcı paneli denetimi I6: nginx istekleri 30 sn'de keser. Bu sayının
+// üstündeki onaylı yüklemeler (ya da AI ile tamamlama) HTTP isteğinde değil,
+// arka plan kuyruğunda işlenir; küçük yüklemeler eskisi gibi anında biter.
+export const SYNC_COMMIT_ROW_LIMIT = 200;
+
+// bkz. satıcı paneli denetimi I1: satıcıya gösterilebilecek (bizim yazdığımız,
+// Türkçe) giriş hatası. Bunun dışındaki her hata (ör. Drizzle "Failed query:
+// ..." metni) satıcıya HAM olarak dönmez - route genel bir mesaj gösterir.
+export class BulkImportInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BulkImportInputError";
+  }
+}
+
+export const BULK_IMPORT_ROW_FAILED_REASON = "Satır kaydedilemedi; değerleri kontrol edip yeniden deneyin.";
+export const BULK_IMPORT_ABORTED_REASON =
+  "İçe aktarma durduruldu: art arda çok sayıda satır kaydedilemedi. Bir süre sonra yeniden deneyin.";
+export const BULK_IMPORT_VENDOR_NOT_ALLOWED = "Satıcı hesabının içe aktarma yetkisi bulunmuyor.";
+export const BULK_IMPORT_GENERIC_FAILURE = "Dosya işlenemedi. Dosya biçimini kontrol edip yeniden deneyin.";
+export const BULK_IMPORT_JOB_GENERIC_FAILURE = "Arka plan içe aktarma işi tamamlanamadı. Dosyayı yeniden yükleyebilirsiniz.";
+// Art arda bu kadar satır beklenmedik hatayla düşerse (ör. veritabanı erişilemez)
+// kalan binlerce satırı tek tek denemek yerine iş durdurulur.
+const MAX_CONSECUTIVE_ROW_FAILURES = 25;
+
+// Satıcıya ham hata metni sızdırmadan gösterilecek mesaj.
+export function publicImportErrorMessage(error: unknown, fallback = BULK_IMPORT_GENERIC_FAILURE): string {
+  return error instanceof BulkImportInputError ? error.message : fallback;
+}
+
+// Arka plan işinin failedReason'ı yalnız bilinen (bizim) mesajlardan biriyse gösterilir.
+export function publicJobFailureMessage(failedReason: string | undefined | null): string {
+  const known = new Set([BULK_IMPORT_VENDOR_NOT_ALLOWED]);
+  return failedReason && known.has(failedReason) ? failedReason : BULK_IMPORT_JOB_GENERIC_FAILURE;
+}
+
+// Akıllı (AI) tamamlama gerçekten yapılandırılmış mı? (Canlıda AI anahtarı
+// yoksa arayüz "AI ile" vaadinde bulunmasın - bkz. denetim M7.)
+export function isBulkAiConfigured(): boolean {
+  return defaultProviders().some((provider) => provider.name === "ai" && provider.isEnabled());
+}
 // Kota ayırıcı test için değiştirilebilir (varsayılan: Redis günlük sayaç).
 export type AiBudgetReserver = (vendorId: number, requested: number) => Promise<number>;
 let reserveAiBudget: AiBudgetReserver = (vendorId, requested) => reserveBulkAiBudget(bulkAiBudgetRedis(), vendorId, requested);
@@ -220,10 +262,53 @@ function rawFromObjects(objs: Record<string, unknown>[]): RawParsed {
   return { headers: [...headerSet], rows };
 }
 
+// bkz. satıcı paneli denetimi I2: Türkçe Excel "CSV (virgülle ayrılmış)"
+// kaydını aslında ";" ile ayırır (ondalık ayracı virgül olduğu için). Eskiden
+// yalnız tab/virgül bakılıyordu ve dosya tek sütuna yığılıyordu. Başlık
+// satırında (tırnak içi hariç) en sık geçen ayraç seçilir; eşitlikte
+// tab > noktalı virgül > virgül.
+export function detectDelimiter(headerLine: string): "\t" | ";" | "," {
+  const counts = { "\t": 0, ";": 0, ",": 0 };
+  let inQuotes = false;
+  for (const char of headerLine) {
+    if (char === '"') inQuotes = !inQuotes;
+    else if (!inQuotes && (char === "\t" || char === ";" || char === ",")) counts[char] += 1;
+  }
+  const order = ["\t", ";", ","] as const;
+  let best: "\t" | ";" | "," = ",";
+  let bestCount = 0;
+  for (const candidate of order) {
+    if (counts[candidate] > bestCount) {
+      best = candidate;
+      bestCount = counts[candidate];
+    }
+  }
+  return best;
+}
+
+// bkz. satıcı paneli denetimi I2: Türkçe Windows'ta Excel CSV'yi çoğunlukla
+// Windows-1254 (ANSI) kodlamasıyla kaydeder; UTF-8 diye okununca "Ürün" ->
+// "�r�n" oluyordu. Önce katı UTF-8 denenir; geçersiz bayt dizisi varsa
+// Windows-1254 ile yeniden çözülür. UTF-16 ("Unicode metin") BOM'la tanınır.
+export function decodeDelimitedText(buffer: Buffer): string {
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder("utf-16le").decode(buffer);
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) return new TextDecoder("utf-16be").decode(buffer);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    try {
+      return new TextDecoder("windows-1254").decode(buffer);
+    } catch {
+      // ICU'suz bir Node derlemesinde windows-1254 yoksa en azından UTF-8 (yer tutucu karakterlerle).
+      return new TextDecoder("utf-8").decode(buffer);
+    }
+  }
+}
+
 function parseDelimitedRaw(text: string): RawParsed {
   const clean = stripBom(text);
   const firstLine = clean.split(/\r?\n/, 1)[0] ?? "";
-  const delimiter = (firstLine.match(/\t/g)?.length ?? 0) > (firstLine.match(/,/g)?.length ?? 0) ? "\t" : ",";
+  const delimiter = detectDelimiter(firstLine);
   const records = parseDelimitedRecords(clean, delimiter);
   if (records.length === 0) return { headers: [], rows: [] };
   const headers = records[0]!.map((h) => h.trim());
@@ -249,7 +334,17 @@ function coerceArray(data: unknown): Record<string, unknown>[] {
       if (Array.isArray(val)) return val as Record<string, unknown>[];
     }
   }
-  throw new Error("JSON bir ürün dizisi olmalı (veya { products: [...] })");
+  throw new BulkImportInputError("JSON bir ürün dizisi olmalı (veya { products: [...] })");
+}
+
+function parseJsonText(text: string, line?: number): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new BulkImportInputError(line
+      ? `JSONL dosyasının ${line}. satırı geçerli bir JSON değil.`
+      : "JSON dosyası okunamadı: geçerli bir JSON değil.");
+  }
 }
 
 function cellToString(v: unknown): string {
@@ -269,7 +364,11 @@ async function parseXlsxRaw(buffer: Buffer): Promise<RawParsed> {
   validateXlsxArchive(buffer);
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
+  try {
+    await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
+  } catch {
+    throw new BulkImportInputError("Excel dosyası okunamadı. Dosyayı Excel'de açıp .xlsx olarak yeniden kaydedin.");
+  }
   const trendyolSheet = wb.worksheets.find((sheet) => {
     const values = sheet.getRow(1).values;
     return Array.isArray(values) && matchMarketplaceExcel(values.map(cellToString));
@@ -338,17 +437,17 @@ export function validateXlsxArchive(buffer: Buffer) {
       break;
     }
   }
-  if (eocdOffset < 0) throw new Error("Geçersiz XLSX: ZIP merkezi dizini bulunamadı");
+  if (eocdOffset < 0) throw new BulkImportInputError("Geçersiz XLSX: ZIP merkezi dizini bulunamadı");
 
   const entryCount = buffer.readUInt16LE(eocdOffset + 10);
   const directorySize = buffer.readUInt32LE(eocdOffset + 12);
   const directoryOffset = buffer.readUInt32LE(eocdOffset + 16);
   if (entryCount === 0xffff || directorySize === 0xffffffff || directoryOffset === 0xffffffff) {
-    throw new Error("Zip64 XLSX dosyaları desteklenmiyor");
+    throw new BulkImportInputError("Zip64 XLSX dosyaları desteklenmiyor");
   }
-  if (entryCount < 1 || entryCount > MAX_XLSX_ENTRIES) throw new Error("XLSX içinde çok fazla dosya var");
+  if (entryCount < 1 || entryCount > MAX_XLSX_ENTRIES) throw new BulkImportInputError("XLSX içinde çok fazla dosya var");
   if (directoryOffset + directorySize > buffer.length || directoryOffset >= eocdOffset) {
-    throw new Error("Geçersiz XLSX merkezi dizin sınırları");
+    throw new BulkImportInputError("Geçersiz XLSX merkezi dizin sınırları");
   }
 
   let cursor = directoryOffset;
@@ -358,7 +457,7 @@ export function validateXlsxArchive(buffer: Buffer) {
   let hasWorkbook = false;
   for (let index = 0; index < entryCount; index++) {
     if (cursor + 46 > buffer.length || buffer.readUInt32LE(cursor) !== 0x02014b50) {
-      throw new Error("Geçersiz XLSX merkezi dizin kaydı");
+      throw new BulkImportInputError("Geçersiz XLSX merkezi dizin kaydı");
     }
     const flags = buffer.readUInt16LE(cursor + 8);
     const compressionMethod = buffer.readUInt16LE(cursor + 10);
@@ -369,50 +468,51 @@ export function validateXlsxArchive(buffer: Buffer) {
     const commentLength = buffer.readUInt16LE(cursor + 32);
     const recordEnd = cursor + 46 + nameLength + extraLength + commentLength;
     if (recordEnd > buffer.length || compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) {
-      throw new Error("Geçersiz XLSX dosya boyutu");
+      throw new BulkImportInputError("Geçersiz XLSX dosya boyutu");
     }
-    if ((flags & 0x1) !== 0) throw new Error("Şifreli XLSX dosyaları desteklenmiyor");
-    if (![0, 8].includes(compressionMethod)) throw new Error("XLSX içinde desteklenmeyen sıkıştırma yöntemi var");
-    if (uncompressedSize > MAX_XLSX_ENTRY_BYTES) throw new Error("XLSX içindeki bir dosya izin verilen boyutu aşıyor");
+    if ((flags & 0x1) !== 0) throw new BulkImportInputError("Şifreli XLSX dosyaları desteklenmiyor");
+    if (![0, 8].includes(compressionMethod)) throw new BulkImportInputError("XLSX içinde desteklenmeyen sıkıştırma yöntemi var");
+    if (uncompressedSize > MAX_XLSX_ENTRY_BYTES) throw new BulkImportInputError("XLSX içindeki bir dosya izin verilen boyutu aşıyor");
 
     const name = buffer.toString((flags & 0x800) !== 0 ? "utf8" : "latin1", cursor + 46, cursor + 46 + nameLength);
     const normalizedName = name.replaceAll("\\", "/");
     if (!normalizedName || normalizedName.includes("\0") || normalizedName.startsWith("/") || normalizedName.split("/").includes("..")) {
-      throw new Error("XLSX içinde güvensiz dosya yolu var");
+      throw new BulkImportInputError("XLSX içinde güvensiz dosya yolu var");
     }
     hasContentTypes ||= normalizedName === "[Content_Types].xml";
     hasWorkbook ||= normalizedName === "xl/workbook.xml";
     totalCompressed += compressedSize;
     totalUncompressed += uncompressedSize;
-    if (totalUncompressed > MAX_XLSX_UNCOMPRESSED_BYTES) throw new Error("XLSX açılmış boyutu 64 MB sınırını aşıyor");
+    if (totalUncompressed > MAX_XLSX_UNCOMPRESSED_BYTES) throw new BulkImportInputError("XLSX açılmış boyutu 64 MB sınırını aşıyor");
     cursor = recordEnd;
   }
 
-  if (cursor !== directoryOffset + directorySize) throw new Error("Geçersiz XLSX merkezi dizin uzunluğu");
-  if (!hasContentTypes || !hasWorkbook) throw new Error("Dosya geçerli bir XLSX çalışma kitabı değil");
+  if (cursor !== directoryOffset + directorySize) throw new BulkImportInputError("Geçersiz XLSX merkezi dizin uzunluğu");
+  if (!hasContentTypes || !hasWorkbook) throw new BulkImportInputError("Dosya geçerli bir XLSX çalışma kitabı değil");
   if (totalCompressed > 0 && totalUncompressed > 10 * 1024 * 1024 && totalUncompressed / totalCompressed > 100) {
-    throw new Error("XLSX şüpheli sıkıştırma oranı nedeniyle reddedildi");
+    throw new BulkImportInputError("XLSX şüpheli sıkıştırma oranı nedeniyle reddedildi");
   }
 }
 
 // Dosya adına (uzantı) göre biçim tespiti + HAM satırlara dönüştürme.
 export async function parseRawImport(buffer: Buffer, filename: string): Promise<RawParsed> {
   const ext = (filename.toLowerCase().split(".").pop() ?? "").trim();
-  if (ext === "json") return rawFromObjects(coerceArray(JSON.parse(stripBom(buffer.toString("utf-8")))));
+  if (ext === "json") return rawFromObjects(coerceArray(parseJsonText(stripBom(buffer.toString("utf-8")))));
   if (ext === "jsonl" || ext === "ndjson")
     return rawFromObjects(
       stripBom(buffer.toString("utf-8"))
         .split(/\r?\n/)
-        .filter((l) => l.trim().length > 0)
-        .map((l) => JSON.parse(l) as Record<string, unknown>),
+        .map((l, index) => ({ l, line: index + 1 }))
+        .filter(({ l }) => l.trim().length > 0)
+        .map(({ l, line }) => parseJsonText(l, line) as Record<string, unknown>),
     );
   // exceljs yalnızca .xlsx (OOXML) okuyabilir - eski ikili .xls'i açamaz, o
   // yüzden yanıltıcı bir parse hatası yerine net bir yönerge ver.
   if (ext === "xls")
-    throw new Error("Eski .xls biçimi desteklenmiyor. Excel'de 'Farklı Kaydet → .xlsx (veya CSV)' ile kaydedip tekrar yükleyin.");
+    throw new BulkImportInputError("Eski .xls biçimi desteklenmiyor. Excel'de 'Farklı Kaydet → .xlsx (veya CSV)' ile kaydedip tekrar yükleyin.");
   if (ext === "xlsx") return parseXlsxRaw(buffer);
-  if (ext === "csv" || ext === "tsv") return parseDelimitedRaw(buffer.toString("utf-8"));
-  throw new Error("Desteklenmeyen dosya biçimi. CSV, TSV, XLSX, JSON veya JSONL yükleyin.");
+  if (ext === "csv" || ext === "tsv") return parseDelimitedRaw(decodeDelimitedText(buffer));
+  throw new BulkImportInputError("Desteklenmeyen dosya biçimi. CSV, TSV, XLSX, JSON veya JSONL yükleyin.");
 }
 
 // Başlıkları takma-adlarla kanonik alanlara otomatik eşle (ilk eşleşen kazanır).
@@ -447,11 +547,12 @@ function mapRow(raw: Record<string, string>, mapping: ColumnMapping): Record<Can
 export async function detectImportColumns(
   buffer: Buffer,
   filename: string,
-): Promise<{ columns: string[]; autoMap: ColumnMapping; sample: Record<string, string>[]; rowCount: number; trendyol: boolean }> {
+): Promise<{ columns: string[]; autoMap: ColumnMapping; sample: Record<string, string>[]; rowCount: number; trendyol: boolean; aiEnabled: boolean }> {
   const { headers, rows } = await parseRawImport(buffer, filename);
   return {
     columns: headers, autoMap: autoMapHeaders(headers), sample: rows.slice(0, 3), rowCount: rows.length,
     trendyol: filename.toLowerCase().trim().endsWith(".xlsx") && matchMarketplaceExcel(headers)?.id === "trendyol",
+    aiEnabled: isBulkAiConfigured(),
   };
 }
 
@@ -474,7 +575,7 @@ export function applyTrendyolStock(rows: ImportRow[], options: TrendyolStockOpti
   if (options.mode === "variant") {
     const allowed = new Set(missing.map((variant) => String(variant.sourceRow)));
     if (Object.keys(options.quantities).some((key) => !allowed.has(key))) {
-      throw new Error("Varyant stok satırları dosyayla eşleşmiyor. Önizlemeyi yenileyin.");
+      throw new BulkImportInputError("Varyant stok satırları dosyayla eşleşmiyor. Önizlemeyi yenileyin.");
     }
   }
   for (const variant of missing) {
@@ -516,9 +617,31 @@ async function importNormalizedRows(
   const existingFingerprints = await findVendorProductFingerprints(vendorId);
   const seenFingerprints = new Set<string>();
 
+  // bkz. satıcı paneli denetimi I1: tek bir bozuk satır (ör. veritabanının
+  // reddettiği bir değer) eskiden bütün yüklemeyi durduruyor, satıcıya ham SQL
+  // metni gösteriyordu ve o ana kadar kaydedilen satırlar raporsuz kalıyordu.
+  // Artık beklenmedik hata yalnız o satırı "atlandı" yapar; gerçek hata sunucu
+  // günlüğüne (satır içeriği olmadan) yazılır, yükleme devam eder.
+  let consecutiveFailures = 0;
   for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    const rowNum = row.trendyol?.row ?? i + 2;
+    const modelResult = row.trendyol ? { modelCode: row.trendyol.model } : {};
+    const before = results.length;
     try {
-      await importRow(rows[i]!, i);
+      if (consecutiveFailures >= MAX_CONSECUTIVE_ROW_FAILURES) {
+        results.push({ ...modelResult, row: rowNum, name: row.name, status: "skipped", reason: BULK_IMPORT_ABORTED_REASON });
+        continue;
+      }
+      await importRow(row, i);
+      consecutiveFailures = 0;
+    } catch (error) {
+      consecutiveFailures += 1;
+      const { code } = pgErrorInfo(error);
+      console.error(`[bulk-import] satıcı ${vendorId}, satır ${rowNum} kaydedilemedi:`, error instanceof Error ? error.name : "Error", code ?? "");
+      if (results.length === before) {
+        results.push({ ...modelResult, row: rowNum, name: row.name, status: "skipped", reason: BULK_IMPORT_ROW_FAILED_REASON });
+      }
     } finally {
       await onProgress?.(i + 1);
     }
@@ -738,13 +861,23 @@ export async function importProductsFromFile(
 ): Promise<BulkImportRowResult[]> {
   const raw = await parseRawImport(buffer, filename);
   if (raw.rows.length > MAX_IMPORT_ROWS)
-    throw new Error(`Tek seferde en fazla ${MAX_IMPORT_ROWS} satır yüklenebilir (dosyada ${raw.rows.length}). Lütfen dosyayı parçalara bölün.`);
+    throw new BulkImportInputError(`Tek seferde en fazla ${MAX_IMPORT_ROWS} satır yüklenebilir (dosyada ${raw.rows.length}). Lütfen dosyayı parçalara bölün.`);
   const map = resolveMapping(raw.headers, mapping);
   const rows = mapFileRows(raw, map, filename);
   if (!dryRun && rows.some((row) => row.trendyol)) {
-    throw new Error("Trendyol dosyaları arka plan yükleme kuyruğuyla işlenir.");
+    throw new BulkImportInputError("Trendyol dosyaları arka plan yükleme kuyruğuyla işlenir.");
   }
   return importNormalizedRows(vendorId, rows, dryRun, enrichMissing);
+}
+
+// Yapıştırılan (ham CSV/TSV) metni kanonik satırlara çevirir ama İÇE AKTARMAZ
+// - route küçük yüklemeyi hemen, büyüğünü kuyrukta işler (bkz. denetim I6).
+export function parsePastedRows(csvText: string, mapping?: ColumnMapping): ImportRow[] {
+  const raw = parseDelimitedRaw(csvText);
+  if (raw.rows.length > MAX_IMPORT_ROWS)
+    throw new BulkImportInputError(`Tek seferde en fazla ${MAX_IMPORT_ROWS} satır yüklenebilir (${raw.rows.length} bulundu). Lütfen parçalara bölün.`);
+  const map = resolveMapping(raw.headers, mapping);
+  return raw.rows.map((r) => mapRow(r, map));
 }
 
 // Yapıştırma (ham CSV/TSV metni) - opsiyonel kullanıcı eşlemesiyle.
@@ -755,11 +888,7 @@ export async function importProductsFromCsv(
   mapping?: ColumnMapping,
   enrichMissing = false,
 ): Promise<BulkImportRowResult[]> {
-  const raw = parseDelimitedRaw(csvText);
-  if (raw.rows.length > MAX_IMPORT_ROWS)
-    throw new Error(`Tek seferde en fazla ${MAX_IMPORT_ROWS} satır yüklenebilir (${raw.rows.length} bulundu). Lütfen parçalara bölün.`);
-  const map = resolveMapping(raw.headers, mapping);
-  return importNormalizedRows(vendorId, raw.rows.map((r) => mapRow(r, map)), dryRun, enrichMissing);
+  return importNormalizedRows(vendorId, parsePastedRows(csvText, mapping), dryRun, enrichMissing);
 }
 
 // --- ASYNC (BullMQ kuyruk) yolu ---
@@ -775,7 +904,7 @@ export async function parseFileToRows(
 ): Promise<ImportRow[]> {
   const raw = await parseRawImport(buffer, filename);
   if (raw.rows.length > MAX_ASYNC_IMPORT_ROWS)
-    throw new Error(`En fazla ${MAX_ASYNC_IMPORT_ROWS} satır yüklenebilir (dosyada ${raw.rows.length}).`);
+    throw new BulkImportInputError(`En fazla ${MAX_ASYNC_IMPORT_ROWS} satır yüklenebilir (dosyada ${raw.rows.length}).`);
   return mapFileRows(raw, resolveMapping(raw.headers, mapping), filename);
 }
 

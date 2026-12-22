@@ -108,9 +108,11 @@ async function completeFeedSuccess(
   }
 }
 
-export async function syncClaimedFeedSource(source: FeedSourceRow) {
+// existingRunId: çalışma kaydı çağıran tarafından zaten açıldıysa (bkz.
+// startOwnedFeedSync) yenisi oluşturulmaz.
+export async function syncClaimedFeedSource(source: FeedSourceRow, existingRunId?: number) {
   if (!source.leaseToken) throw new Error("Feed kaynağı worker lease'i olmadan çalıştırılamaz");
-  const runId = await createFeedRun(source.id);
+  const runId = existingRunId ?? await createFeedRun(source.id);
   let httpStatus: number | undefined;
   let retryAfter: string | undefined;
   try {
@@ -214,6 +216,19 @@ export async function syncClaimedFeedSource(source: FeedSourceRow) {
     }
     throw new Error(message);
   }
+}
+
+// bkz. satıcı paneli denetimi I6: "Şimdi kontrol et" binlerce ürünü HTTP
+// isteği içinde işliyordu; nginx 30 sn'de kesince satıcı 504 görüyor, tekrar
+// deniyordu. Artık istek yalnız kaynağı kilitler (lease) ve çalışma kaydını
+// açar; senkron arka planda (zamanlayıcıyla aynı yol) sürer. Panel çalışma
+// kaydını (runId) izler. Kaynak meşgulse null döner.
+export async function startOwnedFeedSync(vendorId: number, sourceId: number, onError: (error: unknown) => void) {
+  const source = await claimOwnedFeedSource(vendorId, sourceId);
+  if (!source) return null;
+  const runId = await createFeedRun(source.id);
+  void syncClaimedFeedSource(source, runId).catch(onError);
+  return { runId };
 }
 
 export async function syncOwnedFeedSource(vendorId: number, sourceId: number) {
