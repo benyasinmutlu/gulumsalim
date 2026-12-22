@@ -1,10 +1,10 @@
 import { eq, and } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../../db/client";
-import { billingProfiles, customers } from "../../db/schema/index";
+import { billingProfiles } from "../../db/schema/index";
 import { billingSchema } from "../orders/checkout.schemas";
 import { FastifyPluginAsync } from "fastify";
-import { createAddress, deleteAddress, listAddressesByCustomer, updateAddress } from "./customer-addresses.repository";
+import { createAddress, CustomerRecordLimitError, deleteAddress, listAddressesByCustomer, updateAddress, upsertBillingProfile } from "./customer-addresses.repository";
 import { addressBodySchema, addressIdParamsSchema } from "./customer-addresses.schemas";
 
 const customerAddressesRoutes: FastifyPluginAsync = async (app) => {
@@ -15,14 +15,13 @@ const customerAddressesRoutes: FastifyPluginAsync = async (app) => {
   app.post("/billing-profiles", {preHandler:[app.requireCustomer,app.csrfProtection]}, async (request,reply) => {
     const customerId = request.session.customerId!;
     const input = z.object({title:z.string().trim().min(1).max(42), details:billingSchema, isDefault:z.boolean()}).parse(request.body);
-    const profile = await db.transaction(async tx=>{
-      await tx.select({id:customers.id}).from(customers).where(eq(customers.id,customerId)).for("update");
-      if(input.isDefault) await tx.update(billingProfiles).set({isDefault:false}).where(eq(billingProfiles.customerId,customerId));
-      const [row] = await tx.insert(billingProfiles).values({...input,customerId})
-        .onConflictDoUpdate({target:[billingProfiles.customerId,billingProfiles.title],set:input}).returning();
-      return row;
-    });
-    return reply.header("Cache-Control","private, no-store").send(profile);
+    try {
+      const profile = await upsertBillingProfile(customerId, input);
+      return reply.header("Cache-Control","private, no-store").send(profile);
+    } catch (err) {
+      if (err instanceof CustomerRecordLimitError) return reply.status(409).send({ error: { message: err.message } });
+      throw err;
+    }
   });
   app.delete("/billing-profiles/:id", {preHandler:[app.requireCustomer,app.csrfProtection]}, async (request, reply)=>{
     const {id}=addressIdParamsSchema.parse(request.params);
@@ -36,7 +35,12 @@ const customerAddressesRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/addresses", { preHandler: [app.requireCustomer, app.csrfProtection] }, async (request, reply) => {
     const input = addressBodySchema.parse(request.body);
-    return reply.status(201).send(await createAddress(request.session.customerId!, input));
+    try {
+      return reply.status(201).send(await createAddress(request.session.customerId!, input));
+    } catch (err) {
+      if (err instanceof CustomerRecordLimitError) return reply.status(409).send({ error: { message: err.message } });
+      throw err;
+    }
   });
 
   app.patch("/addresses/:id", { preHandler: [app.requireCustomer, app.csrfProtection] }, async (request, reply) => {

@@ -1,5 +1,6 @@
 import { FastifyPluginAsync } from "fastify";
 import { removeProductFromIndex, syncProductToIndex, syncProductToIndexInBackground } from "../catalog/search-index.service";
+import { MAX_TRENDYOL_IMAGE_SLOTS } from "./trendyol-import-media";
 import { InvalidImageError, saveProductImage } from "./image-upload.service";
 import { InvalidVideoError, saveVideo } from "../../lib/video-upload";
 import { deleteObject } from "../../lib/storage";
@@ -21,6 +22,7 @@ import {
   hasVariantIdentity,
   isProductSlugUniqueViolation,
   pickAvailableProductSlug,
+  productImageCap,
   productSlugBase,
   variantPriceProblem,
   withSlugSuffix,
@@ -36,6 +38,7 @@ import {
   findProductImageOwnedByVendor,
   findVariantOwnedByVendor,
   findVendorProduct,
+  getVendorProductDetail,
   hasDefectPhoto,
   insertProductImageWithinCap,
   insertProductVariant,
@@ -44,18 +47,26 @@ import {
   recordProductSlugChange,
   reorderVendorProductImages,
   listProductVariants,
+  listVendorProductPicker,
   listVendorProducts,
-  MAX_PRODUCT_IMAGES,
+  listVendorProductsPage,
   setPrimaryProductImage,
+  setVendorProductVideo,
   updateProductVariant,
   updateVendorProduct,
+  updateVendorProductWithReview,
+  type LockedProduct,
 } from "./vendor-products.repository";
+import { moderatedChangeReasons, reReviewResponseFields, reReviewStatus, type ModeratedProductPatch, type VendorType } from "./vendor-products.review";
 import {
+  bulkProductStatusSchema,
   createProductSchema,
   createVariantSchema,
   productIdParamsSchema,
   productImageParamsSchema,
   productImageUploadQuerySchema,
+  productListQuerySchema,
+  productPickerQuerySchema,
   productVariantParamsSchema,
   updateProductSchema,
   updateVariantSchema,
@@ -99,11 +110,171 @@ async function selectableCategoryError(categoryId: number): Promise<string | nul
   }
 }
 
+const MAX_IMAGE_UPLOAD_BYTES = 12 * 1024 * 1024;
+
+function dimensionPatch(value: number | null | undefined): string | null | undefined {
+  return value === null ? null : value?.toFixed(1);
+}
+
+type RouteProblem = { statusCode: number; error: { code?: string; message: string; details?: unknown } };
+
+// Ürün durum değişikliğinin (taslak/onaya/aktif/pasif) iş kuralları. PATCH ve
+// toplu durum ucu (bkz. satıcı paneli denetimi I3) aynı kuralları kullanır;
+// sorun yoksa null döner.
+async function statusChangeProblem(input: {
+  productId: number;
+  current: LockedProduct;
+  vendorType: VendorType | undefined;
+  status: "draft" | "pending" | "active" | "inactive";
+  stock?: number;
+  hasDefect?: boolean;
+}): Promise<RouteProblem | null> {
+  const { productId: id, current, vendorType, status } = input;
+  // bkz. vendor-products.review.ts: bireysel satıcı yalnız yayındaki
+  // (onaylanmış) bir ürünü durdurabilir. Önceden taslak/onay bekleyen ürün
+  // "pasif"e alınıp oradan onaysız "aktif"e çekilebiliyordu (pasiften
+  // aktife dönüş istisnası yalnız daha önce onaylanmış ürün içindir).
+  if (status === "inactive" && current.status !== "active" && current.status !== "inactive" && vendorType === "individual") {
+    return {
+      statusCode: 403,
+      error: { code: "individual_pause_requires_live", message: "Yalnızca yayındaki bir ürünü pasife alabilirsiniz. Ürünü yayına almak için 'Onaya Gönder'i kullanın." },
+    };
+  }
+  if (status !== "active" && status !== "pending") return null;
+
+  // bkz. olay: 2026-08-02 - bireysel satıcı bir ürünü taslak/reddedildi/
+  // onay bekliyor durumundan doğrudan "aktif"e çekemez, admin onayından
+  // geçmesi gerekir. Daha önce onaylanmış (yani "inactive"ten geliyor -
+  // satıcı kendi durdurmuştu) bir ürünü yeniden aktif etmek istisna.
+  //
+  // bkz. güvenlik denetimi M2: admin'in "Pasife Al"/"Reddet" kararı
+  // (bkz. product-moderation.repository.ts) satıcı tarafından - kurumsal
+  // ya da bireysel - doğrudan "aktif"e çekilerek geri alınamaz; ürün
+  // ancak "Onaya Gönder" ile yeniden admin incelemesine girebilir.
+  if (status === "active" && current.status !== "active" && (await isProductUnderAdminTakedown(id))) {
+    return {
+      statusCode: 403,
+      error: { code: "admin_takedown", message: "Bu ürün yönetici tarafından yayından kaldırıldı. Düzenleyip 'Onaya Gönder' ile yeniden incelemeye gönderebilirsiniz." },
+    };
+  }
+  if (status === "active" && current.status !== "inactive" && vendorType === "individual") {
+    return { statusCode: 403, error: { message: "Ürününüz yayınlanmadan önce admin onayından geçmesi gerekiyor. Önce 'Onaya Gönder'i kullanın." } };
+  }
+  // bkz. kullanıcı isteği (2026-08-03): "kurumsal satıcıların stokları
+  // zorunlu olarak girilmeli" - varyantsız ürün stok girilmeden aktife
+  // çekilemez (varyantı varsa stok variant seviyesinde tutulur).
+  if (status === "active" && vendorType !== "individual") {
+    const variants = await listProductVariants(id);
+    const effectiveStock = input.stock ?? current.stock;
+    if (variants.length === 0 && effectiveStock <= 0) {
+      return { statusCode: 400, error: { message: "Ürünü yayınlamadan önce stok adedi girmelisiniz." } };
+    }
+  }
+  // bkz. denetim raporu madde 2: "kusur ise fotoğraf zorunlu olsun".
+  const effectiveHasDefect = input.hasDefect ?? current.hasDefect;
+  if (effectiveHasDefect && !(await hasDefectPhoto(id))) {
+    return { statusCode: 400, error: { message: "Kusur/deformasyon fotoğrafı yüklemeden ürün yayınlanamaz." } };
+  }
+  try {
+    // bkz. listeleme denetimi PL-24: bireysel satıcının stock alanı
+    // yoksayıldığı için hazırlık kontrolünde de kullanılmaz.
+    await assertProductReadyForPublication(id, {
+      stock: vendorType === "individual" ? undefined : input.stock,
+      hasDefect: input.hasDefect,
+    });
+  } catch (err) {
+    if (err instanceof ProductNotReadyError) {
+      return { statusCode: 400, error: { code: "product_incomplete", message: err.message, details: { issues: err.issues } } };
+    }
+    throw err;
+  }
+  return null;
+}
+
+// Sayfa/süzgeç parametresi olmayan GET /vendor/products istekleri (dağıtım
+// anında açık kalmış eski panel sekmeleri) eski dizi yanıtını almaya devam eder.
+const PRODUCT_LIST_QUERY_KEYS = ["page", "pageSize", "search", "status", "stock", "sort"];
+
 const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
+  // bkz. satıcı paneli denetimi I4: sayfalı, aranabilir, duruma göre
+  // süzülebilir liste ({ items, total, page, pageSize, counts }).
   app.get("/vendor/products", { preHandler: app.requireVendor }, async (request, reply) => {
-    const rows = await listVendorProducts(request.session.vendorId!);
-    const cartCounts = await getCartCounts(app.redis, rows.map((r) => r.id));
-    return reply.send(rows.map((r) => ({ ...r, cartCount: cartCounts.get(r.id) ?? 0 })));
+    const vendorId = request.session.vendorId!;
+    const rawQuery = (request.query ?? {}) as Record<string, unknown>;
+    if (!PRODUCT_LIST_QUERY_KEYS.some((key) => rawQuery[key] !== undefined)) {
+      const rows = await listVendorProducts(vendorId);
+      const cartCounts = await getCartCounts(app.redis, rows.map((r) => r.id));
+      return reply.send(rows.map((r) => ({ ...r, cartCount: cartCounts.get(r.id) ?? 0 })));
+    }
+    const query = productListQuerySchema.parse(rawQuery);
+    const page = await listVendorProductsPage(vendorId, query);
+    const cartCounts = await getCartCounts(app.redis, page.items.map((r) => r.id));
+    return reply.send({ ...page, items: page.items.map((r) => ({ ...r, cartCount: cartCounts.get(r.id) ?? 0 })) });
+  });
+
+  // Açılır listeler için hafif liste (kanal eşleme, koleksiyon ekranları).
+  app.get("/vendor/products/picker", { preHandler: app.requireVendor }, async (request, reply) => {
+    const query = productPickerQuerySchema.parse(request.query ?? {});
+    const items = await listVendorProductPicker(request.session.vendorId!, query);
+    return reply.send({ items });
+  });
+
+  // bkz. satıcı paneli denetimi I4/I7: düzenleme sayfası tek ürünü ister
+  // (önceden bütün listeyi indirip içinde arıyordu).
+  app.get("/vendor/products/:id", { preHandler: app.requireVendor }, async (request, reply) => {
+    const { id } = productIdParamsSchema.parse(request.params);
+    const product = await getVendorProductDetail(request.session.vendorId!, id);
+    if (!product) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    const cartCounts = await getCartCounts(app.redis, [product.id]);
+    return reply.send({ ...product, cartCount: cartCounts.get(product.id) ?? 0 });
+  });
+
+  // bkz. satıcı paneli denetimi I3: toplu yayına alma / durdurma / onaya
+  // gönderme. Her ürün tekil PATCH ile AYNI kurallardan geçer; başarısız
+  // olanlar (ör. fotoğrafsız taslak) ürün bazında Türkçe gerekçeyle döner.
+  app.post("/vendor/products/bulk-status", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
+    const vendorId = request.session.vendorId!;
+    const { productIds, status } = bulkProductStatusSchema.parse(request.body);
+    const vendor = await findVendorById(vendorId);
+    const vendorType = vendor?.vendorType;
+    const results: { id: number; name?: string; ok: boolean; status?: string; message?: string; issues?: unknown }[] = [];
+    let followerNotified = false;
+    for (const id of productIds) {
+      const current = await findVendorProduct(vendorId, id);
+      if (!current) {
+        results.push({ id, ok: false, message: "Ürün bulunamadı" });
+        continue;
+      }
+      if (current.status === status) {
+        results.push({ id, name: current.name, ok: true, status });
+        continue;
+      }
+      if (current.status === "pending" && status !== "pending") {
+        results.push({ id, name: current.name, ok: false, message: "Ürün yönetici onayını bekliyor; onaylanınca durumu değiştirebilirsiniz." });
+        continue;
+      }
+      const problem = await statusChangeProblem({ productId: id, current, vendorType, status });
+      if (problem) {
+        const issues = (problem.error.details as { issues?: unknown } | undefined)?.issues;
+        results.push({ id, name: current.name, ok: false, message: problem.error.message, ...(issues ? { issues } : {}) });
+        continue;
+      }
+      const updated = await updateVendorProduct(vendorId, id, { status });
+      if (!updated) {
+        results.push({ id, name: current.name, ok: false, message: "Ürün bulunamadı" });
+        continue;
+      }
+      syncProductToIndex(id).catch(() => {});
+      // Takipçilere toplu yayında tek bildirim gider (100 ürünlük bir
+      // içe aktarmayı yayına almak 100 bildirim üretmesin).
+      if (!followerNotified && status === "active" && (current.status === "draft" || current.status === "pending") && vendor) {
+        followerNotified = true;
+        notifyFollowersOfNewProduct(vendor.id, vendor.storeName, updated.name, updated.slug).catch(() => {});
+      }
+      results.push({ id, name: updated.name, ok: true, status: updated.status });
+    }
+    const updatedCount = results.filter((result) => result.ok).length;
+    return reply.send({ results, updated: updatedCount, failed: results.length - updatedCount });
   });
 
   app.post("/vendor/products", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
@@ -213,6 +384,17 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     }
     const { id } = productIdParamsSchema.parse(request.params);
     const { requestId } = z.object({ requestId: z.uuid() }).parse(request.body);
+    // Admin'in reddettiği ya da yayından kaldırdığı (bkz. güvenlik denetimi
+    // M2) bir ürünün kopyası, moderasyon kararını taşımayan yeni bir taslak
+    // olarak yeniden yayına gönderilebiliyordu - kopyalama kaynağı bu
+    // durumdaysa reddedilir.
+    const source = await findVendorProduct(vendorId, id);
+    if (!source) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+    if (source.status === "rejected" || (await isProductUnderAdminTakedown(id))) {
+      return reply.status(409).send({
+        error: { code: "admin_takedown", message: "Yönetici tarafından reddedilen ya da yayından kaldırılan bir ürün kopyalanamaz. Ürünü düzenleyip 'Onaya Gönder' ile yeniden incelemeye gönderebilirsiniz." },
+      });
+    }
     const copy = await duplicateVendorProduct(vendorId, id, requestId);
     if (!copy) return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     return reply.status(201).send(copy);
@@ -336,71 +518,18 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     }
 
 
-    // bkz. olay: 2026-08-02 - bireysel satıcı bir ürünü taslak/reddedildi/
-    // onay bekliyor durumundan doğrudan "aktif"e çekemez, admin onayından
-    // geçmesi gerekir (bkz. POST handler'daki aynı gerekçe). Daha önce
-    // onaylanmış (yani "inactive"ten geliyor - satıcı kendi durdurmuştu)
-    // bir ürünü yeniden aktif etmek istisna: bu yeniden onay istemiyor,
-    // sadece "satışa devam" anlamına geliyor.
-    //
-    // bkz. kullanıcı isteği (2026-08-03): "kurumsal satıcıların stokları
-    // zorunlu olarak girilmeli" - kurumsal satıcı, varyantı olmayan bir
-    // ürünü stok girmeden aktife çekemez (varyantı varsa stok zaten
-    // variant seviyesinde tutuluyor, bkz. vendor-products.repository.ts
-    // listVendorProducts totalStock).
-    if (input.status === "active" || input.status === "pending") {
-      // bkz. güvenlik denetimi M2: admin'in "Pasife Al"/"Reddet" kararı
-      // (bkz. product-moderation.repository.ts) satıcı tarafından - kurumsal
-      // ya da bireysel - doğrudan "aktif"e çekilerek geri alınamaz; ürün
-      // ancak "Onaya Gönder" ile yeniden admin incelemesine girebilir.
-      if (input.status === "active" && current && current.status !== "active" && (await isProductUnderAdminTakedown(id))) {
-        return reply.status(403).send({
-          error: { code: "admin_takedown", message: "Bu ürün yönetici tarafından yayından kaldırıldı. Düzenleyip 'Onaya Gönder' ile yeniden incelemeye gönderebilirsiniz." },
-        });
-      }
-      const vendor = await findVendorById(request.session.vendorId!);
-      if (input.status === "active" && current && current.status !== "inactive" && vendor?.vendorType === "individual") {
-        return reply.status(403).send({
-          error: { message: "Ürününüz yayınlanmadan önce admin onayından geçmesi gerekiyor. Önce 'Onaya Gönder'i kullanın." },
-        });
-      }
-      if (input.status === "active" && current && vendor?.vendorType !== "individual") {
-        const variants = await listProductVariants(id);
-        const effectiveStock = input.stock ?? current.stock;
-        if (variants.length === 0 && effectiveStock <= 0) {
-          return reply.status(400).send({
-            error: { message: "Ürünü yayınlamadan önce stok adedi girmelisiniz." },
-          });
-        }
-      }
-      // bkz. denetim raporu madde 2: "kusur ise fotoğraf zorunlu olsun" -
-      // ürün onaya gönderilirken (bireysel) veya aktife çekilirken
-      // (kurumsal) kontrol edilir. hasDefect bu istekte değişmiyorsa mevcut
-      // DB değeri geçerlidir.
-      if (current) {
-        const effectiveHasDefect = input.hasDefect ?? current.hasDefect;
-        if (effectiveHasDefect && !(await hasDefectPhoto(id))) {
-          return reply.status(400).send({
-            error: { message: "Kusur/deformasyon fotoğrafı yüklemeden ürün yayınlanamaz." },
-          });
-        }
-      }
-      try {
-        // bkz. listeleme denetimi PL-24: bireysel satıcının stock alanı
-        // yoksayıldığı için (aşağıda) hazırlık kontrolünde de kullanılmaz -
-        // aksi halde satılmış (stok 0) tek parça "stock:1" ile yeniden açılıyordu.
-        await assertProductReadyForPublication(id, {
-          stock: vendor?.vendorType === "individual" ? undefined : input.stock,
-          hasDefect: input.hasDefect,
-        });
-      } catch (err) {
-        if (err instanceof ProductNotReadyError) {
-          return reply.status(400).send({ error: { code: "product_incomplete", message: err.message, details: { issues: err.issues } } });
-        }
-        throw err;
-      }
+    if (input.status !== undefined) {
+      const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+      const problem = await statusChangeProblem({
+        productId: id,
+        current,
+        vendorType,
+        status: input.status,
+        stock: input.stock,
+        hasDefect: input.hasDefect,
+      });
+      if (problem) return reply.status(problem.statusCode).send({ error: problem.error });
     }
-
 
     if (input.basePrice !== undefined || input.compareAtPrice !== undefined) {
       if (current) {
@@ -457,22 +586,58 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       defectDescription: input.hasDefect === false ? undefined : restInput.defectDescription,
       ...(isSecondHandOverride !== undefined ? { isSecondHand: isSecondHandOverride } : {}),
       ...(stockPatch !== undefined ? { stock: stockPatch } : {}),
-      widthCm: input.widthCm?.toFixed(1),
-      heightCm: input.heightCm?.toFixed(1),
-      lengthCm: input.lengthCm?.toFixed(1),
+      // bkz. satıcı paneli denetimi M8: null = temizle (kargo ölçüleri,
+      // beden tablosu); undefined = değiştirme.
+      sizeChart: input.sizeChart === null ? null : input.sizeChart,
+      weightGrams: input.weightGrams,
+      widthCm: dimensionPatch(input.widthCm),
+      heightCm: dimensionPatch(input.heightCm),
+      lengthCm: dimensionPatch(input.lengthCm),
     };
-    let updated;
+    // bkz. vendor-products.review.ts: bireysel satıcıda onaylanmış ürünün
+    // denetlenen içeriği değişirse ürün, değişiklikle aynı UPDATE'te yeniden
+    // incelemeye düşer. Karar, kilitli (güncel) satıra göre verilir.
+    const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+    const moderatedPatch: ModeratedProductPatch = {
+      name: cleanName,
+      brand: cleanBrand,
+      categoryId: input.categoryId,
+      description: cleanDesc,
+      attributes: input.attributes,
+      condition: input.condition,
+      isSecondHand: isSecondHandOverride,
+      hasDefect: input.hasDefect,
+      defectDescription: productPatch.defectDescription,
+      basePrice: input.basePrice,
+      compareAtPrice: input.compareAtPrice,
+    };
+    const writeProduct = async (patch: typeof productPatch) => {
+      if (vendorType !== "individual") {
+        const row = await updateVendorProduct(request.session.vendorId!, id, patch);
+        return row ? { product: row, reReviewStatus: null } : null;
+      }
+      return updateVendorProductWithReview(request.session.vendorId!, id, patch, (locked) =>
+        reReviewStatus({
+          vendorType,
+          currentStatus: locked.status,
+          requestedStatus: input.status,
+          reasons: moderatedChangeReasons(locked, { ...moderatedPatch, slug: patch.slug }),
+        }),
+      );
+    };
+    let written;
     try {
-      updated = await updateVendorProduct(request.session.vendorId!, id, productPatch);
+      written = await writeProduct(productPatch);
     } catch (err) {
       // bkz. PL-10: kontrol ile UPDATE arasındaki yarışta bir kez yeni son ek.
       if (!slugPatch || !isProductSlugUniqueViolation(err)) throw err;
       slugPatch = withSlugSuffix(input.slug!);
-      updated = await updateVendorProduct(request.session.vendorId!, id, { ...productPatch, slug: slugPatch });
+      written = await writeProduct({ ...productPatch, slug: slugPatch });
     }
-    if (!updated) {
+    if (!written) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }
+    const { product: updated, reReviewStatus: reReview } = written;
     // bkz. denetim raporu: "301 yönlendirmeleri" - eski bağlantı kırılmasın.
     // (Kayıt artık güncelleme BAŞARILI olduktan sonra yazılır; önceden
     // reddedilen bir PATCH bile slug geçmişine satır ekleyebiliyordu.)
@@ -484,7 +649,8 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     // bkz. denetim raporu madde 17: "Favori ürün fiyat düştüğünde bildirim" -
     // yanıt süresini etkilemesin diye await edilmez (ateşle-unut, bkz.
     // incrementProductViewCount ile aynı desen).
-    if (current && input.basePrice !== undefined && input.basePrice < Number(current.basePrice)) {
+    // Yeniden incelemeye düşen ürün sitede görünmüyor - bildirim linki boşa çıkardı.
+    if (current && !reReview && updated.status === "active" && input.basePrice !== undefined && input.basePrice < Number(current.basePrice)) {
       notifyFavoritersOfPriceDrop(id, updated.name, updated.slug).catch(() => {});
     }
     // bkz. denetim raporu madde 17: "Takip edilen mağaza yeni ürün
@@ -496,7 +662,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       if (vendor) notifyFollowersOfNewProduct(vendor.id, vendor.storeName, updated.name, updated.slug).catch(() => {});
     }
 
-    return reply.send(updated);
+    return reply.send({ ...updated, ...reReviewResponseFields(reReview) });
   });
 
   app.delete("/vendor/products/:id", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
@@ -534,7 +700,7 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch("/vendor/products/:id/images/order", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const { id } = productIdParamsSchema.parse(request.params);
-    const { imageIds } = z.object({ imageIds: z.array(z.number().int().positive()).min(1).max(8) }).parse(request.body);
+    const { imageIds } = z.object({ imageIds: z.array(z.number().int().positive()).min(1).max(MAX_TRENDYOL_IMAGE_SLOTS) }).parse(request.body);
     const result = await reorderVendorProductImages(request.session.vendorId!, id, imageIds);
     if (result === "not_found") return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     if (result === "changed") return reply.status(409).send({ error: { message: "Fotoğraf listesi değişti. Sayfayı yenileyip tekrar deneyin." } });
@@ -548,32 +714,53 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
     if (!product) {
       return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
     }
-    const imageCapMessage = `Bir ürüne en fazla ${MAX_PRODUCT_IMAGES} görsel eklenebilir`;
+    // bkz. satıcı paneli denetimi I8: galeri ve kusur fotoğrafları ayrı sınırlanır.
+    const defect = isDefectPhoto ?? false;
+    const cap = productImageCap(defect);
+    const imageCapMessage = defect
+      ? `Bir ürüne en fazla ${cap} kusur fotoğrafı eklenebilir. Yenisini eklemek için önce birini silin.`
+      : `Bir ürüne en fazla ${cap} fotoğraf eklenebilir. Yenisini eklemek için önce birini silin.`;
     // bkz. listeleme denetimi PL-26: sınır dolmuşsa dosya hiç okunmaz/kaydedilmez.
     // Kesin kontrol aşağıda, kilit altında yapılır (eşzamanlı yüklemeler).
-    if ((await listProductImages(id)).length >= MAX_PRODUCT_IMAGES) {
+    const sameKind = (await listProductImages(id)).filter((image) => Boolean(image.isDefectPhoto) === defect).length;
+    if (sameKind >= cap) {
       return reply.status(409).send({ error: { message: imageCapMessage } });
     }
 
-    const file = await request.file({ limits: { fileSize: 12 * 1024 * 1024, files: 1 } });
+    const file = await request.file({ limits: { fileSize: MAX_IMAGE_UPLOAD_BYTES, files: 1 } });
     if (!file) {
       return reply.status(400).send({ error: { message: "Dosya bulunamadı" } });
     }
-    const buffer = await file.toBuffer();
+    // bkz. satıcı paneli denetimi M3: sınırı aşan dosya önceden try dışında
+    // okunduğu için İngilizce "request file too large" dönüyordu.
+    let buffer: Buffer;
+    try {
+      buffer = await file.toBuffer();
+    } catch (err) {
+      if ((err as { code?: string })?.code === "FST_REQ_FILE_TOO_LARGE") {
+        return reply.status(413).send({ error: { code: "image_too_large", message: "Fotoğraf en fazla 12 MB olabilir. Daha küçük bir fotoğraf seçin." } });
+      }
+      throw err;
+    }
 
     let storedUrl: string | null = null;
     try {
       const url = await saveProductImage(request.session.vendorId!, buffer, file.mimetype);
       storedUrl = url;
-      const image = await insertProductImageWithinCap(id, url, isDefectPhoto ?? false);
-      if (!image) {
+      // bkz. vendor-products.review.ts: bireysel satıcıda yeni görsel ürünü
+      // görselle aynı transaction'da yeniden incelemeye düşürür.
+      const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+      const inserted = await insertProductImageWithinCap(id, url, defect, { vendorType });
+      if (!inserted) {
         await deleteObject(url);
         storedUrl = null;
         return reply.status(409).send({ error: { message: imageCapMessage } });
       }
-      // bkz. listeleme denetimi PL-7: arama dokümanındaki vitrin görseli tazelensin.
+      const { reReviewStatus: reReview, ...image } = inserted;
+      // bkz. listeleme denetimi PL-7: arama dokümanındaki vitrin görseli tazelensin
+      // (yeniden incelemeye düşen ürün aynı senkronla aramadan gizlenir).
       syncProductToIndexInBackground(id, "görsel yükleme");
-      return reply.status(201).send(image);
+      return reply.status(201).send({ ...image, ...reReviewResponseFields(reReview), ...(reReview ? { productStatus: reReview } : {}) });
     } catch (err) {
       if (storedUrl) await deleteObject(storedUrl);
       if (err instanceof InvalidImageError) {
@@ -602,14 +789,17 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
           });
         }
       }
-      await deleteProductImageById(image.id);
+      // bkz. vendor-products.review.ts: bireysel satıcıda görsel silme ürünü
+      // silmeyle aynı transaction'da yeniden incelemeye düşürür.
+      const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+      const reReview = await deleteProductImageById(image.id, { productId: id, vendorType });
       // bkz. listeleme denetimi PL-7: dosya aşağıda silindiği için arama
       // dokümanı eski URL'yi tutarsa küçük resim kırılıyordu.
       syncProductToIndexInBackground(id, "görsel silme");
       // S3/local orphan temizliği (best-effort) - bkz. güvenlik denetimi C1:
       // yalnızca bu satıcının yüklediği ve başka satırın kullanmadığı dosya.
       deleteUnreferencedMedia([image.url], productMediaPrefixes(request.session.vendorId!)).catch(() => {});
-      return reply.send({ ok: true });
+      return reply.send({ ok: true, ...reReviewResponseFields(reReview), ...(reReview ? { productStatus: reReview } : {}) });
     },
   );
 
@@ -724,9 +914,9 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
         updated = await updateProductVariant(variantId, {
           ...input,
           priceOverride: input.priceOverride === null ? null : input.priceOverride?.toFixed(2),
-          widthCm: input.widthCm?.toFixed(1),
-          heightCm: input.heightCm?.toFixed(1),
-          lengthCm: input.lengthCm?.toFixed(1),
+          widthCm: dimensionPatch(input.widthCm),
+          heightCm: dimensionPatch(input.heightCm),
+          lengthCm: dimensionPatch(input.lengthCm),
         });
       } catch (err) {
         if (err instanceof DuplicateVariantError) {
@@ -786,9 +976,18 @@ const vendorProductsRoutes: FastifyPluginAsync = async (app) => {
       const url = await saveVideo(`videos/${request.session.vendorId}`, buffer, file.mimetype);
       storedUrl = url;
       // Elle yüklenen video yapay zekâ etiketi taşımaz (bkz. products.video_ai_generated).
-      const updated = await updateVendorProduct(request.session.vendorId!, id, { videoUrl: url, videoAiGenerated: false });
+      // bkz. vendor-products.review.ts: bireysel satıcıda yeni video ürünü
+      // aynı transaction'da yeniden incelemeye düşürür.
+      const vendorType = (await findVendorById(request.session.vendorId!))?.vendorType;
+      const written = await setVendorProductVideo(request.session.vendorId!, id, url, vendorType);
+      if (!written) {
+        await deleteObject(url);
+        storedUrl = null;
+        return reply.status(404).send({ error: { message: "Ürün bulunamadı" } });
+      }
       if (previousVideo && previousVideo !== url) deleteObject(previousVideo).catch(() => {}); // eski videoyu temizle
-      return reply.status(201).send(updated);
+      if (written.reReviewStatus) syncProductToIndexInBackground(id, "video yükleme");
+      return reply.status(201).send({ ...written.product, ...reReviewResponseFields(written.reReviewStatus) });
     } catch (err) {
       if (storedUrl) await deleteObject(storedUrl);
       if (err instanceof InvalidVideoError) {

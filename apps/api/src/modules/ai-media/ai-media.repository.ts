@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { aiGenerationJobs, productImages, products, vendors } from "../../db/schema/index";
 import { IN_FLIGHT_STATUSES } from "./job-state";
+import { reReviewStatus } from "../vendors/vendor-products.review";
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type AiGenerationJob = typeof aiGenerationJobs.$inferSelect;
@@ -162,20 +163,28 @@ export async function isAiJobOutput(url: string): Promise<boolean> {
   return Boolean(row);
 }
 
+// bkz. satıcı paneli denetimi M7: yapay zekâ videosu da satıcının ürüne
+// eklediği yeni video - bireysel satıcının onaylanmış ürünü, elle yüklenen
+// videodaki gibi (vendor-products.review.ts "video") aynı transaction'da
+// yeniden incelemeye düşer. Önceden bu yol kuralı atlıyordu.
 export async function attachJobVideoTx(tx: Tx, input: { vendorId: number; productId: number; jobId: number; outputUrl: string; now: Date }) {
   const [product] = await tx
-    .select({ id: products.id, videoUrl: products.videoUrl })
+    .select({ id: products.id, videoUrl: products.videoUrl, status: products.status, vendorType: vendors.vendorType })
     .from(products)
+    .innerJoin(vendors, eq(vendors.id, products.vendorId))
     .where(and(eq(products.id, input.productId), eq(products.vendorId, input.vendorId)))
-    .for("update")
+    .for("update", { of: products })
     .limit(1);
   if (!product) return null;
+  const status = product.videoUrl === input.outputUrl
+    ? null
+    : reReviewStatus({ vendorType: product.vendorType, currentStatus: product.status, reasons: ["video"] });
   await tx
     .update(products)
-    .set({ videoUrl: input.outputUrl, videoAiGenerated: true, updatedAt: input.now })
+    .set({ videoUrl: input.outputUrl, videoAiGenerated: true, ...(status ? { status } : {}), updatedAt: input.now })
     .where(eq(products.id, input.productId));
   await tx.update(aiGenerationJobs).set({ attachedAt: input.now }).where(eq(aiGenerationJobs.id, input.jobId));
-  return { previousVideoUrl: product.videoUrl };
+  return { previousVideoUrl: product.videoUrl, reReviewStatus: status };
 }
 
 // ---- admin ----

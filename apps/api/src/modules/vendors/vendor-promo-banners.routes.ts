@@ -12,10 +12,18 @@ import {
   createPromoBannerQuerySchema,
   updatePromoBannerSchema,
 } from "../admin/admin-content.schemas";
+import { listVendorAffectingCampaigns } from "./vendor-campaigns.repository";
 
 const vendorPromoBannersRoutes: FastifyPluginAsync = async (app) => {
   app.get("/vendor/promo-banners", { preHandler: app.requireVendor }, async (request, reply) => {
     return reply.send(await listVendorPromoBanners(request.session.vendorId!));
+  });
+
+  // Paneldeki "Kampanyalar" sayfası: mağazayı etkileyen (aktif/yaklaşan)
+  // indirim kampanyaları, salt okunur. Kampanyaları admin oluşturur; satıcı
+  // finansmanlı olanlarda indirim hakedişten düşer.
+  app.get("/vendor/campaigns", { preHandler: app.requireVendor }, async (request, reply) => {
+    return reply.send(await listVendorAffectingCampaigns(request.session.vendorId!));
   });
 
   app.post("/vendor/promo-banners", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {

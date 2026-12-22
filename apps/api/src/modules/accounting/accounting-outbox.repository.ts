@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { accountingExternalRefs, accountingOutbox, orders } from "../../db/schema/index";
 import type { AccountingEventInput, AccountingEventType, AccountingOutboxStatus } from "./accounting-events";
@@ -306,6 +306,40 @@ export async function countUnreviewedOrphanedPayments(): Promise<number> {
     .from(accountingOutbox)
     .where(and(eq(accountingOutbox.eventType, "payment.orphaned"), isNull(accountingOutbox.reviewedAt)));
   return row?.count ?? 0;
+}
+
+// Takılan bir olayın admin çözümü. needs_review/failed/unknown_outcome
+// olaylar aynı siparişin sonraki olaylarını bekletir (ORDERING_BLOCKING_
+// STATUSES); bu iki işlem kuyruğu açar:
+//  - retry: sorun giderildi (ör. Mikro'da hizmet kartı açıldı) -> pending,
+//    deneme sayacı sıfır. Adapter göndermeden önce sağlayıcıda referansla
+//    aradığı için tekrar deneme çift belge üretmez.
+//  - skip: belge sağlayıcıda elle düzenlendi (ör. iade faturası Mikro'da
+//    kesildi) -> skipped, admin notu last_error/review_note'a yazılır.
+// payment.orphaned bu akışın dışındadır (worker onu hiç işlemez; inceleme
+// notu acknowledge ile tutulur).
+export type AccountingResolution = "retry" | "skip";
+export const RESOLVABLE_STATUSES = ["needs_review", "failed", "unknown_outcome"] as const;
+
+export function accountingResolutionPatch(action: AccountingResolution, adminId: number, note: string, now = new Date()) {
+  const review = { reviewedAt: now, reviewedBy: adminId, reviewNote: note.slice(0, 1000), updatedAt: now };
+  if (action === "retry") {
+    return { ...RELEASED_CLAIM, ...review, status: "pending" as const, attempts: 0, nextAttemptAt: now, lastError: null, processedAt: null };
+  }
+  return { ...RELEASED_CLAIM, ...review, status: "skipped" as const, lastError: safeError(`ADMIN_ELLE_HALLEDILDI: ${note}`), processedAt: now };
+}
+
+export async function resolveAccountingEvent(id: number, adminId: number, action: AccountingResolution, note: string) {
+  const [row] = await db
+    .update(accountingOutbox)
+    .set(accountingResolutionPatch(action, adminId, note))
+    .where(and(
+      eq(accountingOutbox.id, id),
+      inArray(accountingOutbox.status, [...RESOLVABLE_STATUSES]),
+      ne(accountingOutbox.eventType, "payment.orphaned"),
+    ))
+    .returning({ id: accountingOutbox.id, eventType: accountingOutbox.eventType, status: accountingOutbox.status });
+  return row ?? null;
 }
 
 // Admin incelemesini kaydeder (ör. "iyzico panelinden elle iade edildi").

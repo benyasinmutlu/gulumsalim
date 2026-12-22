@@ -3,10 +3,15 @@ import type { FastifyInstance } from "fastify";
 import { releaseEligibleEarnings } from "./vendor-escrow";
 import { applyLateShipmentPenalties } from "./late-shipment-penalty";
 import { runPayoutCycle } from "./vendor-payout-cycle";
+import { autoConfirmShippedItems, notifyStuckPttShipments, syncPttDeliveredShipments } from "./delivery-confirmation";
 
 // Hakediş işleri (order-reconciliation.scheduler.ts ile aynı desen: süreç içi
 // interval + Redis kilidi; birden fazla API instance'ı aynı turu iki kez
 // çalıştırmaz). Her tur sırasıyla:
+//   0) teslimler: PTT'nin teslim ettiği ama kalemi kargoda kalan gönderileri
+//      tamamlar, PTT dışı kargoda N gündür kargoda olan kalemleri otomatik
+//      teslim sayar, takılan PTT gönderilerini satıcıya bir kez bildirir
+//      (bkz. delivery-confirmation.ts),
 //   1) cayma süresi dolan kazançları serbest bırakır (escrow),
 //   2) 48 iş saatinde kargolanmayan kalemlere geç kargo cezası yazar,
 //   3) 15 günlük dönemin hakediş taleplerini hazırlar.
@@ -25,6 +30,15 @@ interface SchedulerOptions {
 }
 
 export async function runVendorMoneyTick(app: Pick<FastifyInstance, "log">, now = new Date()) {
+  const pttDeliveries = await syncPttDeliveredShipments(now);
+  const autoDeliveries = await autoConfirmShippedItems(now);
+  const pttAttention = await notifyStuckPttShipments(now, { log: app.log }).catch((error) => {
+    app.log.warn({ error }, "Takılan PTT gönderileri taranamadı");
+    return { notified: 0 };
+  });
+  if (pttDeliveries.delivered > 0 || pttDeliveries.failed > 0 || autoDeliveries.confirmed > 0 || autoDeliveries.failed > 0 || pttAttention.notified > 0) {
+    app.log.info({ pttDeliveries, autoDeliveries, pttAttention }, "Teslim turu tamamlandı");
+  }
   let released = 0;
   for (let round = 0; round < 10; round++) {
     const count = await releaseEligibleEarnings(now);

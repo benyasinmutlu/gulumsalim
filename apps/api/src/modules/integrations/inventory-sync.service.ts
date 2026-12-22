@@ -1,4 +1,10 @@
-import { enqueueOutbox, getActiveListingsForProduct, getActiveListingsForVariant } from "./inventory-sync.repository";
+import {
+  enqueueOutbox,
+  getActiveListingsForProduct,
+  getActiveListingsForVariant,
+  productLevelListingSql,
+  variantBelongsToListingSql,
+} from "./inventory-sync.repository";
 import { exposedStock, type SalesChannel } from "./inventory-sync";
 import { and, eq } from "drizzle-orm";
 import { db } from "../../db/client";
@@ -48,7 +54,10 @@ export async function enqueueStockSyncTx(
   const listings = await tx
     .select({ id: channelListings.id, channel: channelListings.channel })
     .from(channelListings)
-    .where(and(eq(channelListings.productId, productId), eq(channelListings.enabled, true)));
+    // bkz. satıcı paneli denetimi C1: ürün stoğu yalnız ürün-seviyesi
+    // listing'lere gider (varyant listing'lerine ya da varyantlı ürünün hatalı
+    // ürün-seviyesi listing'ine ürün stoğu itilmez).
+    .where(and(eq(channelListings.productId, productId), eq(channelListings.enabled, true), productLevelListingSql));
   const targets = listings.filter((listing) => !exceptChannel || listing.channel !== exceptChannel);
   if (targets.length === 0) return;
   const targetStock = exposedStock(currentStock, SAFETY_BUFFER);
@@ -64,7 +73,7 @@ export async function enqueueVariantStockSyncTx(
   const listings = await tx
     .select({ id: channelListings.id, channel: channelListings.channel })
     .from(channelListings)
-    .where(and(eq(channelListings.variantId, variantId), eq(channelListings.enabled, true)));
+    .where(and(eq(channelListings.variantId, variantId), eq(channelListings.enabled, true), variantBelongsToListingSql));
   const targets = listings.filter((listing) => !exceptChannel || listing.channel !== exceptChannel);
   if (targets.length === 0) return;
   const targetStock = exposedStock(currentStock, SAFETY_BUFFER);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { orderListQuerySchema, vendorRefundDecisionSchema } from "./vendor-orders.schemas";
+import { correctTrackingSchema, orderListQuerySchema, updateOrderItemStatusSchema, vendorRefundDecisionSchema } from "./vendor-orders.schemas";
 
 // bkz. magaza denetimi VB-14.
 describe("vendorRefundDecisionSchema", () => {
@@ -40,5 +40,34 @@ describe("orderListQuerySchema", () => {
   it("rejects invalid status/sort values", () => {
     expect(() => orderListQuerySchema.parse({ status: "boom" })).toThrow();
     expect(() => orderListQuerySchema.parse({ sort: "sideways" })).toThrow();
+  });
+});
+
+describe("orderListQuerySchema (sunucu tarafı sayfalama, 2026-12-22)", () => {
+  it("accepts the open / refund_requests / overdue filters and defaults paging", () => {
+    for (const status of ["open", "refund_requests", "overdue", "all"]) {
+      expect(orderListQuerySchema.parse({ status }).status).toBe(status);
+    }
+    const r = orderListQuerySchema.parse({});
+    expect(r.page).toBe(1);
+    expect(r.pageSize).toBe(15);
+  });
+
+  it("coerces page numbers and caps the page size", () => {
+    expect(orderListQuerySchema.parse({ page: "3", pageSize: "20" })).toMatchObject({ page: 3, pageSize: 20 });
+    expect(() => orderListQuerySchema.parse({ pageSize: "500" })).toThrow();
+    expect(() => orderListQuerySchema.parse({ page: "0" })).toThrow();
+  });
+});
+
+describe("updateOrderItemStatusSchema / correctTrackingSchema", () => {
+  it("keeps the PTT release confirmation flag and trims tracking input", () => {
+    const r = updateOrderItemStatusSchema.parse({ status: "shipped", trackingCarrier: " Aras Kargo ", trackingNumber: " 123 ", confirmPttRelease: true });
+    expect(r).toMatchObject({ trackingCarrier: "Aras Kargo", trackingNumber: "123", confirmPttRelease: true });
+  });
+
+  it("requires both carrier and number when correcting tracking", () => {
+    expect(correctTrackingSchema.safeParse({ trackingCarrier: "Aras Kargo", trackingNumber: "  " }).success).toBe(false);
+    expect(correctTrackingSchema.parse({ trackingCarrier: "Aras Kargo", trackingNumber: "ARAS-2" })).toEqual({ trackingCarrier: "Aras Kargo", trackingNumber: "ARAS-2" });
   });
 });

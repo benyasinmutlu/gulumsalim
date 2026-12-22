@@ -231,7 +231,10 @@ export default function AddToCartButton({ productId, packageUnits = 1, badge, va
                 type="button"
                 className={`size-btn${selectedColor === color ? " active" : ""}`}
                 aria-pressed={selectedColor === color}
-                onClick={() => setSelectedColor(color)}
+                onClick={() => {
+                  setSelectedColor(color);
+                  window.dispatchEvent(new CustomEvent("product-color-change", { detail: { productId, color } }));
+                }}
               >
                 {color}
               </button>

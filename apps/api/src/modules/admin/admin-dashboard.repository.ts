@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gte, inArray, isNull, ne, sql, sum } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNull, lte, ne, sql, sum } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   categories,
@@ -19,6 +19,8 @@ import {
 } from "../../db/schema/index";
 import { attachPrimaryImages } from "../catalog/catalog.repository";
 import { countUnreviewedOrphanedPayments } from "../accounting/accounting-outbox.repository";
+import { countPttAttentionShipments } from "./admin-orders.repository";
+import { staleVendorRefundCutoff } from "./admin-refunds.repository";
 
 const LOW_STOCK_THRESHOLD = 5;
 // bkz. kullanıcı isteği (mockup): admin panelinde site geneli satış grafiği -
@@ -106,6 +108,8 @@ export async function getAdminUnreadCounts() {
     [unreadSiteFeedback],
     [refundsAwaitingAdmin],
     orphanedPayments,
+    [staleVendorRefunds],
+    pttAttention,
   ] = await Promise.all([
     db.select({ count: count() }).from(orders).where(eq(orders.status, "pending")),
     db.select({ count: count() }).from(vendors).where(eq(vendors.status, "pending")),
@@ -125,6 +129,15 @@ export async function getAdminUnreadCounts() {
     // talepler (satıcı iptalleri dahil) + sipariş failed iken çekilmiş ödemeler.
     db.select({ count: count() }).from(orderRefunds).where(inArray(orderRefunds.status, ["item_received", "refunding"])),
     countUnreviewedOrphanedPayments(),
+    // bkz. satıcı denetimi C1: satıcının günlerdir yanıtlamadığı müşteri iade
+    // talepleri - yönetici satıcı adına karar verebilir.
+    db.select({ count: count() }).from(orderRefunds).where(and(
+      eq(orderRefunds.status, "pending"),
+      eq(orderRefunds.source, "customer"),
+      lte(orderRefunds.requestedAt, staleVendorRefundCutoff()),
+    )),
+    // bkz. satıcı denetimi I4: takılan PTT gönderileri (Siparişler rozeti).
+    countPttAttentionShipments(),
   ]);
 
   return {
@@ -138,7 +151,9 @@ export async function getAdminUnreadCounts() {
     pendingComplaints: pendingComplaints?.count ?? 0,
     unreadSiteFeedback: unreadSiteFeedback?.count ?? 0,
     orphanedPayments,
-    refundAttention: (refundsAwaitingAdmin?.count ?? 0) + orphanedPayments,
+    staleVendorRefunds: staleVendorRefunds?.count ?? 0,
+    refundAttention: (refundsAwaitingAdmin?.count ?? 0) + orphanedPayments + (staleVendorRefunds?.count ?? 0),
+    pttAttention,
   };
 }
 

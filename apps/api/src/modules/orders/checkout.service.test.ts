@@ -10,6 +10,7 @@ vi.mock("./order.repository", () => ({
   findOrderItemsWithProductInfo: vi.fn(),
   findOrderItemsForDetail: vi.fn(),
   findOrderItemsForPayment: vi.fn(),
+  findShippingChargesForPayment: vi.fn(),
   createOrder: vi.fn(),
   fetchProductsForCheckout: vi.fn(),
   fetchVendorsForCheckout: vi.fn(),
@@ -48,8 +49,10 @@ import {
   InvalidContractAcceptanceError,
   maskIdentityNumber,
   normalizeAcceptanceUserAgent,
+  paymentResultQueryState,
   previewContract,
   startCheckout,
+  UnpayableBasketItemError,
   ZeroTotalCheckoutError,
 } from "./checkout.service";
 import {
@@ -61,6 +64,7 @@ import {
   findOrderItemsForDetail,
   findOrderItemsForPayment,
   findOrderItemsWithProductInfo,
+  findShippingChargesForPayment,
   markOrderPaid,
   markOrderPaymentFailed,
 } from "./order.repository";
@@ -104,10 +108,13 @@ const matchingResult = {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(findOrderItemsForPayment).mockResolvedValue([{ id: 21, productId: 11, paymentItemRef: "item-ref-1" }] as never);
+  // v1 (eski sepet) siparişlerde kargo kalemi yoktur.
+  vi.mocked(findShippingChargesForPayment).mockResolvedValue([] as never);
 });
 
 const pendingOut = { orderNumber: baseOrder.orderNumber, success: false, outcome: "pending", pending: true };
 const failedOut = { orderNumber: baseOrder.orderNumber, success: false, outcome: "failed" };
+const orphanedOut = { orderNumber: baseOrder.orderNumber, success: false, outcome: "orphaned" };
 
 describe("handlePaymentCallback (app/ canonical)", () => {
   it("returns null for an unknown provider token without calling iyzico", async () => {
@@ -210,7 +217,7 @@ describe("handlePaymentCallback (app/ canonical)", () => {
       { productId: 12, variantId: null, vendorId: 3, categoryId: 9 },
     ] as never);
     const out = await handlePaymentCallback(fakeApp, "provider-token");
-    expect(markOrderPaid).toHaveBeenCalledWith(baseOrder.id, "pay-1", [{ orderItemId: 21, paymentTransactionId: "tx-1" }]);
+    expect(markOrderPaid).toHaveBeenCalledWith(baseOrder.id, "pay-1", [{ orderItemId: 21, paymentTransactionId: "tx-1" }], []);
     expect(emitBehavioralEvent).toHaveBeenCalledTimes(2);
     expect(out).toEqual({
       orderNumber: baseOrder.orderNumber,
@@ -220,6 +227,63 @@ describe("handlePaymentCallback (app/ canonical)", () => {
         { productId: 11, variantId: 101 },
         { productId: 12, variantId: undefined },
       ],
+    });
+  });
+
+  // Ödeme sepeti v2: price = paidPrice = toplam, kalemler net + satıcı başına
+  // kargo kalemi. Kargo kaleminin işlem kimliği kargo satırına eşlenir.
+  describe("basket v2 orders", () => {
+    const v2Order = { ...baseOrder, subtotal: "200.00", total: "259.90", paymentBasketVersion: 2 };
+    const v2Result = {
+      ...matchingResult,
+      price: "259.9",
+      paidPrice: "259.9",
+      itemTransactions: [
+        { itemId: "item-ref-1", paymentTransactionId: "tx-1", paidPrice: "200.0" },
+        { itemId: "kargo-GS17000000001-3", paymentTransactionId: "tx-ship", paidPrice: "59.9" },
+      ],
+    };
+
+    beforeEach(() => {
+      vi.mocked(findShippingChargesForPayment).mockResolvedValue([{ id: 70, vendorId: 3, paymentItemRef: "kargo-GS17000000001-3" }] as never);
+      vi.mocked(findOrderItemsWithProductInfo).mockResolvedValue([{ productId: 11, variantId: null, vendorId: 3, categoryId: 9 }] as never);
+    });
+
+    it("marks a v2 order paid and maps the shipping item to its shipping charge", async () => {
+      vi.mocked(retrieveCheckoutForm).mockResolvedValue(v2Result as never);
+      vi.mocked(findOrderByPaymentRef).mockResolvedValue(v2Order as never);
+      vi.mocked(markOrderPaid).mockResolvedValue(true);
+      const out = await handlePaymentCallback(fakeApp, "provider-token");
+      expect(out?.outcome).toBe("paid");
+      expect(markOrderPaid).toHaveBeenCalledWith(
+        baseOrder.id,
+        "pay-1",
+        [{ orderItemId: 21, paymentTransactionId: "tx-1", paidPrice: "200.00" }],
+        [{ shippingChargeId: 70, paymentTransactionId: "tx-ship", paidPrice: "59.90" }],
+      );
+    });
+
+    it("keeps a v2 order pending when the provider reports the legacy price (subtotal)", async () => {
+      vi.mocked(retrieveCheckoutForm).mockResolvedValue({ ...v2Result, price: "200" } as never);
+      vi.mocked(findOrderByPaymentRef).mockResolvedValue(v2Order as never);
+      expect(await handlePaymentCallback(fakeApp, "provider-token")).toEqual({ ...pendingOut, providerReportedSuccess: true });
+      expect(markOrderPaid).not.toHaveBeenCalled();
+    });
+
+    it("keeps a v2 order pending when the shipping item transaction is missing", async () => {
+      vi.mocked(retrieveCheckoutForm).mockResolvedValue({ ...v2Result, itemTransactions: [v2Result.itemTransactions[0]] } as never);
+      vi.mocked(findOrderByPaymentRef).mockResolvedValue(v2Order as never);
+      expect(await handlePaymentCallback(fakeApp, "provider-token")).toEqual({ ...pendingOut, providerReportedSuccess: true });
+      expect(markOrderPaid).not.toHaveBeenCalled();
+    });
+
+    it("still verifies a pending legacy (v1) order created before the deploy", async () => {
+      vi.mocked(findShippingChargesForPayment).mockResolvedValue([] as never);
+      vi.mocked(retrieveCheckoutForm).mockResolvedValue({ ...matchingResult, price: "200", paidPrice: "259.9" } as never);
+      vi.mocked(findOrderByPaymentRef).mockResolvedValue({ ...v2Order, paymentBasketVersion: 1 } as never);
+      vi.mocked(markOrderPaid).mockResolvedValue(true);
+      expect((await handlePaymentCallback(fakeApp, "provider-token"))?.outcome).toBe("paid");
+      expect(markOrderPaid).toHaveBeenCalledWith(baseOrder.id, "pay-1", [{ orderItemId: 21, paymentTransactionId: "tx-1" }], []);
     });
   });
 
@@ -261,7 +325,8 @@ describe("handlePaymentCallback (app/ canonical)", () => {
 
     const out = await handlePaymentCallback(fakeApp, "provider-token");
 
-    expect(out).toEqual(failedOut);
+    // Para çekildi: "başarısız, tekrar deneyin" değil, "inceleniyor" sonucu.
+    expect(out).toEqual(orphanedOut);
     expect(emitBehavioralEvent).not.toHaveBeenCalled();
     // bkz. muhasebe denetim raporu H1: para çekildi, sipariş failed - kayıt +
     // error log; otomatik iade veya failed->paid yok.
@@ -299,8 +364,73 @@ describe("handlePaymentCallback (app/ canonical)", () => {
 
     const out = await handlePaymentCallback(fakeApp, "provider-token");
 
-    expect(out).toEqual(failedOut);
+    expect(out).toEqual(orphanedOut);
     expect(fakeApp.log.error).toHaveBeenCalledTimes(2);
+  });
+
+  // Asıl senaryo: mutabakat siparişi zaman aşımıyla (PAYMENT_ABANDON_MS)
+  // "failed" kapattıktan sonra iyzico'dan doğrulanmış SUCCESS geliyor.
+  it("reports a late verified success on a timed-out order as orphaned and records it once", async () => {
+    const timedOut = { ...baseOrder, paymentStatus: "failed" };
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(timedOut as never);
+    vi.mocked(markOrderPaid).mockResolvedValue(false); // koşullu pending->paid geçişi tutmaz
+    vi.mocked(recordOrphanedPayment).mockResolvedValue(true);
+
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(out).toEqual(orphanedOut);
+    expect(out?.success).toBe(false);
+    expect(recordOrphanedPayment).toHaveBeenCalledTimes(1);
+    expect(recordOrphanedPayment).toHaveBeenCalledWith(expect.objectContaining({
+      orderId: baseOrder.id,
+      paymentId: "pay-1",
+      orderPaymentStatus: "failed",
+    }));
+    // Sipariş yeniden açılmaz, stok/kupon/satış event'lerine dokunulmaz.
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    expect(emitBehavioralEvent).not.toHaveBeenCalled();
+    expect(createNotification).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it("keeps the orphaned outcome stable when the same late callback is replayed", async () => {
+    const timedOut = { ...baseOrder, paymentStatus: "failed" };
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue(matchingResult as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue(timedOut as never);
+    vi.mocked(markOrderPaid).mockResolvedValue(false);
+    // Outbox idempotencyKey (payment.orphaned:<orderId>:<paymentId>): ilk
+    // kayıt yazılır, tekrarı onConflictDoNothing ile false döner.
+    vi.mocked(recordOrphanedPayment).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const first = await handlePaymentCallback(fakeApp, "provider-token");
+    const replay = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(first).toEqual(orphanedOut);
+    expect(replay).toEqual(orphanedOut);
+    const [firstInput, replayInput] = vi.mocked(recordOrphanedPayment).mock.calls.map(([input]) => input);
+    expect(replayInput).toMatchObject({ orderId: firstInput!.orderId, paymentId: firstInput!.paymentId });
+    expect(markOrderPaymentFailed).not.toHaveBeenCalled();
+    expect(emitBehavioralEvent).not.toHaveBeenCalled();
+  });
+
+  it("still reports an ordinary failure on an already-failed order as failed", async () => {
+    vi.mocked(retrieveCheckoutForm).mockResolvedValue({ status: "success", paymentStatus: "FAILURE", token: "provider-token", basketId: baseOrder.orderNumber } as never);
+    vi.mocked(findOrderByPaymentRef).mockResolvedValue({ ...baseOrder, paymentStatus: "failed" } as never);
+
+    const out = await handlePaymentCallback(fakeApp, "provider-token");
+
+    expect(out).toEqual(failedOut);
+    expect(recordOrphanedPayment).not.toHaveBeenCalled();
+  });
+});
+
+describe("paymentResultQueryState (/siparis-sonucu success= değeri)", () => {
+  it("keeps the legacy true/false/pending values and maps orphaned to review", () => {
+    expect(paymentResultQueryState("paid")).toBe("true");
+    expect(paymentResultQueryState("failed")).toBe("false");
+    expect(paymentResultQueryState("pending")).toBe("pending");
+    expect(paymentResultQueryState("orphaned")).toBe("review");
   });
 });
 
@@ -692,5 +822,81 @@ describe("startCheckout contract gate", () => {
     ).rejects.toBeInstanceOf(ZeroTotalCheckoutError);
     expect(createOrder).not.toHaveBeenCalled();
     expect(createGuestCustomer).not.toHaveBeenCalled();
+  });
+
+  describe("payment basket v2", () => {
+    function prepareTwoItemCart(totals: Partial<Awaited<ReturnType<typeof resolveCheckoutTotals>>>) {
+      prepareCheckoutMocks();
+      vi.mocked(hydrateCart).mockResolvedValue({
+        items: [
+          { productId: 11, productName: "Şal A", productSlug: "sal-a", image: null, unitPrice: "100.00", quantity: 1, lineTotal: "100.00" },
+          { productId: 12, productName: "Şal B", productSlug: "sal-b", image: null, unitPrice: "100.00", quantity: 2, lineTotal: "200.00" },
+        ],
+      } as never);
+      vi.mocked(fetchProductsForCheckout).mockResolvedValue([
+        { id: 11, vendorId: 3, categoryId: 9, status: "active", vendorStatus: "approved", freeShipping: false, storeName: "Test Mağaza" },
+        { id: 12, vendorId: 3, categoryId: 9, status: "active", vendorStatus: "approved", freeShipping: false, storeName: "Test Mağaza" },
+      ] as never);
+      vi.mocked(resolveCheckoutTotals).mockResolvedValue({
+        subtotal: 300,
+        shippingFee: 59.9,
+        shippingBreakdown: [{ storeName: "Test Mağaza", fee: "59.90", free: false }],
+        freeShippingThreshold: 0,
+        discountAmount: 15,
+        total: 344.9,
+        couponId: 4,
+        couponCode: "IND5",
+        campaignId: null,
+        vendorFundedItemDiscounts: [0, 0],
+        platformFundedItemDiscounts: [5, 10],
+        vendorShipping: [{ vendorId: 3, storeName: "Test Mağaza", fee: 59.9 }],
+        ...totals,
+      });
+      vi.mocked(createGuestCustomer).mockResolvedValue({ id: 77 } as never);
+      vi.mocked(findCustomerById).mockResolvedValue({ id: 77, email: "guest@example.com" } as never);
+      vi.mocked(findOrderByCheckoutIdempotencyKey).mockResolvedValue(null as never);
+      vi.mocked(createOrder).mockResolvedValue({ order: { id: 9, orderNumber: "GS9" }, items: [] } as never);
+      vi.mocked(initializeCheckoutForm).mockResolvedValue({ status: "success", token: "tok", paymentPageUrl: "https://sandbox-cpp.iyzipay.com/?token=tok" } as never);
+    }
+
+    const cart = [{ productId: 11, quantity: 1 }, { productId: 12, quantity: 2 }];
+
+    it("sends net items plus one shipping item per vendor with price = paidPrice = Σ items = total", async () => {
+      prepareTwoItemCart({});
+      const { contractAcceptanceToken: token } = await previewContract(undefined, cart, address, "12345678901", "session-binding", "guest@example.com", "IND5");
+      await startCheckout(undefined, cart, address, "guest@example.com", undefined, true, "IND5", "12345678901", "203.0.113.7", token, "session-binding", "checkout-key-123456789", async () => undefined);
+
+      const request = vi.mocked(initializeCheckoutForm).mock.calls[0]![0] as { price: string; paidPrice: string; basketItems: Array<{ id: string; price: string; itemType: string; category1: string }> };
+      expect(request.price).toBe("344.90");
+      expect(request.paidPrice).toBe("344.90");
+      expect(request.basketItems.map((item) => item.price)).toEqual(["95.00", "190.00", "59.90"]);
+      const shippingItem = request.basketItems[2]!;
+      expect(shippingItem).toMatchObject({ itemType: "VIRTUAL", category1: "Kargo" });
+      expect(shippingItem.id).toMatch(/^kargo-GS\d+-3$/);
+
+      expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
+        paymentBasketVersion: 2,
+        subtotal: "300.00",
+        shippingFee: "59.90",
+        discountAmount: "15.00",
+        total: "344.90",
+        shippingCharges: [{ vendorId: 3, amount: "59.90", paymentItemRef: shippingItem.id }],
+        items: [
+          expect.objectContaining({ productId: 11, total: "100.00", campaignDiscount: "0.00", platformDiscount: "5.00" }),
+          expect.objectContaining({ productId: 12, total: "200.00", campaignDiscount: "0.00", platformDiscount: "10.00" }),
+        ],
+      }));
+    });
+
+    it("rejects an item that a discount would drop to 0 TL before reserving stock", async () => {
+      prepareTwoItemCart({ discountAmount: 100, total: 259.9, platformFundedItemDiscounts: [100, 0] });
+      await expect(
+        startCheckout(undefined, cart, address, "guest@example.com", undefined, true, "IND5", "12345678901", "127.0.0.1", "any-token", "session-binding", "checkout-key-123456789"),
+      ).rejects.toBeInstanceOf(UnpayableBasketItemError);
+      await expect(previewContract(undefined, cart, address, "12345678901", "session-binding", "guest@example.com", "IND5"))
+        .rejects.toBeInstanceOf(UnpayableBasketItemError);
+      expect(createOrder).not.toHaveBeenCalled();
+      expect(initializeCheckoutForm).not.toHaveBeenCalled();
+    });
   });
 });

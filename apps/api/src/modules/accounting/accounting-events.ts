@@ -50,6 +50,34 @@ export interface OrderPaidPayload {
   couponId: number | null;
   campaignId: number | null;
   items: OrderPaidItemPayload[];
+  // Ödeme sepeti v2: satıcı başına ayrı tahsil edilen kargo kalemleri (kalem
+  // paidAmount'ları artık kargo payı taşımaz). v1 siparişlerde boş dizi.
+  shippingCharges: OrderPaidShippingChargePayload[];
+}
+
+export interface OrderPaidShippingChargePayload {
+  shippingChargeId: number;
+  vendorId: number;
+  amount: string;
+  paidAmount: string | null;
+  paymentTransactionId: string | null;
+}
+
+// Satıcının siparişteki son kalemi iptal/iade olunca müşteriye iade edilen
+// kargo ücreti (Mesafeli Sözleşmeler Yönetmeliği md.15). Kargo ücreti
+// platformundur: satıcı carisine/hakedişine dokunmaz.
+export interface ShippingRefundCompletedPayload {
+  shippingChargeId: number;
+  orderId: number;
+  vendorId: number;
+  customerId: number;
+  refundedAmount: string;
+  amountSource: RefundAmountSource;
+  providerRefundRef: string | null;
+  providerPaymentId: string | null;
+  confirmation: "provider_response" | "manual_provider_check";
+  refundedAt: string;
+  currency: Currency;
 }
 
 export interface OrderItemCancelledAfterPaymentPayload {
@@ -192,6 +220,7 @@ export interface AccountingEventPayloadMap {
   "vendor_adjustment.recorded": VendorAdjustmentRecordedPayload;
   "vendor_adjustment.reversed": VendorAdjustmentReversedPayload;
   "ai_usage.charged": AiUsageChargedPayload;
+  "shipping_refund.completed": ShippingRefundCompletedPayload;
 }
 
 export interface AccountingEventInput<T extends AccountingEventType = AccountingEventType> {
@@ -216,7 +245,44 @@ export const accountingIdempotencyKey = {
   vendorAdjustmentRecorded: (adjustmentId: number) => `vendor_adjustment.recorded:${adjustmentId}`,
   vendorAdjustmentReversed: (adjustmentId: number) => `vendor_adjustment.reversed:${adjustmentId}`,
   aiUsageCharged: (jobId: number) => `ai_usage.charged:${jobId}`,
+  shippingRefundCompleted: (shippingChargeId: number) => `shipping_refund.completed:${shippingChargeId}`,
 };
+
+export function shippingRefundCompletedEvent(input: {
+  shippingChargeId: number;
+  orderId: number;
+  vendorId: number;
+  customerId: number;
+  refundedAmount: string;
+  amountSource: RefundAmountSource;
+  providerRefundRef: string | null;
+  providerPaymentId: string | null;
+  confirmation: ShippingRefundCompletedPayload["confirmation"];
+  refundedAt: Date;
+}): AccountingEventInput<"shipping_refund.completed"> {
+  return {
+    eventType: "shipping_refund.completed",
+    aggregateType: "order_shipping_charge",
+    aggregateId: input.shippingChargeId,
+    orderId: input.orderId,
+    vendorId: input.vendorId,
+    idempotencyKey: accountingIdempotencyKey.shippingRefundCompleted(input.shippingChargeId),
+    initialStatus: "pending",
+    payload: {
+      shippingChargeId: input.shippingChargeId,
+      orderId: input.orderId,
+      vendorId: input.vendorId,
+      customerId: input.customerId,
+      refundedAmount: exactMoney(input.refundedAmount),
+      amountSource: input.amountSource,
+      providerRefundRef: input.providerRefundRef,
+      providerPaymentId: input.providerPaymentId,
+      confirmation: input.confirmation,
+      refundedAt: input.refundedAt.toISOString(),
+      currency: "TRY",
+    },
+  };
+}
 
 export function vendorAdjustmentRecordedEvent(input: {
   adjustmentId: number;
@@ -354,6 +420,13 @@ export function orderPaidEvent(input: {
     paidAmount: string | null;
     paymentTransactionId: string | null;
   }>;
+  shippingCharges?: Array<{
+    id: number;
+    vendorId: number;
+    amount: string;
+    paidAmount: string | null;
+    paymentTransactionId: string | null;
+  }>;
 }): AccountingEventInput<"order.paid"> {
   return {
     eventType: "order.paid",
@@ -389,6 +462,15 @@ export function orderPaidEvent(input: {
           total: exactMoney(item.total),
           paidAmount: optionalMoney(item.paidAmount),
           paymentTransactionId: item.paymentTransactionId,
+        })),
+      shippingCharges: [...(input.shippingCharges ?? [])]
+        .sort((a, b) => a.id - b.id)
+        .map((charge) => ({
+          shippingChargeId: charge.id,
+          vendorId: charge.vendorId,
+          amount: exactMoney(charge.amount),
+          paidAmount: optionalMoney(charge.paidAmount),
+          paymentTransactionId: charge.paymentTransactionId,
         })),
     },
   };

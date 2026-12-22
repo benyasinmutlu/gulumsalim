@@ -21,7 +21,16 @@ export default function CategoryFeatureFields({ categoryId, values, update, exis
     <legend>Kategori özellikleri</legend>
     {fields.map((field) => (
       <label className="fg" key={field}>{field}
-        <input className="fi" maxLength={80} value={values[field] ?? ""} onChange={(event) => update(field, event.target.value)} />
+        {/* bkz. satıcı paneli denetimi M1: boş değer = özelliği kaldır
+            (API boş değeri siler); temizleme düğmesi aynı işi tek dokunuşta yapar. */}
+        <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <input className="fi" maxLength={80} value={values[field] ?? ""} onChange={(event) => update(field, event.target.value)} />
+          {values[field] ? (
+            <button type="button" className="btn btn-sec btn-sm" aria-label={`${field} özelliğini kaldır`} title="Kaldır" onClick={() => update(field, "")}>
+              ×
+            </button>
+          ) : null}
+        </span>
       </label>
     ))}
   </fieldset>;

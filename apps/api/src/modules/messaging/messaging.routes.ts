@@ -1,5 +1,5 @@
 import { FastifyPluginAsync } from "fastify";
-import { deleteThread, listConversationsForAdmin, listThread, markThreadRead, sendMessage } from "./messaging.repository";
+import { deleteThread, listConversationsForAdmin, listThread, markThreadRead, notifyVendorOfAdminMessage, sendMessage } from "./messaging.repository";
 import { sendMessageSchema, vendorIdParamsSchema } from "./messaging.schemas";
 
 // Admin <-> Satıcı iki yönlü mesajlaşma. Admin tarafı vendorId parametresiyle
@@ -24,6 +24,9 @@ const messagingRoutes: FastifyPluginAsync = async (app) => {
       const { vendorId } = vendorIdParamsSchema.parse(request.params);
       const { message } = sendMessageSchema.parse(request.body);
       const row = await sendMessage(vendorId, "admin", message);
+      await notifyVendorOfAdminMessage(vendorId, message).catch((err) => {
+        request.log.warn({ err, vendorId }, "Satıcıya yönetim mesajı bildirimi yazılamadı");
+      });
       return reply.status(201).send(row);
     },
   );
@@ -45,6 +48,7 @@ const messagingRoutes: FastifyPluginAsync = async (app) => {
     return reply.send(thread);
   });
 
+  // bkz. satıcı denetimi I5: askıdaki satıcı da destekle yazışabilir (allowlist).
   app.post("/vendor/messages", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const { message } = sendMessageSchema.parse(request.body);
     const row = await sendMessage(request.session.vendorId!, "vendor", message);

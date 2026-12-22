@@ -65,11 +65,19 @@ export async function cancelOrderItemByCustomer(orderNumber: string, orderItemId
       .where(and(eq(orderItems.id, orderItemId), inArray(orderItems.vendorStatus, [...CUSTOMER_CANCELLABLE_ITEM_STATUSES])))
       .returning();
     if (!row) throw new CustomerCancelNotAllowedError("Ürün başka bir işlem tarafından güncellendi, sayfayı yenileyin");
-    reindex = await finalizeOrderItemCancellationTx(tx, row, changedAt, {
+    const cancellation = await finalizeOrderItemCancellationTx(tx, row, changedAt, {
       source: "customer_cancel",
       reason: CUSTOMER_CANCEL_REFUND_REASON,
     });
-    return { item: row, orderNumber: current.orderNumber, customerId: current.customerId };
+    reindex = cancellation.reindex;
+    return {
+      item: row,
+      orderNumber: current.orderNumber,
+      customerId: current.customerId,
+      // Müşteriye söylenecek iade tutarları (kalem + satıcının son kalemiyse kargo).
+      refundAmount: cancellation.itemRefundAmount,
+      shippingRefundAmount: cancellation.shippingRefundAmount,
+    };
   });
   syncProductsToIndexAfterCommit(reindex);
   return outcome;

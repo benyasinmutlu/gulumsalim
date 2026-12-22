@@ -46,7 +46,7 @@ export default function VendorsTable() {
   // bkz. mağaza denetimi VB-6: onaylı satıcı yasal kimlik alanlarını panelden
   // değiştiremez; düzeltme buradan yapılır ve işlem loguna yazılır.
   const [editingIdentityId, setEditingIdentityId] = useState<number | null>(null);
-  const [identityDraft, setIdentityDraft] = useState({ storeName: "", fullName: "", taxId: "", legalAddress: "" });
+  const [identityDraft, setIdentityDraft] = useState({ storeName: "", fullName: "", taxId: "", taxOffice: "", legalAddress: "", legalCity: "", legalDistrict: "" });
 
   async function load(status: string, vendorType: string) {
     const params = new URLSearchParams();
@@ -109,13 +109,25 @@ export default function VendorsTable() {
     }
   }
 
+  function identityOf(v: AdminVendorRow) {
+    return {
+      storeName: v.storeName,
+      fullName: v.fullName,
+      taxId: v.taxId ?? "",
+      taxOffice: v.taxOffice ?? "",
+      legalAddress: v.legalAddress ?? "",
+      legalCity: v.legalCity ?? "",
+      legalDistrict: v.legalDistrict ?? "",
+    };
+  }
+
   function startEditIdentity(v: AdminVendorRow) {
     setEditingIdentityId(v.id);
-    setIdentityDraft({ storeName: v.storeName, fullName: v.fullName, taxId: v.taxId ?? "", legalAddress: v.legalAddress ?? "" });
+    setIdentityDraft(identityOf(v));
   }
 
   async function saveIdentity(v: AdminVendorRow) {
-    const current = { storeName: v.storeName, fullName: v.fullName, taxId: v.taxId ?? "", legalAddress: v.legalAddress ?? "" };
+    const current = identityOf(v);
     const changes = Object.fromEntries(
       (Object.keys(identityDraft) as (keyof typeof identityDraft)[])
         .filter((key) => identityDraft[key].trim() !== current[key].trim())
@@ -331,8 +343,20 @@ export default function VendorsTable() {
                           <input className="admin-form-control" value={identityDraft.taxId} onChange={(e) => setIdentityDraft((d) => ({ ...d, taxId: e.target.value }))} />
                         </label>
                         <label style={{ fontSize: "0.8rem" }}>
+                          Vergi dairesi
+                          <input className="admin-form-control" value={identityDraft.taxOffice} onChange={(e) => setIdentityDraft((d) => ({ ...d, taxOffice: e.target.value }))} />
+                        </label>
+                        <label style={{ fontSize: "0.8rem" }}>
                           Yasal adres
                           <textarea className="admin-form-control" rows={2} value={identityDraft.legalAddress} onChange={(e) => setIdentityDraft((d) => ({ ...d, legalAddress: e.target.value }))} />
+                        </label>
+                        <label style={{ fontSize: "0.8rem" }}>
+                          Fatura ili
+                          <input className="admin-form-control" value={identityDraft.legalCity} onChange={(e) => setIdentityDraft((d) => ({ ...d, legalCity: e.target.value }))} />
+                        </label>
+                        <label style={{ fontSize: "0.8rem" }}>
+                          Fatura ilçesi
+                          <input className="admin-form-control" value={identityDraft.legalDistrict} onChange={(e) => setIdentityDraft((d) => ({ ...d, legalDistrict: e.target.value }))} />
                         </label>
                         <div style={{ display: "flex", gap: 4 }}>
                           <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === v.id} onClick={() => saveIdentity(v)}>

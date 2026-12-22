@@ -47,11 +47,16 @@ export default function AdminSidebarNav() {
           <i className="fas fa-shopping-bag" />
           <span>Siparişler</span>
           <AdminUnreadBadge kind="pendingOrders" />
+          <AdminUnreadBadge kind="pttAttention" title="PTT takibi takılan gönderi" />
         </Link>
         <Link href="/admin/panel/iadeler" className={cls("/admin/panel/iadeler")}>
           <i className="fas fa-undo" />
           <span>İadeler</span>
           <AdminUnreadBadge kind="refundAttention" />
+        </Link>
+        <Link href="/admin/panel/muhasebe" className={cls("/admin/panel/muhasebe")}>
+          <i className="fas fa-file-invoice" />
+          <span>Muhasebe</span>
         </Link>
         <Link href="/admin/panel/musteriler" className={cls("/admin/panel/musteriler")}>
           <i className="fas fa-users" />

@@ -10,6 +10,7 @@ import ReviewForm from "@/app/(site)/urun/[slug]/review-form";
 import QuestionForm from "@/app/(site)/urun/[slug]/question-form";
 import ProductGallery from "@/components/product-gallery";
 import VirtualTryOn from "@/components/virtual-tryon";
+import { tryOnKindFor } from "@/lib/tryon";
 import FitPanel from "@/components/fit-panel";
 import StarRating from "@/components/star-rating";
 import ProductCard from "@/components/product-card";
@@ -155,6 +156,7 @@ export default async function ProductDetailView({
   if (!product) return null;
 
   const category = categories.find((c) => c.id === product.categoryId);
+  const tryOnKind = tryOnKindFor(product.categoryId, categories, product.name);
   // bkz. listeleme denetimi PL-4: 0076 kategori birleştirmesi (elbiseler ->
   // elbise vb.), satıcının kategori değişikliği ya da admin slug değişikliği
   // sonrası eski /{kategori}/{ürün} adresleri 404 veriyordu (Google'daki ve
@@ -277,7 +279,8 @@ export default async function ProductDetailView({
       <section className="product-detail-section">
         <div className="container-hero">
           <div className="product-detail-grid">
-            <ProductGallery productId={product.id} productName={product.name} images={product.images} />
+            <ProductGallery key={product.id} productId={product.id} productName={product.name} images={product.images}
+              initialColor={product.variants.find((variant) => variant.color)?.color} />
 
             <div className="product-detail-info">
               <h1 className="detail-name">{product.name}</h1>
@@ -379,9 +382,11 @@ export default async function ProductDetailView({
                 </p>
               )}
 
-              <div style={{ marginTop: "0.8rem" }}>
-                <VirtualTryOn productImage={product.images[0]?.url ?? null} productName={product.name} />
-              </div>
+              {tryOnKind && product.images.length > 0 && (
+                <div style={{ marginTop: "0.8rem" }}>
+                  <VirtualTryOn key={product.id} productImages={product.images.filter((img) => !img.isDefectPhoto).map((img) => img.url)} productName={product.name} kind={tryOnKind} />
+                </div>
+              )}
 
               {summary.total > 0 && (
                 <p style={{ marginTop: "0.6rem", fontSize: "0.85rem" }}>

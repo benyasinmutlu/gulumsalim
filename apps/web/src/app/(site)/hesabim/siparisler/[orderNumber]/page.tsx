@@ -5,6 +5,7 @@ import { apiFetchJson, ApiError } from "@/lib/api";
 import type { CustomerOrderDetail, CustomerRefund } from "@/lib/types";
 import RefundSection from "./refund-section";
 import CancelItemButton from "./cancel-item-button";
+import ConfirmDeliveryButton from "./confirm-delivery-button";
 
 interface Props {
   params: Promise<{ orderNumber: string }>;
@@ -46,6 +47,10 @@ async function getOrder(orderNumber: string): Promise<CustomerOrderDetail | null
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
   }
+}
+
+function formatDay(iso: string): string {
+  return new Date(iso).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul", day: "numeric", month: "long", year: "numeric" });
 }
 
 function formatDeadline(iso: string): string {
@@ -150,6 +155,25 @@ export default async function CustomerOrderDetailPage({ params }: Props) {
               )}
               {item.customerCancellable && (
                 <CancelItemButton orderNumber={order.orderNumber} orderItemId={item.id} productName={item.productNameSnapshot} />
+              )}
+              {/* Owner kararı (2026-12-15): teslimi satıcı işaretlemez. PTT
+                  gönderisi PTT teslim kaydıyla, diğer kargolar müşteri onayıyla
+                  ya da otomatik teslim tarihinde teslim edildi olur. */}
+              {item.vendorStatus === "shipped" && item.deliveryMode === "ptt" && (
+                <div className="order-item-tracking">
+                  PTT Kargo teslim ettiğinde ürün otomatik olarak teslim edildi işaretlenir.
+                </div>
+              )}
+              {item.vendorStatus === "shipped" && item.deliveryMode !== "ptt" && (
+                <div className="order-item-tracking">
+                  Ürün elinize ulaştıysa &quot;Teslim Aldım&quot; ile onaylayın.
+                  {item.autoDeliveryAt
+                    ? ` Onaylamazsanız ${formatDay(item.autoDeliveryAt)} tarihinde otomatik olarak teslim edildi sayılır.`
+                    : " Onaylamazsanız kargoya verilişten 10 gün sonra otomatik olarak teslim edildi sayılır."}
+                </div>
+              )}
+              {item.deliveryConfirmable && (
+                <ConfirmDeliveryButton orderNumber={order.orderNumber} orderItemId={item.id} productName={item.productNameSnapshot} />
               )}
             </div>
             <div className="order-item-price">{Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</div>

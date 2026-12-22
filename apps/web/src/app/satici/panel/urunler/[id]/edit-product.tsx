@@ -3,7 +3,7 @@
 import CategoryFeatureFields from "../../category-feature-fields";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ClientApiError, fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
-import type { Category, ProductCondition, VendorProduct, VendorProductImage, VendorProductVariant } from "@/lib/types";
+import type { Category, ProductCondition, ProductReReviewFields, VendorProduct, VendorProductImage, VendorProductVariant } from "@/lib/types";
 import { PRODUCT_CONDITIONS } from "@/lib/product-condition";
 import { useIsIndividualVendor } from "../../vendor-type-context";
 import AiVideoPanel from "./ai-video-panel";
@@ -24,6 +24,34 @@ const STATUS_CLASS: Record<VendorProduct["status"], string> = {
   inactive: "warn",
   rejected: "danger",
 };
+
+// API sınırlarıyla aynı (vendor-products.rules.ts / schemas.ts).
+const MAX_GALLERY_PHOTOS = 8;
+const MAX_DEFECT_PHOTOS = 3;
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+const MAX_PRICE = 99_999_999.99;
+const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const FEATURE_KEYS = ["Boy", "Kol", "Yaka", "Kalıp", "Materyal", "Desen"];
+
+// bkz. satıcı paneli denetimi M3: 12 MB üstü dosya önceden sunucuya gidip
+// İngilizce bir hatayla dönüyordu; yüklemeden önce Türkçe uyarı.
+function imageFileProblem(file: File): string | null {
+  if (file.type && !ALLOWED_IMAGE_TYPES.has(file.type)) return "Yalnız JPG, PNG, WebP veya GIF fotoğraf yükleyebilirsiniz.";
+  if (file.size > MAX_IMAGE_BYTES) return "Fotoğraf en fazla 12 MB olabilir. Daha küçük bir fotoğraf seçin.";
+  return null;
+}
+
+type SizeChartRow = { bust: string; waist: string; hip: string };
+
+function sameText(a: string | null | undefined, b: string | null | undefined): boolean {
+  return (a ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase("tr-TR") === (b ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase("tr-TR");
+}
+
+function sameAttributes(a: Record<string, string>, b: Record<string, string> | null | undefined): boolean {
+  const normalize = (value: Record<string, string>) =>
+    JSON.stringify(Object.entries(value).filter(([, v]) => v.trim() !== "").map(([k, v]) => [k.trim(), v.trim()]).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)));
+  return normalize(a) === normalize(b ?? {});
+}
 
 export default function EditProduct({
   productId,
@@ -71,7 +99,8 @@ export default function EditProduct({
   const [condition, setCondition] = useState<ProductCondition | "">("");
   const [hasDefect, setHasDefect] = useState(false);
   const [defectDescription, setDefectDescription] = useState("");
-  const [defectPhotoUrl, setDefectPhotoUrl] = useState<string | null>(null);
+  // bkz. satıcı paneli denetimi I8: kusur fotoğrafları galeriden ayrı (en fazla 3), silinebilir.
+  const [defectPhotos, setDefectPhotos] = useState<VendorProductImage[]>([]);
   const [defectPhotoUploading, setDefectPhotoUploading] = useState(false);
   const defectPhotoInputRef = useRef<HTMLInputElement>(null);
   // bkz. kullanıcı isteği (2026-08-03): "kurumsal satıcıların stokları
@@ -105,25 +134,86 @@ export default function EditProduct({
   const [variantSaving, setVariantSaving] = useState(false);
   const [variantNotice, setVariantNotice] = useState("");
   const [variantError, setVariantError] = useState<string | null>(null);
+  // bkz. satıcı paneli denetimi M8: beden tablosu oluşturulduktan sonra da düzenlenebilir.
+  const [sizeChart, setSizeChart] = useState<Record<string, SizeChartRow>>({});
+  const [sizeChartSaving, setSizeChartSaving] = useState(false);
+  const [sizeChartMessage, setSizeChartMessage] = useState<string | null>(null);
   // Görsel/video kartındaki işlemlerin hata mesajı (bkz. PL-9).
   const [mediaMessage, setMediaMessage] = useState<string | null>(null);
+  // bkz. API vendor-products.review.ts: değişiklik nedeniyle ürün yeniden
+  // onaya (ya da pasif üründe taslağa) düştüyse sayfanın üstünde gösterilir.
+  const [reReviewNotice, setReReviewNotice] = useState<string | null>(null);
 
-  async function load(isCurrent = () => true) {
-    const [productList, imageList, variantList, categoryList] = await Promise.all([
-      fetchJson<VendorProduct[]>("/vendor/products"),
+  // Yanıt yeniden incelemeyi bildiriyorsa durumu ve uyarıyı günceller.
+  function applyReReview(result: ProductReReviewFields | null | undefined): string | null {
+    if (!result?.reReviewRequired) return null;
+    const nextStatus = result.productStatus ?? result.reReviewStatus;
+    if (nextStatus) {
+      setStatus(nextStatus);
+      setSavedStatus(nextStatus);
+      setProduct((p) => (p ? { ...p, status: nextStatus } : p));
+    }
+    const notice = result.reReviewMessage ?? "Ürününüz yapılan değişiklik nedeniyle yeniden onaya gönderildi.";
+    setReReviewNotice(notice);
+    return notice;
+  }
+
+  // bkz. satıcı paneli denetimi I4: tek ürün GET /vendor/products/:id ile
+  // alınır (önceden bütün ürün listesi indirilip içinde aranıyordu).
+  async function fetchProduct(): Promise<VendorProduct | null> {
+    try {
+      return await fetchJson<VendorProduct>(`/vendor/products/${productId}`);
+    } catch (err) {
+      if (err instanceof ClientApiError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  function applyMedia(imageList: VendorProductImage[]) {
+    setImages(imageList.filter((image) => !image.isDefectPhoto));
+    setDefectPhotos(imageList.filter((image) => image.isDefectPhoto));
+  }
+
+  // Varyant/fotoğraf değişikliğinden sonra yalnız sunucudan gelen hesaplanmış
+  // alanları (stok, durum, fotoğraflar) tazeler - formdaki kaydedilmemiş
+  // düzenlemeleri ezmez (önceden her varyant işleminde form sıfırlanıyordu).
+  async function refreshProductData() {
+    const [found, imageList, variantList] = await Promise.all([
+      fetchProduct(),
       fetchJson<VendorProductImage[]>(`/vendor/products/${productId}/images`),
       fetchJson<VendorProductVariant[]>(`/vendor/products/${productId}/variants`),
+    ]);
+    if (found) {
+      setProduct(found);
+      setStatus(found.status);
+      setSavedStatus(found.status);
+    }
+    applyMedia(imageList);
+    setVariants(variantList);
+  }
+
+  async function load(isCurrent = () => true) {
+    const [found, imageList, variantList, categoryList] = await Promise.all([
+      fetchProduct(),
+      fetchJson<VendorProductImage[]>(`/vendor/products/${productId}/images`).catch((err) => {
+        if (err instanceof ClientApiError && err.status === 404) return [] as VendorProductImage[];
+        throw err;
+      }),
+      fetchJson<VendorProductVariant[]>(`/vendor/products/${productId}/variants`).catch((err) => {
+        if (err instanceof ClientApiError && err.status === 404) return [] as VendorProductVariant[];
+        throw err;
+      }),
       fetchJson<Category[]>("/categories"),
     ]);
     if (!isCurrent()) return;
-    const found = productList.find((p) => p.id === productId) ?? null;
     setProduct(found);
     if (found) {
       setName(found.name);
       setCategoryId(found.categoryId);
       setBasePrice(found.basePrice);
       setPackageUnits(found.packageUnits ?? 1);
-      setPackageLocked(found.status !== "draft" || found.firstPublishedAt !== null);
+      // bkz. satıcı paneli denetimi I7: firstPublishedAt artık yanıtta var.
+      setPackageLocked(found.status !== "draft" || Boolean(found.firstPublishedAt));
       setCompareAtPrice(found.compareAtPrice ?? "");
       setBrand(found.brand ?? "");
       setDescription(found.description ?? "");
@@ -135,14 +225,17 @@ export default function EditProduct({
       setCondition(found.condition ?? "");
       setHasDefect(found.hasDefect ?? false);
       setDefectDescription(found.defectDescription ?? "");
-      setDefectPhotoUrl(found.defectPhotoUrl ?? null);
       setStock(String(found.totalStock));
       setWeightGrams(found.weightGrams != null ? String(found.weightGrams) : "");
       setWidthCm(found.widthCm ?? "");
       setHeightCm(found.heightCm ?? "");
       setLengthCm(found.lengthCm ?? "");
+      setSizeChart(Object.fromEntries(Object.entries(found.sizeChart ?? {}).map(([label, row]) => [
+        label,
+        { bust: row.bust != null ? String(row.bust) : "", waist: row.waist != null ? String(row.waist) : "", hip: row.hip != null ? String(row.hip) : "" },
+      ])));
     }
-    setImages(imageList.filter((image) => !image.isDefectPhoto));
+    applyMedia(imageList);
     setVariants(variantList);
     setCategories(categoryList);
     setLoadState("ready");
@@ -169,10 +262,19 @@ export default function EditProduct({
       setMessage("Kusuru en az birkaç kelimeyle açıklayın");
       return;
     }
+    // bkz. satıcı paneli denetimi M8: fiyat üst sınırı (API ile aynı).
+    if (!(Number(basePrice) > 0) || Number(basePrice) > MAX_PRICE) {
+      setMessage("Fiyat 0,01 ile 99.999.999,99 TL arasında olmalıdır.");
+      return;
+    }
+    if (compareAtPrice.trim() && Number(compareAtPrice) > MAX_PRICE) {
+      setMessage("Eski fiyat en fazla 99.999.999,99 TL olabilir.");
+      return;
+    }
     setSaving(true);
     setMessage(null);
     try {
-      const saved = await mutateJson<VendorProduct>(`/vendor/products/${productId}`, "PATCH", {
+      const saved = await mutateJson<VendorProduct & ProductReReviewFields>(`/vendor/products/${productId}`, "PATCH", {
         name,
         categoryId: categoryId || undefined,
         basePrice: Number(basePrice),
@@ -182,7 +284,7 @@ export default function EditProduct({
         compareAtPrice: compareAtPrice.trim() ? Number(compareAtPrice) : null,
         brand: brand || undefined,
         description: description || undefined,
-        attributes,
+        attributes: Object.fromEntries(Object.entries(attributes).filter(([, value]) => value.trim() !== "")),
         condition,
         hasDefect,
         defectDescription: hasDefect ? defectDescription : undefined,
@@ -192,16 +294,39 @@ export default function EditProduct({
         freeShipping,
         isSecondHand: isIndividual ? isSecondHand : false,
         ...(!isIndividual && variants.length === 0 ? { stock: Number(stock) } : {}),
-        weightGrams: weightGrams !== "" ? Number(weightGrams) : undefined,
-        widthCm: widthCm !== "" ? Number(widthCm) : undefined,
-        heightCm: heightCm !== "" ? Number(heightCm) : undefined,
-        lengthCm: lengthCm !== "" ? Number(lengthCm) : undefined,
+        // bkz. satıcı paneli denetimi M8: boşaltılan alan null = temizle.
+        weightGrams: weightGrams !== "" ? Number(weightGrams) : null,
+        widthCm: widthCm !== "" ? Number(widthCm) : null,
+        heightCm: heightCm !== "" ? Number(heightCm) : null,
+        lengthCm: lengthCm !== "" ? Number(lengthCm) : null,
       });
+      setProduct((p) => (p ? { ...p, ...saved, underAdminTakedown: p.underAdminTakedown } : p));
       setStatus(saved.status);
       setSavedStatus(saved.status);
-      setMessage(sendForApproval ? "Onaya gönderildi." : "Kaydedildi.");
+      const reReview = applyReReview(saved);
+      setMessage(reReview ?? (sendForApproval ? "Onaya gönderildi." : "Kaydedildi."));
+      if (sendForApproval) setReReviewNotice(null);
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Kaydedilemedi");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // bkz. satıcı paneli denetimi M5: bireysel satıcının kendi durdurduğu
+  // (onaylı) ürünü, onay gerektiren kaydedilmemiş bir değişiklik yoksa tek
+  // dokunuşla yeniden yayına alınır (listede olduğu gibi); yalnız durum gider.
+  async function changeStatusOnly(nextStatus: "active" | "inactive") {
+    setSaving(true);
+    setMessage(null);
+    try {
+      const saved = await mutateJson<VendorProduct & ProductReReviewFields>(`/vendor/products/${productId}`, "PATCH", { status: nextStatus });
+      setStatus(saved.status);
+      setSavedStatus(saved.status);
+      setProduct((p) => (p ? { ...p, status: saved.status } : p));
+      setMessage(nextStatus === "active" ? "Ürün yeniden yayında." : "Ürün durduruldu; sitede görünmez.");
+    } catch (err) {
+      setMessage(err instanceof ClientApiError ? err.message : "Durum güncellenemedi");
     } finally {
       setSaving(false);
     }
@@ -213,16 +338,39 @@ export default function EditProduct({
   async function handleDefectPhotoSelected() {
     const file = defectPhotoInputRef.current?.files?.[0];
     if (!file) return;
+    const problem = imageFileProblem(file);
+    if (problem) {
+      setMessage(problem);
+      if (defectPhotoInputRef.current) defectPhotoInputRef.current.value = "";
+      return;
+    }
     setDefectPhotoUploading(true);
     setMessage(null);
     try {
-      await uploadFile(`/vendor/products/${productId}/images?isDefectPhoto=true`, file);
-      await load();
+      const result = await uploadFile<ProductReReviewFields>(`/vendor/products/${productId}/images?isDefectPhoto=true`, file);
+      await refreshProductData();
+      const reReview = applyReReview(result);
+      setMessage(reReview ?? "Kusur fotoğrafı eklendi.");
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Kusur fotoğrafı yüklenemedi");
     } finally {
       setDefectPhotoUploading(false);
       if (defectPhotoInputRef.current) defectPhotoInputRef.current.value = "";
+    }
+  }
+
+  async function handleDeleteDefectPhoto(imageId: number) {
+    if (!confirm("Kusur fotoğrafı silinsin mi?")) return;
+    setDefectPhotoUploading(true);
+    setMessage(null);
+    try {
+      const result = await mutateJson<ProductReReviewFields>(`/vendor/products/${productId}/images/${imageId}`, "DELETE");
+      await refreshProductData();
+      setMessage(applyReReview(result) ?? "Kusur fotoğrafı silindi.");
+    } catch (err) {
+      setMessage(err instanceof ClientApiError ? err.message : "Kusur fotoğrafı silinemedi");
+    } finally {
+      setDefectPhotoUploading(false);
     }
   }
 
@@ -232,20 +380,31 @@ export default function EditProduct({
   // vendor-products.routes.ts PATCH).
   async function refreshGallery() {
     const rows = await fetchJson<VendorProductImage[]>(`/vendor/products/${productId}/images`);
-    setImages(rows.filter((image) => !image.isDefectPhoto));
+    applyMedia(rows);
   }
 
   async function handleFileSelected(file: File | undefined) {
     if (!file || uploading || photoAction !== null) return;
+    const problem = imageFileProblem(file);
+    if (problem) {
+      setPhotoError(problem);
+      setPhotoNotice(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    if (images.length >= MAX_GALLERY_PHOTOS) {
+      setPhotoError(`Bir ürüne en fazla ${MAX_GALLERY_PHOTOS} fotoğraf eklenebilir. Yenisini eklemek için önce birini silin.`);
+      return;
+    }
     setUploading(true);
     setPhotoError(null);
     setPhotoNotice(null);
     setRetryPhoto(null);
     let uploaded = false;
     try {
-      await uploadFile(`/vendor/products/${productId}/images`, file);
+      const result = await uploadFile<ProductReReviewFields>(`/vendor/products/${productId}/images`, file);
       uploaded = true;
-      setPhotoNotice("Fotoğraf eklendi.");
+      setPhotoNotice(applyReReview(result) ?? "Fotoğraf eklendi.");
       await refreshGallery();
     } catch (err) {
       setPhotoError(err instanceof ClientApiError ? err.message : "Fotoğraflar güncellenemedi.");
@@ -259,15 +418,17 @@ export default function EditProduct({
 
   async function updatePhoto(imageId: number, action: "remove" | "cover") {
     if (uploading || photoAction !== null) return;
+    if (action === "remove" && !confirm("Fotoğraf silinsin mi?")) return;
     setPhotoAction(imageId);
     setPhotoError(null);
     setPhotoNotice(null);
     try {
       const path = `/vendor/products/${productId}/images/${imageId}`;
+      // Kapak seçimi yalnız sıralamadır, yeniden onay gerektirmez; silme gerektirebilir.
+      const result = action === "cover" ? null : await mutateJson<ProductReReviewFields>(path, "DELETE");
       if (action === "cover") await mutateJson(`${path}/primary`, "POST");
-      else await mutateJson(path, "DELETE");
       await refreshGallery();
-      setPhotoNotice(action === "cover" ? "Kapak fotoğrafı değişti." : "Fotoğraf kaldırıldı.");
+      setPhotoNotice(applyReReview(result) ?? (action === "cover" ? "Kapak fotoğrafı değişti." : "Fotoğraf kaldırıldı."));
     } catch (err) {
       setPhotoError(err instanceof ClientApiError ? err.message : "Fotoğraflar güncellenemedi.");
     } finally {
@@ -300,8 +461,13 @@ export default function EditProduct({
     setVideoUploading(true);
     setMessage(null);
     try {
-      const updated = await uploadFile<VendorProduct>(`/vendor/products/${productId}/video`, file);
-      setProduct(updated);
+      const updated = await uploadFile<VendorProduct & ProductReReviewFields>(`/vendor/products/${productId}/video`, file);
+      // bkz. satıcı paneli denetimi M6: yanıt ham ürün satırıdır (hesaplanmış
+      // alanlar - underAdminTakedown, stok, kapak - yok); yalnız video alanları
+      // ve durum birleştirilir.
+      setProduct((p) => (p ? { ...p, videoUrl: updated.videoUrl, videoAiGenerated: updated.videoAiGenerated, status: updated.status } : p));
+      // Yeniden onay uyarısı sayfanın üstünde gösterilir (bkz. reReviewNotice).
+      applyReReview(updated);
     } catch (err) {
       setMessage(err instanceof ClientApiError ? err.message : "Video yüklenemedi");
     } finally {
@@ -352,7 +518,7 @@ export default function EditProduct({
       setVariantColor("");
       setVariantStock("0");
       setVariantPriceOverride("");
-      await load();
+      await refreshProductData();
     } catch (err) {
       setVariantError(err instanceof ClientApiError ? err.message : "Varyant eklenemedi");
     } finally {
@@ -360,11 +526,14 @@ export default function EditProduct({
     }
   }
 
-  async function handleDeleteVariant(variantId: number) {
+  async function handleDeleteVariant(variant: VendorProductVariant) {
+    // bkz. satıcı paneli denetimi M8: varyant silme onay ister.
+    const label = [variant.size, variant.color].filter(Boolean).join(" / ") || variant.sku;
+    if (!confirm(`"${label}" seçeneği silinsin mi? Bu seçeneğin stoğu da kaldırılır.`)) return;
     setVariantError(null);
     try {
-      await mutateJson(`/vendor/products/${productId}/variants/${variantId}`, "DELETE");
-      await load();
+      await mutateJson(`/vendor/products/${productId}/variants/${variant.id}`, "DELETE");
+      await refreshProductData();
     } catch (err) {
       setVariantError(err instanceof ClientApiError ? err.message : "Seçenek silinemedi");
     }
@@ -375,6 +544,10 @@ export default function EditProduct({
     if (variantSaving) return;
     const form = new FormData(event.currentTarget);
     const price = String(form.get("price"));
+    if (price !== "" && Number(price) > MAX_PRICE) {
+      setVariantError("Fiyat en fazla 99.999.999,99 TL olabilir.");
+      return;
+    }
     setVariantSaving(true);
     setVariantError(null);
     try {
@@ -388,6 +561,39 @@ export default function EditProduct({
       setVariantError(err instanceof ClientApiError ? err.message : "Varyant kaydedilemedi.");
     } finally {
       setVariantSaving(false);
+    }
+  }
+
+  function updateSizeChart(label: string, field: keyof SizeChartRow, value: string) {
+    setSizeChart((previous) => ({ ...previous, [label]: { ...(previous[label] ?? { bust: "", waist: "", hip: "" }), [field]: value } }));
+    setSizeChartMessage(null);
+  }
+
+  async function handleSaveSizeChart() {
+    const built: Record<string, { bust?: number; waist?: number; hip?: number }> = {};
+    for (const [label, row] of Object.entries(sizeChart)) {
+      const entry: { bust?: number; waist?: number; hip?: number } = {};
+      for (const field of ["bust", "waist", "hip"] as const) {
+        const raw = row[field].trim();
+        if (!raw) continue;
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value < 30 || value > 200) {
+          setSizeChartMessage(`${label} bedeninin ölçüleri 30 ile 200 cm arasında olmalıdır.`);
+          return;
+        }
+        entry[field] = value;
+      }
+      if (Object.keys(entry).length > 0) built[label.trim().slice(0, 6)] = entry;
+    }
+    setSizeChartSaving(true);
+    setSizeChartMessage(null);
+    try {
+      await mutateJson(`/vendor/products/${productId}`, "PATCH", { sizeChart: Object.keys(built).length > 0 ? built : null });
+      setSizeChartMessage(Object.keys(built).length > 0 ? "Beden tablosu kaydedildi." : "Beden tablosu kaldırıldı.");
+    } catch (err) {
+      setSizeChartMessage(err instanceof ClientApiError ? err.message : "Beden tablosu kaydedilemedi.");
+    } finally {
+      setSizeChartSaving(false);
     }
   }
 
@@ -406,6 +612,25 @@ export default function EditProduct({
   // bkz. listeleme denetimi PL-6: kurumsal üründe admin kararı (red / pasife
   // alma) varsa doğrudan "Aktif" seçilemez; tek yol "Onaya Gönder".
   const businessNeedsReview = savedStatus === "rejected" || (savedStatus === "inactive" && product.underAdminTakedown === true);
+  // bkz. satıcı paneli denetimi M5: formda onay gerektiren (denetlenen) bir
+  // değişiklik var mı? Yoksa durdurulmuş onaylı ürün doğrudan "Aktif Et" ile açılır.
+  const moderatedDirty =
+    !sameText(name, product.name) ||
+    !sameText(brand, product.brand) ||
+    categoryId !== product.categoryId ||
+    !sameText(description, product.description) ||
+    !sameAttributes(attributes, product.attributes) ||
+    (condition || null) !== (product.condition ?? null) ||
+    (isIndividual && isSecondHand !== (product.isSecondHand ?? false)) ||
+    hasDefect !== (product.hasDefect ?? false) ||
+    (hasDefect && !sameText(defectDescription, product.defectDescription)) ||
+    Number(basePrice) !== Number(product.basePrice) ||
+    (compareAtPrice.trim() ? Number(compareAtPrice) : null) !== (product.compareAtPrice ? Number(product.compareAtPrice) : null);
+  const individualCanReactivate = isIndividual && status === "inactive" && savedStatus === "inactive" && !product.underAdminTakedown;
+  const chartLabels = [...new Set([
+    ...variants.map((variant) => variant.size?.trim() ?? "").filter(Boolean),
+    ...Object.keys(sizeChart),
+  ])];
 
   return (
     <div>
@@ -425,6 +650,12 @@ export default function EditProduct({
             </div>
           </div>
         </details>
+      )}
+      {reReviewNotice && (
+        <div className="alert alert-wa" role="status">
+          <i className="fas fa-hourglass-half" />
+          <span>{reReviewNotice}</span>
+        </div>
       )}
       {setupIncomplete && (
         <div className="alert alert-wa" role="alert">
@@ -495,21 +726,36 @@ export default function EditProduct({
                   onChange={(e) => setDefectDescription(e.target.value)}
                   placeholder="Kusuru açıkça tarif edin (ör. sol kolda küçük leke)"
                 />
-                {defectPhotoUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={defectPhotoUrl} alt="" style={{ width: 92, height: 92, objectFit: "contain", borderRadius: 10, border: "1px solid var(--br)" }} />
+                {defectPhotos.length > 0 ? (
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    {defectPhotos.map((photo, index) => (
+                      <div key={photo.id} style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={photo.url} alt={`Kusur fotoğrafı ${index + 1}`} style={{ width: 92, height: 92, objectFit: "contain", borderRadius: 10, border: "1px solid var(--br)" }} />
+                        <button type="button" className="btn btn-danger btn-sm" disabled={defectPhotoUploading} onClick={() => void handleDeleteDefectPhoto(photo.id)}>
+                          Sil
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 ) : (
                   <p style={{ fontSize: "0.8rem", color: "var(--er)" }}>
                     Kusur fotoğrafı henüz yüklenmedi - yüklemeden ürün onaya/aktife gönderilemez.
                   </p>
                 )}
-                <input
-                  ref={defectPhotoInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif"
-                  onChange={handleDefectPhotoSelected}
-                  disabled={defectPhotoUploading}
-                />
+                {defectPhotos.length < MAX_DEFECT_PHOTOS ? (
+                  <input
+                    ref={defectPhotoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    aria-label="Kusur fotoğrafı ekle"
+                    onChange={handleDefectPhotoSelected}
+                    disabled={defectPhotoUploading}
+                  />
+                ) : (
+                  <small style={{ color: "var(--tx3)" }}>En fazla {MAX_DEFECT_PHOTOS} kusur fotoğrafı eklenebilir; yenisi için birini silin.</small>
+                )}
+                <small style={{ color: "var(--tx3)" }}>Kusur fotoğrafları galerideki {MAX_GALLERY_PHOTOS} fotoğraf sınırına sayılmaz. En fazla 12 MB.</small>
                 {defectPhotoUploading && <small>Yükleniyor...</small>}
               </div>
             )}
@@ -517,13 +763,13 @@ export default function EditProduct({
           <div className="row2">
             <div className="fg">
               <label htmlFor="edit-listing-price">Fiyat (₺)</label>
-              <input id="edit-listing-price" className="fi" type="number" min={0} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
+              <input id="edit-listing-price" className="fi" type="number" min={0.01} max={MAX_PRICE} step="0.01" value={basePrice} onChange={(e) => setBasePrice(e.target.value)} />
             </div>
             <div className="fg">
               {/* bkz. listeleme denetimi PL-12: bu alan indirimli SATIŞ fiyatı
                   değil, indirimden önceki (üstü çizili) fiyattır. */}
               <label htmlFor="edit-listing-compare-price">Eski Fiyat (üstü çizili) (₺)</label>
-              <input id="edit-listing-compare-price" className="fi" type="number" min={0} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
+              <input id="edit-listing-compare-price" className="fi" type="number" min={0} max={MAX_PRICE} step="0.01" value={compareAtPrice} onChange={(e) => setCompareAtPrice(e.target.value)} placeholder="Opsiyonel" />
               <small style={{ color: "var(--tx3)" }}>
                 İndirim göstermek için ürünün önceki satış fiyatını yazın (satış fiyatından yüksek, en fazla 5 katı). İndirimi kaldırmak için boş bırakın.
               </small>
@@ -534,15 +780,37 @@ export default function EditProduct({
               <label>Durum</label>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <span className={`st st-${STATUS_CLASS[status]}`}>{STATUS_LABEL[status]}</span>
-                {(status === "draft" || status === "inactive" || status === "rejected") && (
+                {individualCanReactivate && !moderatedDirty ? (
+                  <button type="button" className="btn btn-pr btn-sm" onClick={() => void changeStatusOnly("active")} disabled={saving}>
+                    <i className="fas fa-eye" /> Aktif Et
+                  </button>
+                ) : (status === "draft" || status === "inactive" || status === "rejected") && (
                   <button type="button" className="btn btn-pr btn-sm" onClick={() => void handleSave(true)} disabled={saving}>
                     <i className="fas fa-paper-plane" /> Onaya Gönder
                   </button>
                 )}
+                {status === "active" && savedStatus === "active" && (
+                  <button type="button" className="btn btn-sec btn-sm" onClick={() => void changeStatusOnly("inactive")} disabled={saving}>
+                    <i className="fas fa-eye-slash" /> Pasife Al
+                  </button>
+                )}
               </div>
+              {individualCanReactivate && moderatedDirty && (
+                <p style={{ fontSize: "0.8rem", color: "var(--tx3)", marginTop: 6 }}>
+                  Kaydedilmemiş değişiklikleriniz yönetici onayı gerektiriyor: &apos;Onaya Gönder&apos; ile kaydedilip incelemeye gider.
+                  Değişiklik yapmadan yeniden yayına almak için sayfayı yenileyip &apos;Aktif Et&apos;e basın.
+                </p>
+              )}
               {status === "pending" && (
                 <p style={{ fontSize: "0.8rem", color: "var(--tx3)", marginTop: 6 }}>
                   Ürününüz admin onayını bekliyor, onaylanınca sitede görünecek.
+                </p>
+              )}
+              {(status === "active" || status === "inactive") && (
+                <p style={{ fontSize: "0.8rem", color: "var(--tx3)", marginTop: 6 }}>
+                  Onaylanmış üründe ad, marka, kategori, açıklama, özellik, durum/kusur bilgisi ya da fotoğraf değişikliği
+                  veya fiyatın %30&apos;dan fazla değişmesi ürünü yeniden admin onayına gönderir; onaylanana kadar sitede görünmez.
+                  Fotoğraf sırası, kargo bilgileri ve %30&apos;a kadar fiyat değişiklikleri yayını etkilemez.
                 </p>
               )}
               {status === "rejected" && product.rejectionReason && <p role="status">Ret gerekçesi · {product.rejectionReason}</p>}
@@ -620,9 +888,15 @@ export default function EditProduct({
           </div>
           <div className="fg">
             <label>Ürün Özellikleri</label>
-            <CategoryFeatureFields categoryId={categoryId} values={attributes} existing={Object.keys(attributes).filter((key) => ["Boy", "Kol", "Yaka", "Kalıp", "Materyal", "Desen"].includes(key))} update={(key, value) =>
-              setAttributes((previous) => ({ ...previous, [key]: value }))} />
-            {Object.entries(attributes).filter(([key]) => !["Boy", "Kol", "Yaka", "Kalıp", "Materyal", "Desen"].includes(key)).map(([key, value]) => (
+            {/* bkz. satıcı paneli denetimi M1: boşaltılan özellik silinir (API "" kabul etmiyordu). */}
+            <CategoryFeatureFields categoryId={categoryId} values={attributes} existing={Object.keys(attributes).filter((key) => FEATURE_KEYS.includes(key))} update={(key, value) =>
+              setAttributes((previous) => {
+                if (value.trim() !== "") return { ...previous, [key]: value };
+                const next = { ...previous };
+                delete next[key];
+                return next;
+              })} />
+            {Object.entries(attributes).filter(([key]) => !FEATURE_KEYS.includes(key)).map(([key, value]) => (
               <div key={key} className="row2" style={{ alignItems: "center", marginBottom: 8 }}>
                 <input className="fi" value={key} disabled />
                 <input className="fi" value={value} onChange={(event) => setAttributes((previous) => ({ ...previous, [key]: event.target.value }))} />
@@ -702,6 +976,7 @@ export default function EditProduct({
               <div key={img.id} className="product-photo">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={img.url} alt={`Ürün fotoğrafı ${index + 1}`} loading="lazy" />
+                {img.variantColor && <span className="st st-muted">{img.variantColor}</span>}
                 {img.isPrimary ? (
                   <span className="st st-info">Kapak fotoğrafı</span>
                 ) : (
@@ -717,11 +992,12 @@ export default function EditProduct({
               </div>
             ))}
           </div>
+          <p className="photo-help">{images.length}/{MAX_GALLERY_PHOTOS} fotoğraf · her biri en fazla 12 MB{images.length >= MAX_GALLERY_PHOTOS ? " · yeni fotoğraf için önce birini silin" : ""}</p>
           <label htmlFor="edit-listing-images">Galeriden yeni fotoğraf seç</label>
-          <input id="edit-listing-images" ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={(event) => void handleFileSelected(event.target.files?.[0])} disabled={uploading || photoAction !== null} />
+          <input id="edit-listing-images" ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={(event) => void handleFileSelected(event.target.files?.[0])} disabled={uploading || photoAction !== null || images.length >= MAX_GALLERY_PHOTOS} />
           <label className="btn btn-sec product-photo-camera">
             Fotoğraf çek
-            <input className="product-camera-input" type="file" accept="image/*" capture="environment" disabled={uploading || photoAction !== null} onChange={(event) => {
+            <input className="product-camera-input" type="file" accept="image/*" capture="environment" disabled={uploading || photoAction !== null || images.length >= MAX_GALLERY_PHOTOS} onChange={(event) => {
               void handleFileSelected(event.target.files?.[0]);
               event.target.value = "";
             }} />
@@ -774,7 +1050,11 @@ export default function EditProduct({
           <AiVideoPanel
             productId={productId}
             images={images}
-            onAttached={(videoUrl) => setProduct((p) => (p ? { ...p, videoUrl, videoAiGenerated: true } : p))}
+            onAttached={(result) => {
+              setProduct((p) => (p ? { ...p, videoUrl: result.videoUrl, videoAiGenerated: true } : p));
+              // bkz. satıcı paneli denetimi M7: bireysel satıcıda AI videosu da yeniden onay ister.
+              applyReReview(result);
+            }}
           />
           {mediaMessage && <p style={{ color: "var(--er)", fontSize: "0.85rem", marginTop: "0.4rem" }}>{mediaMessage}</p>}
         </div>
@@ -784,6 +1064,7 @@ export default function EditProduct({
       <div className="card">
         <div className="ch">
           <h3>Beden / Renk Varyantları</h3>
+          {product.trendyolModelCode && <span>Trendyol model {product.trendyolModelCode}</span>}
         </div>
         {variants.length === 0 ? (
           <div className="empty">
@@ -807,7 +1088,11 @@ export default function EditProduct({
               <tbody>
                 {variants.map((v) => (
                   <tr key={v.id}>
-                    <td data-label="SKU">{v.sku}</td>
+                    <td data-label="SKU">
+                      {v.sku}
+                      {v.barcode && <div>Barkod {v.barcode}</div>}
+                      {v.supplierStockCode && <div>Tedarikçi kodu {v.supplierStockCode}</div>}
+                    </td>
                     <td data-label="Beden">{v.size ?? "—"}</td>
                     <td data-label="Renk">{v.color ?? "—"}</td>
                     <td data-label="Varyant Fiyatı (₺)">
@@ -821,7 +1106,7 @@ export default function EditProduct({
                     <td>
                       <form id={`variant-${v.id}`} onSubmit={(event) => void handleVariantSave(event, v.id)} className="vendor-work-actions">
                         <button type="submit" className="btn btn-pr btn-sm" disabled={variantSaving}>Varyantı kaydet</button>
-                        <button type="button" className="btn btn-danger btn-sm" disabled={variantSaving} onClick={() => void handleDeleteVariant(v.id)}>Sil</button>
+                        <button type="button" className="btn btn-danger btn-sm" disabled={variantSaving} onClick={() => void handleDeleteVariant(v)}>Sil</button>
                       </form>
                     </td>
                   </tr>
@@ -872,6 +1157,54 @@ export default function EditProduct({
         {variantNotice && <p className="card-body" role="status">{variantNotice}</p>}
         {variantError && <p role="alert" style={{ color: "var(--er)", fontSize: "0.85rem", padding: "0 20px 16px" }}>{variantError}</p>}
       </div>
+      )}
+
+      {/* bkz. satıcı paneli denetimi M8: beden tablosu yalnız oluştururken
+          girilebiliyordu; artık sonradan da düzenlenir/kaldırılır. */}
+      {!isIndividual && chartLabels.length > 0 && (
+        <div className="card">
+          <div className="ch">
+            <h3>Beden Tablosu (cm)</h3>
+          </div>
+          <div className="card-body">
+            <p style={{ fontSize: "0.8rem", color: "var(--tx3)", marginTop: 0 }}>
+              Opsiyonel. Girilen ölçüler ürün sayfasındaki beden önerisinde standart tablonun yerine kullanılır (30-200 cm). Bir bedeni kaldırmak için alanlarını boşaltın.
+            </p>
+            <div className="table-wrap">
+              <table className="panel-records">
+                <thead>
+                  <tr>
+                    <th>Beden</th>
+                    <th>Göğüs</th>
+                    <th>Bel</th>
+                    <th>Kalça</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {chartLabels.map((label) => {
+                    const row = sizeChart[label] ?? { bust: "", waist: "", hip: "" };
+                    return (
+                      <tr key={label}>
+                        <td data-label="Beden">{label}</td>
+                        {(["bust", "waist", "hip"] as const).map((field) => (
+                          <td key={field} data-label={field === "bust" ? "Göğüs" : field === "waist" ? "Bel" : "Kalça"}>
+                            <input className="fi" type="number" min={30} max={200} step="0.5" value={row[field]}
+                              aria-label={`${label} ${field === "bust" ? "göğüs" : field === "waist" ? "bel" : "kalça"} ölçüsü`}
+                              onChange={(event) => updateSizeChart(label, field, event.target.value)} />
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <button type="button" className="btn btn-pr" style={{ marginTop: 12 }} disabled={sizeChartSaving} onClick={() => void handleSaveSizeChart()}>
+              {sizeChartSaving ? "Kaydediliyor..." : "Beden tablosunu kaydet"}
+            </button>
+            {sizeChartMessage && <p role="status" style={{ fontSize: "0.85rem" }}>{sizeChartMessage}</p>}
+          </div>
+        </div>
       )}
     </div>
   );

@@ -12,8 +12,10 @@ import {
   BankAccountMismatchError,
   InsufficientBalanceError,
   MissingBankAccountError,
+  PayoutPeriodAlreadyRequestedError,
   requestPayout,
 } from "./vendor-finance.service";
+import { nextPayoutPeriodStart, payoutPeriodLabel } from "./vendor-payout-cycle";
 
 const vendorFinanceRoutes: FastifyPluginAsync = async (app) => {
   app.get("/vendor/wallet", { preHandler: app.requireVendor }, async (request, reply) => {
@@ -52,6 +54,15 @@ const vendorFinanceRoutes: FastifyPluginAsync = async (app) => {
       }
       if (err instanceof BankAccountMismatchError) {
         return reply.status(409).send({ error: { code: "bank_account_mismatch", message: "Ödeme yalnız Ayarlar bölümünde doğrulanan banka hesabına yapılabilir" } });
+      }
+      if (err instanceof PayoutPeriodAlreadyRequestedError) {
+        const nextStart = nextPayoutPeriodStart(new Date()).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" });
+        return reply.status(409).send({
+          error: {
+            code: "payout_period_exists",
+            message: `${payoutPeriodLabel(err.periodKey)} için ödeme talebiniz zaten oluşturulmuş (her 15 günlük dönemde tek ödeme yapılır). Kalan bakiyeniz ${nextStart} tarihinde başlayan dönemde otomatik olarak ödemeye hazırlanır.`,
+          },
+        });
       }
       if (err instanceof BankAccountCoolingOffError) {
         return reply.status(409).send({

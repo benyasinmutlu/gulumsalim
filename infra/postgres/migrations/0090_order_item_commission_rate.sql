@@ -1,0 +1,1 @@
+ALTER TABLE "order_items" ADD COLUMN "commission_rate" numeric(5, 2);

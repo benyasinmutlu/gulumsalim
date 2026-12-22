@@ -69,6 +69,11 @@ export interface CustomerOrderDetail {
     deliveredAt?: string | null;
     // bkz. PF-9: kargoya verilmeden önce müşteri iptal edebilir mi.
     customerCancellable?: boolean;
+    // Owner kararı (2026-12-15): PTT gönderisi PTT teslim kaydıyla, diğerleri
+    // müşterinin "Teslim aldım" onayıyla ya da autoDeliveryAt'te teslim olur.
+    deliveryMode?: "ptt" | "customer_or_auto";
+    deliveryConfirmable?: boolean;
+    autoDeliveryAt?: string | null;
     // bkz. PF-10: 14 günlük cayma (iade) hakkı ve son günü.
     withdrawal?: {
       eligible: boolean;
@@ -228,6 +233,7 @@ export interface ProductImage {
   isPrimary: boolean;
   sortOrder: number;
   isDefectPhoto?: boolean;
+  variantColor?: string | null;
 }
 
 export type ProductCondition = "new_with_tags" | "new_without_tags" | "very_good" | "good" | "used";
@@ -412,7 +418,10 @@ export interface VendorProfile {
   bankIban: string | null;
   bankAccountHolder: string | null;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
   shippingContactName: string | null;
   shippingContactPhone: string | null;
   shippingCity: string | null;
@@ -420,13 +429,14 @@ export interface VendorProfile {
   shippingAddressLine: string | null;
   // bkz. mağaza denetimi VB-6: onaydan sonra panelden değiştirilemeyen
   // yasal kimlik alanları (API PATCH'te 409 legal_identity_locked döner).
-  lockedLegalFields?: ("storeName" | "fullName" | "taxId" | "legalAddress")[];
+  lockedLegalFields?: ("storeName" | "fullName" | "taxId" | "taxOffice" | "legalAddress" | "legalCity" | "legalDistrict")[];
   // Banka değişikliği yeniden doğrulaması: şifre ya da (Google ile kayıtlı,
   // şifresiz bireysel satıcıda) e-posta kodu.
   bankChangeAuth?: "password" | "email_otp";
 }
 
 export interface VendorProduct {
+  trendyolModelCode?: string | null;
   rejectionReason?: string | null;
   packageUnits?: number;
   firstPublishedAt?: string | null;
@@ -465,11 +475,50 @@ export interface VendorProduct {
   widthCm?: string | null;
   heightCm?: string | null;
   lengthCm?: string | null;
+  sizeChart?: Record<string, { bust?: number; waist?: number; hip?: number }> | null;
   createdAt: string;
   updatedAt: string;
 }
 
+// bkz. satıcı paneli denetimi I4: GET /vendor/products?page=... yanıtı.
+export interface VendorProductPage {
+  items: VendorProduct[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: Record<VendorProduct["status"] | "all", number>;
+}
+
+// GET /vendor/products/picker - açılır listeler için hafif ürün satırı.
+export interface VendorProductPickerItem {
+  id: number;
+  name: string;
+  status: VendorProduct["status"];
+  hasVariants: boolean;
+  primaryImageUrl: string | null;
+}
+
+// POST /vendor/products/bulk-status yanıtı (ürün bazında sonuç).
+export interface VendorBulkStatusResult {
+  results: { id: number; name?: string; ok: boolean; status?: VendorProduct["status"]; message?: string }[];
+  updated: number;
+  failed: number;
+}
+
+// bkz. API vendor-products.review.ts: bireysel satıcıda onaylanmış ürünün
+// denetlenen içeriği (ad, marka, kategori, açıklama, özellikler, görseller,
+// %30'u aşan fiyat değişikliği) değişince ürün yeniden onaya düşer; ürün
+// düzenleme / görsel / video yanıtları bunu bu alanlarla bildirir.
+export interface ProductReReviewFields {
+  reReviewRequired?: boolean;
+  reReviewStatus?: "pending" | "draft";
+  reReviewMessage?: string;
+  // Görsel uçlarında: ürünün yeni durumu (yalnız yeniden incelemeye düştüyse).
+  productStatus?: VendorProduct["status"];
+}
+
 export interface VendorProductImage {
+  variantColor?: string | null;
   id: number;
   productId: number;
   url: string;
@@ -479,6 +528,8 @@ export interface VendorProductImage {
 }
 
 export interface VendorProductVariant {
+  barcode?: string | null;
+  supplierStockCode?: string | null;
   id: number;
   sku: string;
   size: string | null;
@@ -522,11 +573,69 @@ export interface VendorOrderItem {
   // 48 iş saatlik son kargolama tarihi (geç kargo cezası) ve yazılmış ceza.
   shipByDeadline?: string | null;
   latePenaltyAmount?: string | null;
+  // Owner kararı (2026-12-15): teslimi satıcı işaretlemez (bkz. API delivery-rules.ts).
+  deliveryMode?: "ptt" | "customer_or_auto";
+  autoDeliveryAt?: string | null;
   // bkz. VB-11: tamamlanan kalemlerde teslimat adresi/telefon/not null gelir,
   // müşteri e-postası satıcıya artık döndürülmeyebilir.
   shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string } | null;
   orderNote: string | null;
   customerEmail?: string | null;
+  // Satıcı denetimi (2026-12-22): kalem gönderinin PTT paketinde mi, PTT
+  // kaydının barkodu, takılan PTT gönderisi açıklaması, "İptal Et"in kapalı
+  // olma nedeni, takip düzeltilebilir mi, aynı gönderinin kalemleri, iade talebi.
+  inPttPackage?: boolean;
+  pttBarcode?: string | null;
+  pttAttention?: string | null;
+  cancelBlockedReason?: string | null;
+  canCorrectTracking?: boolean;
+  shipmentItems?: VendorShipmentItem[];
+  refund?: VendorRefund | null;
+}
+
+export interface VendorShipmentItem {
+  id: number;
+  shipmentId: number | null;
+  productNameSnapshot: string;
+  variantLabel: string | null;
+  quantity: number;
+  vendorStatus: VendorOrderItem["vendorStatus"];
+  inPttPackage: boolean;
+  trackingCarrier: string | null;
+}
+
+export type VendorOrderFilter =
+  | "all"
+  | "open"
+  | "pending"
+  | "processing"
+  | "shipped"
+  | "delivered"
+  | "cancelled"
+  | "refunded"
+  | "refund_requests"
+  | "overdue";
+
+export interface VendorOrderCounts {
+  all: number;
+  open: number;
+  pending: number;
+  processing: number;
+  shipped: number;
+  delivered: number;
+  cancelled: number;
+  refunded: number;
+  refundRequests: number;
+  overdue: number;
+  warning: number;
+}
+
+export interface VendorOrderListResponse {
+  items: VendorOrderItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: VendorOrderCounts;
 }
 
 export interface VendorBalanceBreakdown {
@@ -554,6 +663,37 @@ export interface VendorWallet {
   bankIban: string | null;
   bankAccountHolder: string | null;
   bankAccountChangedAt: string | null;
+  // Yeni IBAN'a ödeme bu ana kadar kapalı (24 saat güvenlik beklemesi).
+  bankAccountCoolingOffUntil?: string | null;
+  minimumPayout?: string;
+  payoutPeriod?: VendorPayoutPeriodState;
+}
+
+// 15 günlük ödeme dönemi (ayın 1-15'i / 16-sonu, İstanbul): dönem başına tek
+// canlı ödeme; reddedilen talep dönemi kilitlemez.
+export interface VendorPayoutPeriodState {
+  periodKey: string;
+  periodLabel: string;
+  nextPeriodStartsAt: string;
+  livePayout: { id: number; amount: string; status: "pending" | "paid"; requestedAt: string; automatic: boolean } | null;
+  rejectedPayout: { id: number; amount: string; rejectionReason: string | null; processedAt: string | null } | null;
+  autoPayoutPossible: boolean;
+}
+
+// Satıcı panelinde salt okunur: mağazayı etkileyen aktif/yaklaşan kampanyalar.
+export interface VendorCampaign {
+  id: number;
+  name: string;
+  type: "percent" | "free_shipping";
+  scope: "all" | "category" | "vendor" | "product";
+  scopeLabel: string | null;
+  value: number;
+  minOrderAmount: number | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  fundedBy: "vendor" | "platform";
+  state: "active" | "upcoming";
+  activeProductCount: number;
 }
 
 export interface AdminCampaign {
@@ -603,8 +743,12 @@ export interface VendorEarning {
   createdAt: string;
   // bkz. mağaza denetimi VU-23: iade edildi, tutar bakiyeden düşüldü.
   refunded?: boolean;
+  // Brüt = kalem tutarı - satıcı finansmanlı kampanya indirimi.
   grossAmount?: string;
   commissionRate?: string | null;
+  commissionAmount?: string;
+  itemTotal?: string;
+  campaignDiscount?: string;
   // Escrow: pending = 14 günlük cayma süresinde, frozen = açık iade/şikâyet,
   // released = ödenebilir bakiyeye geçti.
   escrowState?: "pending" | "frozen" | "released" | "refunded";
@@ -699,10 +843,12 @@ export interface VendorPayout {
   processedAt: string | null;
   rejectionReason: string | null;
   transferReference: string | null;
-  // Dönemsel otomatik hakedişte "2026-12-A" gibi; satıcının elle talebinde null.
+  // Ödeme dönemi ("2026-12-A" gibi); 0090 öncesi elle taleplerde null.
   periodKey?: string | null;
   // Talep oluşurken mahsup edilen kesinti toplamı.
   deductedAmount?: string;
+  // true = zamanlayıcının oluşturduğu dönem hakedişi, false = satıcı talebi.
+  automatic?: boolean;
 }
 
 export interface AdminProfile {
@@ -736,7 +882,10 @@ export interface AdminVendorRow {
   fullName: string;
   phone: string | null;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
   status: "pending" | "active" | "suspended" | "banned";
   vendorType: "business" | "individual";
   isVerified: boolean;
@@ -975,6 +1124,9 @@ export interface PublicVendorProfile {
   // türetilmiş successRate gösteriliyordu.
   salesCount: number;
   answeredQuestionCount: number;
+  // Yalnız satıcının kendi önizlemesinde (mağaza henüz herkese açık değil).
+  ownerPreview?: boolean;
+  ownerPreviewStatus?: "pending" | "suspended";
 }
 
 export interface VendorPromoBanner {
@@ -1099,6 +1251,8 @@ export interface VendorRefund {
   productNameSnapshot: string;
   orderNumber: string;
   customerEmail?: string | null;
+  // Yönetici satıcı adına karar verdiyse gerekçesi.
+  adminNote?: string | null;
 }
 
 export interface PublicCollectionSummary {
@@ -1256,6 +1410,8 @@ export interface AdminProductRow {
   status: "draft" | "pending" | "active" | "inactive" | "rejected";
   viewCount: number;
   createdAt: string;
+  // Daha önce yayınlanmış ürün onay bekliyorsa: değişiklik sonrası yeniden inceleme.
+  firstPublishedAt?: string | null;
   vendorId: number;
   vendorStoreName: string;
   vendorSlug: string;
@@ -1289,6 +1445,8 @@ export interface AdminOrderRow {
   createdAt: string;
   customerName: string;
   customerEmail: string;
+  // Takılan PTT gönderisi var mı (satıcı denetimi I4).
+  pttAttention?: boolean;
 }
 
 export interface AdminOrderDetail extends AdminOrderRow {
@@ -1313,6 +1471,11 @@ export interface AdminOrderDetail extends AdminOrderRow {
     shippedAt: string | null;
     // bkz. satıcı denetimi VB-1/VB-5: PTT kayıt durumu (shipment yoksa null).
     shipmentProviderStatus: string | null;
+    // PTT'nin son hata/uyarı notu (ör. PTT_RETURNED: gönderi iade edildi).
+    shipmentProviderLastError?: string | null;
+    shipmentProviderLastErrorText?: string | null;
+    pttAttention?: boolean;
+    inPttPackage?: boolean;
     paidAmount?: string | null;
     campaignDiscount?: string;
     // Bu kaleme yazılmış satıcı kesintileri (geç kargo / aldatıcı satış cezası).
@@ -1512,6 +1675,24 @@ export interface AdminRefundRow {
   refundAmount: string;
 }
 
+// Ödeme sepeti v2: satıcının son kalemi iptal/iade olunca müşteriye iade
+// edilen kargo ücreti (bkz. API orders/shipping-refunds.repository.ts).
+export interface AdminShippingRefundRow {
+  id: number;
+  orderNumber: string;
+  vendorStoreName: string;
+  customerName: string;
+  amount: string;
+  paidAmount: string | null;
+  refundStatus: "pending" | "refunding" | "refunded";
+  refundRequestedAt: string | null;
+  refundedAmount: string | null;
+  providerRefundRef: string | null;
+  refundedAt: string | null;
+  // Gönderilecek (ya da gönderilmiş) kargo ücreti iadesi.
+  refundAmount: string;
+}
+
 export interface AdminOrphanedPayment {
   id: number;
   orderId: number | null;
@@ -1690,4 +1871,19 @@ export interface BulkImportRowResult {
   // sayılan eski fiyat).
   warnings?: string[];
   changes?: { basePrice: string; stock: number; sizes: string[]; category: string };
+  modelCode?: string;
+  imageErrors?: { color: string | null; slot: number; message: string }[];
+  trendyolPreview?: {
+    variants: {
+      size?: string;
+      color?: string;
+      barcode?: string;
+      supplierStockCode?: string;
+      stock: number;
+      priceOverride?: string;
+      sourceRow: number;
+      stockMissing: boolean;
+    }[];
+    images: { color: string | null; slot: number; source: string }[];
+  };
 }

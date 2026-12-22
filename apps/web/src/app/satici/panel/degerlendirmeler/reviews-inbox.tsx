@@ -239,7 +239,7 @@ export default function ReviewsInbox() {
                       <StarRating value={r.rating} />
                     </div>
                     {r.comment && <p style={{ fontSize: "0.9rem" }}>{r.comment}</p>}
-                    <div style={{ fontSize: 12, color: "var(--tx3)", marginTop: 4 }}>{new Date(r.createdAt).toLocaleDateString("tr-TR")}</div>
+                    <div style={{ fontSize: 12, color: "var(--tx3)", marginTop: 4 }}>{new Date(r.createdAt).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" })}</div>
 
                     {r.vendorReply ? (
                       <div style={{ marginTop: 10, background: "var(--s2)", borderRadius: 8, padding: 10 }}>

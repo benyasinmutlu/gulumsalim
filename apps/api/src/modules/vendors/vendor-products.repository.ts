@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, desc, eq, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, ne, sql, type SQL } from "drizzle-orm";
 import { db } from "../../db/client";
 import {
   channelListings,
@@ -14,7 +14,22 @@ import {
 import { outer } from "../../lib/sql-helpers";
 import { deleteProductSafely } from "../catalog/product-deletion.repository";
 import { adminTakedownSql } from "../catalog/product-moderation.repository";
-import { pgErrorInfo, variantIdentityKey } from "./vendor-products.rules";
+import { pgErrorInfo, productImageCap, variantIdentityKey } from "./vendor-products.rules";
+import { reReviewStatus, type ProductStatus, type VendorType } from "./vendor-products.review";
+
+type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type LockedProduct = typeof products.$inferSelect;
+
+// bkz. vendor-products.review.ts: bireysel satıcının görsel/video değişikliği
+// onaylanmış ürünü yeniden incelemeye düşürür. Ürün satırı kilitliyken
+// (FOR UPDATE) çağrılır; durum değişikliği medya değişikliğiyle aynı
+// transaction'da yazılır. Yeni durumu (ya da null) döndürür.
+async function applyMediaReReview(tx: DbTx, productId: number, currentStatus: ProductStatus, vendorType: VendorType | undefined) {
+  const status = reReviewStatus({ vendorType, currentStatus, reasons: ["images"] });
+  if (!status) return null;
+  await tx.update(products).set({ status, updatedAt: new Date() }).where(eq(products.id, productId));
+  return status;
+}
 
 // bkz. kullanıcı isteği: "satıcı panelinde ... ürünlerine kaç kişi baktı
 // ... favorideyse de göster" - viewCount zaten products tablosunda vardı
@@ -22,60 +37,192 @@ import { pgErrorInfo, variantIdentityKey } from "./vendor-products.rules";
 // ama satıcı panelinde hiç gösterilmiyordu; favoriteCount burada eklendi.
 // Sepet sayısı (cartCount) Redis'te tutulduğu için burada değil, route
 // katmanında ayrıca eklenir (bkz. vendor-products.routes.ts).
-export async function listVendorProducts(vendorId: number) {
+// Satıcı panelindeki ürün satırı. bkz. satıcı paneli denetimi I4: önceki liste
+// ucu her ürün için ~7 bağlı alt sorguyla TÜM ürünleri döndürüyordu; düzenleme
+// sayfası tek ürünü bulmak için bütün listeyi indiriyordu. Aynı sütun kümesi
+// artık sayfalı liste, tek ürün (GET /vendor/products/:id) ve eski (sayfasız)
+// liste tarafından paylaşılır. Postgres, ORDER BY + LIMIT varken pahalı
+// alt sorguları yalnız sayfaya giren satırlar için hesaplar.
+// Varyantı olan üründe stok = varyant toplamı, varyantsız üründe products.stock
+// (varyant yoksa SUM NULL döner ve COALESCE ürün stoğuna düşer).
+const totalStockSql = sql<number>`COALESCE((SELECT SUM(${productVariants.stock}) FROM ${productVariants} WHERE ${productVariants.productId} = ${outer(products.id)}), ${outer(products.stock)})`;
+const hasVariantsSql = sql<boolean>`EXISTS (SELECT 1 FROM ${productVariants} WHERE ${productVariants.productId} = ${outer(products.id)})`;
+const primaryImageSql = sql<string | null>`(SELECT ${productImages.url} FROM ${productImages} WHERE ${productImages.productId} = ${outer(products.id)} AND ${productImages.isDefectPhoto} = false ORDER BY ${productImages.isPrimary} DESC, ${productImages.sortOrder} ASC, ${productImages.id} ASC LIMIT 1)`;
+
+function vendorProductColumns() {
+  return {
+    id: products.id,
+    vendorId: products.vendorId,
+    categoryId: products.categoryId,
+    name: products.name,
+    slug: products.slug,
+    description: products.description,
+    attributes: products.attributes,
+    brand: products.brand,
+    trendyolModelCode: products.trendyolModelCode,
+    basePrice: products.basePrice,
+    compareAtPrice: products.compareAtPrice,
+    videoUrl: products.videoUrl,
+    videoAiGenerated: products.videoAiGenerated,
+    freeShipping: products.freeShipping,
+    isSecondHand: products.isSecondHand,
+    condition: products.condition,
+    hasDefect: products.hasDefect,
+    defectDescription: products.defectDescription,
+    defectPhotoUrl: sql<string | null>`(SELECT ${productImages.url} FROM ${productImages} WHERE ${productImages.productId} = ${outer(products.id)} AND ${productImages.isDefectPhoto} = true ORDER BY ${productImages.id} LIMIT 1)`,
+    status: products.status,
+    rejectionReason: products.rejectionReason,
+    packageUnits: products.packageUnits,
+    // bkz. satıcı paneli denetimi I7: "Paket başına parça" kilidi bu alana
+    // bakıyor ama liste hiç döndürmüyordu (alan hep undefined -> hep kilitli).
+    firstPublishedAt: products.firstPublishedAt,
+    sizeChart: products.sizeChart,
+    viewCount: products.viewCount,
+    createdAt: products.createdAt,
+    updatedAt: products.updatedAt,
+    favoriteCount: sql<number>`(SELECT COUNT(*) FROM ${productFavorites} WHERE ${productFavorites.productId} = ${outer(products.id)})`.mapWith(Number),
+    totalStock: totalStockSql.mapWith(Number),
+    hasVariants: hasVariantsSql,
+    primaryImageUrl: primaryImageSql,
+    underAdminTakedown: sql<boolean>`(CASE WHEN ${outer(products.status)} IN ('inactive', 'rejected') THEN ${adminTakedownSql(outer(products.id))} ELSE false END)`,
+    weightGrams: products.weightGrams,
+    widthCm: products.widthCm,
+    heightCm: products.heightCm,
+    lengthCm: products.lengthCm,
+  };
+}
+
+// bkz. satıcı paneli denetimi I4: tek ürünün panel görünümü (düzenleme sayfası).
+export async function getVendorProductDetail(vendorId: number, productId: number) {
+  const [row] = await db
+    .select(vendorProductColumns())
+    .from(products)
+    .where(and(eq(products.id, productId), eq(products.vendorId, vendorId)))
+    .limit(1);
+  return row ?? null;
+}
+
+export const VENDOR_PRODUCT_STATUSES = ["draft", "pending", "active", "inactive", "rejected"] as const;
+export type VendorProductStatusFilter = (typeof VENDOR_PRODUCT_STATUSES)[number];
+// Panel ve gösterge panelindeki "Azalan stok" tanımı: yayındaki, 5 ve altı stok.
+export const LOW_STOCK_THRESHOLD = 5;
+
+export interface VendorProductPageQuery {
+  search?: string;
+  status?: VendorProductStatusFilter;
+  stock?: "in_stock" | "low" | "out_of_stock";
+  sort: "newest" | "oldest" | "updated" | "price_asc" | "price_desc" | "stock_asc" | "stock_desc" | "name";
+  page: number;
+  pageSize: number;
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+// Arama Türkçe harflerden bağımsız ve veritabanı yerel ayarından (C/UTF-8)
+// bağımsız çalışsın: iki taraf da aynı ASCII katlamasından geçer ("Şal" ~ "sal").
+const TURKISH_FROM = "ÇĞİIÖŞÜçğıöşü";
+const TURKISH_TO = "cgiiosucgiosu";
+export function foldSearchText(value: string): string {
+  let folded = "";
+  for (const char of value) {
+    const index = TURKISH_FROM.indexOf(char);
+    folded += index >= 0 ? TURKISH_TO[index] : char;
+  }
+  return folded.toLowerCase();
+}
+function foldedColumn(column: SQL | typeof products.name) {
+  return sql`lower(translate(coalesce(${column}, ''), ${TURKISH_FROM}, ${TURKISH_TO}))`;
+}
+
+function vendorProductFilter(vendorId: number, query: Pick<VendorProductPageQuery, "search" | "stock">): SQL[] {
+  const conditions: SQL[] = [eq(products.vendorId, vendorId)];
+  const search = query.search?.trim();
+  if (search) {
+    const pattern = `%${escapeLike(foldSearchText(search))}%`;
+    const numericId = /^\d{1,15}$/.test(search) ? Number(search) : null;
+    const textMatch = sql`(${foldedColumn(products.name)} LIKE ${pattern} OR ${foldedColumn(sql`${products.brand}`)} LIKE ${pattern} OR ${foldedColumn(sql`${products.trendyolModelCode}`)} LIKE ${pattern})`;
+    conditions.push(numericId !== null ? sql`(${textMatch} OR ${products.id} = ${numericId})` : textMatch);
+  }
+  if (query.stock === "out_of_stock") conditions.push(sql`${totalStockSql} = 0`);
+  if (query.stock === "in_stock") conditions.push(sql`${totalStockSql} > 0`);
+  if (query.stock === "low") conditions.push(sql`${products.status} = 'active' AND ${totalStockSql} <= ${LOW_STOCK_THRESHOLD}`);
+  return conditions;
+}
+
+function vendorProductOrder(sort: VendorProductPageQuery["sort"]): SQL[] {
+  switch (sort) {
+    case "oldest":
+      return [asc(products.createdAt), asc(products.id)];
+    case "updated":
+      return [desc(products.updatedAt), desc(products.id)];
+    case "price_asc":
+      return [asc(products.basePrice), desc(products.id)];
+    case "price_desc":
+      return [desc(products.basePrice), desc(products.id)];
+    case "stock_asc":
+      return [sql`${totalStockSql} ASC`, desc(products.id)];
+    case "stock_desc":
+      return [sql`${totalStockSql} DESC`, desc(products.id)];
+    case "name":
+      return [asc(products.name), asc(products.id)];
+    default:
+      return [desc(products.createdAt), desc(products.id)];
+  }
+}
+
+// bkz. satıcı paneli denetimi I4: sayfalı, aranabilir, duruma göre süzülebilir
+// ürün listesi. `counts` durum sekmeleri için (arama/stok süzgeci uygulanmış,
+// durum süzgeci uygulanmamış) - gösterge panelindeki taslak sayısı da buradan.
+export async function listVendorProductsPage(vendorId: number, query: VendorProductPageQuery) {
+  const base = vendorProductFilter(vendorId, query);
+  const where = and(...base, ...(query.status ? [eq(products.status, query.status)] : []));
+  const [items, countRows] = await Promise.all([
+    db
+      .select(vendorProductColumns())
+      .from(products)
+      .where(where)
+      .orderBy(...vendorProductOrder(query.sort))
+      .limit(query.pageSize)
+      .offset((query.page - 1) * query.pageSize),
+    db
+      .select({ status: products.status, count: sql<number>`count(*)`.mapWith(Number) })
+      .from(products)
+      .where(and(...base))
+      .groupBy(products.status),
+  ]);
+  const counts = Object.fromEntries(VENDOR_PRODUCT_STATUSES.map((status) => [status, 0])) as Record<VendorProductStatusFilter, number>;
+  for (const row of countRows) counts[row.status as VendorProductStatusFilter] = row.count;
+  const all = Object.values(counts).reduce((sum, value) => sum + value, 0);
+  const total = query.status ? counts[query.status] : all;
+  return { items, total, page: query.page, pageSize: query.pageSize, counts: { ...counts, all } };
+}
+
+// bkz. satıcı paneli denetimi I4: kanal eşleme ve koleksiyon ekranlarındaki
+// açılır listeler için hafif ürün listesi (alt sorgu yalnız varyant var mı).
+export async function listVendorProductPicker(vendorId: number, options: { search?: string; limit: number; ids?: number[] }) {
+  const conditions = vendorProductFilter(vendorId, { search: options.search });
+  if (options.ids?.length) conditions.push(inArray(products.id, options.ids));
   return db
     .select({
       id: products.id,
-      vendorId: products.vendorId,
-      categoryId: products.categoryId,
       name: products.name,
-      slug: products.slug,
-      description: products.description,
-      attributes: products.attributes,
-      brand: products.brand,
-      basePrice: products.basePrice,
-      compareAtPrice: products.compareAtPrice,
-      videoUrl: products.videoUrl,
-      videoAiGenerated: products.videoAiGenerated,
-      freeShipping: products.freeShipping,
-      isSecondHand: products.isSecondHand,
-      condition: products.condition,
-      hasDefect: products.hasDefect,
-      defectDescription: products.defectDescription,
-      defectPhotoUrl: sql<string | null>`(SELECT ${productImages.url} FROM ${productImages} WHERE ${productImages.productId} = ${outer(products.id)} AND ${productImages.isDefectPhoto} = true LIMIT 1)`,
       status: products.status,
-      rejectionReason: products.rejectionReason,
-      packageUnits: products.packageUnits,
-      viewCount: products.viewCount,
-      createdAt: products.createdAt,
-      updatedAt: products.updatedAt,
-      favoriteCount: sql<number>`(SELECT COUNT(*) FROM ${productFavorites} WHERE ${productFavorites.productId} = ${outer(products.id)})`.mapWith(
-        Number,
-      ),
-      // bkz. kullanıcı isteği: "ürünleri düzenleyebilmeli stok durumunu
-      // görsel başlık vs vs" - liste ekranında hiç stok/görsel yoktu, her
-      // ürünü tek tek açmadan durumu görmek imkansızdı.
-      // bkz. kullanıcı isteği (2026-08-03): "kurumsal satıcıların stokları
-      // zorunlu olarak girilmeli bireysel satıcıların ise ... stoğu 1
-      // olacak" - varyantı olan üründe stok hâlâ variant toplamı, varyantsız
-      // üründe artık products.stock (eskiden bu durumda stok kavramı hiç
-      // yoktu, bkz. eski yorum aşağıda).
-      totalStock: sql<number>`(CASE WHEN EXISTS (SELECT 1 FROM ${productVariants} WHERE ${productVariants.productId} = ${outer(products.id)}) THEN (SELECT COALESCE(SUM(${productVariants.stock}), 0) FROM ${productVariants} WHERE ${productVariants.productId} = ${outer(products.id)}) ELSE ${outer(products.stock)} END)`.mapWith(
-        Number,
-      ),
-      hasVariants: sql<boolean>`EXISTS (SELECT 1 FROM ${productVariants} WHERE ${productVariants.productId} = ${outer(products.id)})`,
-      primaryImageUrl: sql<string | null>`(SELECT ${productImages.url} FROM ${productImages} WHERE ${productImages.productId} = ${outer(products.id)} ORDER BY ${productImages.isPrimary} DESC, ${productImages.sortOrder} ASC LIMIT 1)`,
-      // bkz. listeleme denetimi PL-6: admin "Pasife Al"/"Reddet" kararı altındaki
-      // ürünü panel ayırt edebilsin ("Aktif Et" yerine "Onaya Gönder" göstersin).
-      // Alt sorgu yalnız pasif/reddedilmiş satırlarda çalışır (CASE kısa devre).
-      underAdminTakedown: sql<boolean>`(CASE WHEN ${outer(products.status)} IN ('inactive', 'rejected') THEN ${adminTakedownSql(outer(products.id))} ELSE false END)`,
-      // Düzenleme formu bu alanları liste yanıtından okuyor ama liste hiç
-      // döndürmüyordu - kayıtlı kargo ölçüleri formda hep boş görünüyordu.
-      weightGrams: products.weightGrams,
-      widthCm: products.widthCm,
-      heightCm: products.heightCm,
-      lengthCm: products.lengthCm,
+      hasVariants: hasVariantsSql,
+      primaryImageUrl: primaryImageSql,
     })
+    .from(products)
+    .where(and(...conditions))
+    .orderBy(desc(products.createdAt), desc(products.id))
+    .limit(options.limit);
+}
+
+// Eski (sayfasız) liste: yalnız sayfa parametresi göndermeyen, dağıtımdan önce
+// açılmış eski panel sekmeleri için korunur. Panel artık sayfalı uçları kullanır.
+export async function listVendorProducts(vendorId: number) {
+  return db
+    .select(vendorProductColumns())
     .from(products)
     .where(eq(products.vendorId, vendorId))
     .orderBy(desc(products.createdAt));
@@ -126,13 +273,15 @@ interface ProductWriteInput {
   videoUrl?: string | null;
   videoAiGenerated?: boolean;
   stock?: number;
-  sizeChart?: ProductSizeChartInput;
+  // null = beden tablosunu kaldır (bkz. satıcı paneli denetimi M8).
+  sizeChart?: ProductSizeChartInput | null;
   packageUnits?: number;
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10) - bkz. catalog.ts yorumu.
-  weightGrams?: number;
-  widthCm?: string;
-  heightCm?: string;
-  lengthCm?: string;
+  // null = alanı temizle (bkz. satıcı paneli denetimi M8).
+  weightGrams?: number | null;
+  widthCm?: string | null;
+  heightCm?: string | null;
+  lengthCm?: string | null;
 }
 
 interface ProductCreateInput {
@@ -158,6 +307,7 @@ interface ProductCreateInput {
   // Ürün-zeka yakın-kopya parmak izi (product-intelligence/dedupe). Kopya
   // tespiti için insert'te saklanır; opsiyonel (eski akışlar boş bırakabilir).
   fingerprint?: string;
+  trendyolModelCode?: string;
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10) - bkz. catalog.ts yorumu.
   weightGrams?: number;
   widthCm?: string;
@@ -191,6 +341,34 @@ export async function updateVendorProduct(vendorId: number, productId: number, d
   return row ?? null;
 }
 
+// bkz. vendor-products.review.ts: bireysel satıcı düzenlemesi. Ürün satırı
+// kilitlenir, yeniden inceleme kararı KİLİTLİ (güncel) satıra göre verilir ve
+// değişiklikle aynı UPDATE'te yazılır - karar ile yazma arasında admin onayı
+// ya da başka bir düzenleme araya giremez. `decide` null dönerse durum,
+// istekteki (data.status) ya da mevcut değer olarak kalır.
+export async function updateVendorProductWithReview(
+  vendorId: number,
+  productId: number,
+  data: ProductWriteInput,
+  decide: (locked: LockedProduct) => "pending" | "draft" | null,
+) {
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(products)
+      .where(and(eq(products.id, productId), eq(products.vendorId, vendorId)))
+      .for("update");
+    if (!locked) return null;
+    const reReviewStatus = decide(locked);
+    const [row] = await tx
+      .update(products)
+      .set({ ...data, ...(reReviewStatus ? { status: reReviewStatus } : {}), updatedAt: new Date() })
+      .where(eq(products.id, productId))
+      .returning();
+    return row ? { product: row, reReviewStatus } : null;
+  });
+}
+
 // bkz. olay: 2026-08-02 "ürün sil diyorum silmiyor" - önceki halde bu sadece
 // düz bir DELETE'ti; product_images/product_variants/product_reviews/
 // product_questions/product_favorites/collection_products/
@@ -217,7 +395,8 @@ export async function deleteVendorProduct(
 }
 
 export async function listProductImages(productId: number) {
-  return db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder, productImages.id);
+  const rows = await db.select().from(productImages).where(eq(productImages.productId, productId)).orderBy(productImages.sortOrder, productImages.id);
+  return rows.map(({ marketplaceVariantColor, ...image }) => ({ ...image, variantColor: marketplaceVariantColor }));
 }
 
 export async function reorderVendorProductImages(vendorId: number, productId: number, imageIds: number[]) {
@@ -255,29 +434,47 @@ export async function insertProductImage(
   return row;
 }
 
-export const MAX_PRODUCT_IMAGES = 8;
+// Sınırlar vendor-products.rules.ts'de (galeri 8, kusur fotoğrafı 3 - ayrı ayrı).
+export { MAX_DEFECT_PHOTOS, MAX_PRODUCT_IMAGES, productImageCap } from "./vendor-products.rules";
 
 // bkz. listeleme denetimi PL-26: görsel sayısı sınırı ürün satırı kilidi
 // altında sayılır ve eklenir. Eskiden sayım dosya kaydedildikten sonra,
 // kilitsiz yapılıyordu; eşzamanlı yüklemeler ikisi de "7 görsel var" görüp
 // sınırı aşabiliyordu. Aynı ürüne gelen yüklemeler bu transaction'da sıraya
 // girer. Sınır doluysa null döner (çağıran kaydettiği dosyayı siler).
-export async function insertProductImageWithinCap(productId: number, url: string, isDefectPhoto = false, cap = MAX_PRODUCT_IMAGES) {
+// bkz. vendor-products.review.ts: vendorType verilirse bireysel satıcının
+// onaylanmış ürünü, görselle aynı transaction'da yeniden incelemeye düşer.
+export async function insertProductImageWithinCap(
+  productId: number,
+  url: string,
+  isDefectPhoto = false,
+  options: { cap?: number; vendorType?: VendorType } = {},
+) {
+  const cap = options.cap ?? productImageCap(isDefectPhoto);
   return db.transaction(async (tx) => {
-    const [locked] = await tx.select({ id: products.id }).from(products).where(eq(products.id, productId)).for("update");
+    const [locked] = await tx.select({ id: products.id, status: products.status }).from(products).where(eq(products.id, productId)).for("update");
     if (!locked) return null;
+    // Sınır ve sıra yalnız aynı türdeki (galeri ya da kusur) fotoğraflara göre.
     const [counted] = await tx
-      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .select({
+        count: sql<number>`count(*)`.mapWith(Number),
+        nextSort: sql<number>`COALESCE(MAX(${productImages.sortOrder}) + 1, 0)`.mapWith(Number),
+        hasPrimary: sql<boolean>`COALESCE(BOOL_OR(${productImages.isPrimary}), false)`,
+      })
       .from(productImages)
-      .where(eq(productImages.productId, productId));
+      .where(and(eq(productImages.productId, productId), eq(productImages.isDefectPhoto, isDefectPhoto)));
     const existing = counted?.count ?? 0;
     if (existing >= cap) return null;
+    // Kusur fotoğrafı hiçbir zaman vitrin (kart) görseli olmaz (bkz. PL-22);
+    // önceden ürünün ilk yüklenen fotoğrafı kusur fotoğrafıysa kapak oluyordu.
+    const isPrimary = !isDefectPhoto && !counted?.hasPrimary;
     const [row] = await tx
       .insert(productImages)
-      .values({ productId, url, isPrimary: existing === 0, sortOrder: existing, isDefectPhoto })
+      .values({ productId, url, isPrimary, sortOrder: counted?.nextSort ?? 0, isDefectPhoto })
       .returning();
     if (!row) throw new Error("Görsel kaydedilemedi");
-    return row;
+    const reReviewStatus = await applyMediaReReview(tx, productId, locked.status, options.vendorType);
+    return { ...row, reReviewStatus };
   });
 }
 
@@ -303,8 +500,58 @@ export async function findProductImageOwnedByVendor(vendorId: number, imageId: n
   return row ?? null;
 }
 
-export async function deleteProductImageById(imageId: number) {
-  await db.delete(productImages).where(eq(productImages.id, imageId));
+// bkz. vendor-products.review.ts: görsel silme de denetlenen bir değişiklik -
+// bireysel satıcıda ürün satırı kilitlenip silmeyle aynı transaction'da
+// yeniden incelemeye düşer. Yeni durumu (ya da null) döndürür.
+// bkz. satıcı paneli denetimi M2: kapak (vitrin) fotoğrafı silinince ürün
+// kapaksız kalıyordu - sıradaki genel fotoğraf aynı transaction'da kapak olur.
+async function promoteNextPrimaryImage(tx: DbTx, productId: number) {
+  const [next] = await tx
+    .select({ id: productImages.id })
+    .from(productImages)
+    .where(and(eq(productImages.productId, productId), eq(productImages.isDefectPhoto, false)))
+    .orderBy(asc(productImages.sortOrder), asc(productImages.id))
+    .limit(1);
+  if (next) await tx.update(productImages).set({ isPrimary: true }).where(eq(productImages.id, next.id));
+}
+
+export async function deleteProductImageById(imageId: number, options: { productId?: number; vendorType?: VendorType } = {}) {
+  return db.transaction(async (tx) => {
+    const productId = options.productId;
+    const [locked] = productId !== undefined
+      ? await tx.select({ status: products.status }).from(products).where(eq(products.id, productId)).for("update")
+      : [];
+    const deleted = await tx
+      .delete(productImages)
+      .where(productId !== undefined ? and(eq(productImages.id, imageId), eq(productImages.productId, productId)) : eq(productImages.id, imageId))
+      .returning({ productId: productImages.productId, isPrimary: productImages.isPrimary, isDefectPhoto: productImages.isDefectPhoto });
+    const removed = deleted[0];
+    if (!removed) return null;
+    if (removed.isPrimary && !removed.isDefectPhoto) await promoteNextPrimaryImage(tx, removed.productId);
+    if (!locked || productId === undefined || options.vendorType !== "individual") return null;
+    return applyMediaReReview(tx, productId, locked.status, options.vendorType);
+  });
+}
+
+// bkz. vendor-products.review.ts: satıcının yüklediği yeni video da denetlenen
+// içerik. Video adresi ve (bireysel satıcıda) yeniden inceleme durumu tek
+// transaction'da yazılır.
+export async function setVendorProductVideo(vendorId: number, productId: number, videoUrl: string, vendorType: VendorType | undefined) {
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ status: products.status })
+      .from(products)
+      .where(and(eq(products.id, productId), eq(products.vendorId, vendorId)))
+      .for("update");
+    if (!locked) return null;
+    const status = reReviewStatus({ vendorType, currentStatus: locked.status, reasons: ["video"] });
+    const [row] = await tx
+      .update(products)
+      .set({ videoUrl, videoAiGenerated: false, ...(status ? { status } : {}), updatedAt: new Date() })
+      .where(eq(products.id, productId))
+      .returning();
+    return row ? { product: row, reReviewStatus: status } : null;
+  });
 }
 
 // bkz. kullanıcı isteği: "burda ürünleri düzenleyebilmeli ... görsel" -
@@ -314,7 +561,8 @@ export async function deleteProductImageById(imageId: number) {
 export async function setPrimaryProductImage(productId: number, imageId: number) {
   return db.transaction(async (tx) => {
     await tx.update(productImages).set({ isPrimary: false }).where(eq(productImages.productId, productId));
-    await tx.update(productImages).set({ isPrimary: true }).where(eq(productImages.id, imageId));
+    await tx.update(productImages).set({ isPrimary: true })
+      .where(and(eq(productImages.id, imageId), eq(productImages.productId, productId), eq(productImages.isDefectPhoto, false)));
   });
 }
 
@@ -324,6 +572,8 @@ export async function listProductVariants(productId: number) {
 
 interface VariantWriteInput {
   sku?: string;
+  barcode?: string;
+  supplierStockCode?: string;
   size?: string;
   color?: string;
   priceOverride?: string;
@@ -369,13 +619,26 @@ export async function insertVendorProductWithVariants(
   vendorId: number,
   data: ProductCreateInput,
   variants: VariantWriteInput[],
+  deduplicate = false,
+  images: { url: string; variantColor: string | null; sortOrder: number }[] = [],
 ) {
   return db.transaction(async (tx) => {
+    if (deduplicate && data.fingerprint) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${data.fingerprint}, 0))`);
+      const [existing] = await tx.select({ id: products.id }).from(products)
+        .where(and(eq(products.vendorId, vendorId), eq(products.fingerprint, data.fingerprint))).limit(1);
+      if (existing) return null;
+    }
     const [product] = await tx.insert(products).values({ ...data, vendorId }).returning();
     if (!product) throw new Error("Ürün oluşturulamadı");
     for (const variant of variants) {
       const sku = variant.sku?.trim() || generateVariantSku(product.id, variant.size, variant.color);
       await tx.insert(productVariants).values({ ...variant, sku, productId: product.id });
+    }
+    if (images.length > 0) {
+      await tx.insert(productImages).values(images.map(({ variantColor, ...image }, index) => ({
+        ...image, marketplaceVariantColor: variantColor, productId: product.id, isPrimary: index === 0,
+      })));
     }
     return product;
   });
@@ -485,7 +748,15 @@ export async function findVariantOwnedByVendor(vendorId: number, variantId: numb
   return row ?? null;
 }
 
-export async function updateProductVariant(variantId: number, data: Partial<Omit<VariantWriteInput, "priceOverride">> & { priceOverride?: string | null }) {
+type VariantPatchInput = Partial<Omit<VariantWriteInput, "priceOverride" | "weightGrams" | "widthCm" | "heightCm" | "lengthCm">> & {
+  priceOverride?: string | null;
+  weightGrams?: number | null;
+  widthCm?: string | null;
+  heightCm?: string | null;
+  lengthCm?: string | null;
+};
+
+export async function updateProductVariant(variantId: number, data: VariantPatchInput) {
   // Beden/renk değişmiyorsa kopya kontrolü ve kilit gerekmez (stok güncellemesi sık).
   if (data.size === undefined && data.color === undefined) {
     const [row] = await db.update(productVariants).set(data).where(eq(productVariants.id, variantId)).returning();

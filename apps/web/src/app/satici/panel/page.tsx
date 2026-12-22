@@ -1,7 +1,7 @@
 import ContinueListing from "./continue-listing";
 import Link from "next/link";
 import { apiFetchJson } from "@/lib/api";
-import type { VendorDashboardData, VendorProfile, VendorProduct } from "@/lib/types";
+import type { VendorDashboardData, VendorOrderCounts, VendorProfile, VendorProductPage } from "@/lib/types";
 import { OrderStatusPieChart, SalesLineChart } from "@/components/dashboard-charts";
 import PeriodChangeBadge from "@/components/period-change-badge";
 
@@ -42,15 +42,20 @@ async function getDashboard(): Promise<VendorDashboardData | null> {
 // istatistikleri, düşük stok uyarısı, hızlı erişim, son siparişler)
 // hiç yoktu.
 export default async function VendorDashboardPage() {
-  const [dashboard, profile, products, unread] = await Promise.all([
+  const [dashboard, profile, products, unread, orderCounts] = await Promise.all([
     getDashboard(),
     apiFetchJson<VendorProfile>("/vendor/auth/me").catch(() => null),
-    apiFetchJson<VendorProduct[]>("/vendor/products").catch(() => null),
+    // bkz. satıcı paneli denetimi I4: tüm ürünleri indirmek yerine yalnız en
+    // son güncellenen taslak + taslak sayısı.
+    apiFetchJson<VendorProductPage>("/vendor/products?status=draft&sort=updated&page=1&pageSize=1").catch(() => null),
     apiFetchJson<{ messages: number }>("/vendor/unread-summary").catch(() => null),
+    // Gönderim bekleyen (beklemede + hazırlanıyor) ve iade talebi sayıları.
+    apiFetchJson<VendorOrderCounts>("/vendor/orders/summary").catch(() => null),
   ]);
 
   const { stats, recentOrders, salesTimeSeries, orderStatusBreakdown, periodComparison } = dashboard ?? EMPTY;
-  const drafts = products?.filter((p) => p.status === "draft").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const latestDraftId = products?.items[0]?.id;
+  const draftCount = products?.total;
   const individual = profile?.vendorType === "individual";
 
   // bkz. kullanıcı isteği: "vergi/tckn no'su email'i telefon no'su adresi
@@ -72,10 +77,14 @@ export default async function VendorDashboardPage() {
         <div className="card-body">
           <div className="vendor-work-actions">
             <Link href="/satici/panel/urunler/yeni" className="btn btn-pr">{individual ? "Ürün Sat" : "Ürün ekle"}</Link>
-            {individual && profile && <ContinueListing vendorId={profile.id} draftId={drafts?.[0]?.id} />}
+            {individual && profile && <ContinueListing vendorId={profile.id} draftId={latestDraftId} />}
           </div>
           <div className="vendor-work-links">
-            <Link href="/satici/panel/siparisler?status=processing">Gönderim bekleyen siparişler</Link>
+            {/* Beklemede + hazırlanıyor (eskiden yalnız "hazırlanıyor" süzülüyordu). */}
+            <Link href="/satici/panel/siparisler?status=open">Gönderim bekleyen siparişler{orderCounts ? ` · ${orderCounts.open}` : ""}</Link>
+            {orderCounts && orderCounts.refundRequests > 0 && (
+              <Link href="/satici/panel/siparisler?status=refund_requests">İade talepleri · {orderCounts.refundRequests} yanıt bekliyor</Link>
+            )}
             <Link href="/satici/panel/mesajlar">Mesajlar{unread && unread.messages > 0 ? ` · ${unread.messages} okunmamış` : ""}</Link>
             {individual && <>
               <Link href="/satici/panel/urunler?status=active">Yayındaki ürünlerim</Link>
@@ -85,7 +94,7 @@ export default async function VendorDashboardPage() {
               <Link href="/yardim">Yardım ve destek</Link>
             </>}
             {!individual && <Link href="/satici/panel/urunler?stock=low">Azalan stok{dashboard ? ` · ${stats.lowStockCount}` : ""}</Link>}
-            <Link href="/satici/panel/urunler?status=draft">Taslaklar{drafts ? ` · ${drafts.length}` : ""}</Link>
+            <Link href="/satici/panel/urunler?status=draft">Taslaklar{draftCount !== undefined ? ` · ${draftCount}` : ""}</Link>
           </div>
           {(!dashboard || !products || !unread) && <p role="alert">Bazı panel bilgileri yüklenemedi. Sayfayı yenileyip tekrar deneyin.</p>}
         </div>
@@ -191,7 +200,9 @@ export default async function VendorDashboardPage() {
         </Link>
       </div>
 
-      <div className="row2" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 20, marginBottom: 20 }}>
+      {/* Sütunlar satici.css .dash-chart-row'da: satır içi gridTemplateColumns
+          telefondaki tek sütun kuralını eziyordu (grafikler taşıyordu). */}
+      <div className="row2 dash-chart-row">
         <div className="card" style={{ minWidth: 0 }}>
           <div className="ch">
             <h3><i className="fas fa-chart-line" /> Son 30 Gün Satış</h3>
@@ -240,7 +251,7 @@ export default async function VendorDashboardPage() {
                     <td data-label="Ürün">{o.productNameSnapshot}</td>
                     <td data-label="Tutar">{tl(o.total)}</td>
                     <td data-label="Durum">{STATUS_LABEL[o.vendorStatus] ?? o.vendorStatus}</td>
-                    <td data-label="Tarih" style={{ fontSize: "0.85rem" }}>{new Date(o.createdAt).toLocaleDateString("tr-TR")}</td>
+                    <td data-label="Tarih" style={{ fontSize: "0.85rem" }}>{new Date(o.createdAt).toLocaleDateString("tr-TR", { timeZone: "Europe/Istanbul" })}</td>
                   </tr>
                 ))}
               </tbody>

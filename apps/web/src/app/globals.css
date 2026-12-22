@@ -6034,6 +6034,10 @@ textarea.form-control {
     margin-top: 6px;
 }
 
+.order-item-confirm-delivery {
+    margin-top: 6px;
+}
+
 .order-detail-refund-deadline {
     font-size: 12.5px;
     color: var(--muted, #6b6b6b);
@@ -8753,26 +8757,91 @@ a.detail-vendor:hover{border-color:var(--color-primary);box-shadow:0 6px 20px rg
 
 }
 
-/* ==== Sanal Deneme (Virtual Try-On) ==== */
-.btn-tryon{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:12px;font-weight:600;font-size:14px;cursor:pointer;border:1.5px solid var(--color-primary,#24201c);color:var(--color-primary,#24201c);background:transparent;transition:.2s}
+/* ==== Üzerimde Dene (sanal deneme) - bkz. components/virtual-tryon-dialog.tsx ==== */
+.btn-tryon{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:10px 18px;border-radius:12px;font-weight:600;font-size:14px;cursor:pointer;border:1.5px solid var(--color-primary,#24201c);color:var(--color-primary,#24201c);background:transparent;transition:.2s}
 .btn-tryon:hover{background:var(--color-primary,#24201c);color:#fff}
-.tryon-backdrop{position:fixed;inset:0;background:rgba(20,16,30,.55);z-index:2000;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(4px)}
-.tryon-modal{background:#fff;border-radius:20px;width:min(560px,100%);max-height:92vh;overflow:auto;box-shadow:0 24px 70px rgba(0,0,0,.4)}
-.tryon-head{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid #eee}
-.tryon-close{width:34px;height:34px;border-radius:10px;border:none;background:#f2efe9;cursor:pointer}
-/* bkz. denetim raporu madde 13: kısa onboarding/gizlilik adımı */
-.tryon-onboarding{display:flex;flex-direction:column;gap:8px;padding:16px 20px 0}
-.tryon-onboarding p{display:flex;align-items:flex-start;gap:8px;margin:0;font-size:13px;color:#555;line-height:1.4}
-.tryon-onboarding i{color:var(--color-primary,#24201c);margin-top:2px;flex-shrink:0}
-.tryon-upload{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:48px 20px;margin:20px;border:2px dashed #d9d2e6;border-radius:16px;cursor:pointer;text-align:center}
-.tryon-upload i{font-size:32px;color:var(--color-primary,#24201c)}
-.tryon-upload small{color:#888;font-size:12px}
-.tryon-body{padding:16px 20px 20px}
-.tryon-stage{position:relative;display:flex;justify-content:center}
-.tryon-canvas{width:100%;max-width:440px;border-radius:14px;background:#f2efe9;cursor:grab;touch-action:none}
+.tryon-backdrop{position:fixed;inset:0;z-index:2000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(20,16,30,.55);backdrop-filter:blur(4px);overscroll-behavior:contain}
+.tryon-modal{display:flex;flex-direction:column;width:min(560px,100%);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);background:var(--color-surface,#fff);color:var(--color-text,#19181b);border-radius:20px;box-shadow:0 24px 70px rgba(0,0,0,.4);overflow:hidden;outline:none}
+.tryon-modal.has-photo{width:min(940px,100%)}
+.tryon-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px 12px 20px;border-bottom:1px solid var(--color-border-light,#eee)}
+.tryon-head strong{display:flex;align-items:center;gap:8px;min-width:0;font-size:15px;white-space:nowrap}
+.tryon-head-name{overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--color-text-muted,#666)}
+.tryon-close{flex:none;width:40px;height:40px;border-radius:12px;border:none;background:var(--color-bg-alt,#f2efe9);color:inherit;font-size:16px;cursor:pointer}
+.tryon-intro{padding:20px;overflow:auto;overscroll-behavior:contain}
+.tryon-drop{display:flex;flex-direction:column;align-items:center;gap:10px;padding:32px 20px;border:2px dashed var(--color-border-strong,#a3a3a3);border-radius:16px;text-align:center;transition:border-color .15s,background .15s}
+.tryon-drop.is-over{border-color:var(--color-primary,#24201c);background:var(--color-bg-alt,#f6f6f6)}
+.tryon-drop-icon{font-size:40px;color:var(--color-primary,#24201c)}
+.tryon-drop-title{margin:0;font-size:17px;font-weight:600}
+.tryon-drop-sub{margin:0;max-width:38ch;font-size:13px;line-height:1.5;color:var(--color-text-muted,#666)}
+.tryon-drop-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:6px}
+.tryon-drop-hint{margin:0;font-size:12px;color:var(--color-text-muted,#666)}
+.tryon-tips{display:grid;gap:10px;margin:16px 0 0;padding:0;list-style:none}
+.tryon-tips li{display:flex;gap:10px;font-size:13px;line-height:1.45;color:var(--color-text-muted,#666)}
+.tryon-tips i{flex:none;width:18px;margin-top:2px;text-align:center;color:var(--color-primary,#24201c)}
+.tryon-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:12px;border:1.5px solid var(--color-border-strong,#a3a3a3);background:var(--color-surface,#fff);color:var(--color-text,#19181b);font-family:inherit;font-size:14px;font-weight:600;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.tryon-btn:hover:not(:disabled){border-color:var(--color-primary,#24201c)}
+.tryon-btn.is-primary{background:var(--color-primary,#24201c);border-color:var(--color-primary,#24201c);color:#fff}
+.tryon-btn[aria-pressed="true"]{background:var(--color-bg-alt,#f6f6f6);border-color:var(--color-primary,#24201c)}
+.tryon-btn:disabled{opacity:.45;cursor:default}
+.tryon-link{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 2px;border:none;background:none;color:var(--color-text,#19181b);font-family:inherit;font-size:13px;font-weight:500;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.tryon-link:disabled{opacity:.45;cursor:default}
+.tryon-body{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:16px 20px 20px;overflow:auto;overscroll-behavior:contain}
+.tryon-stage-wrap{display:flex;flex-direction:column;align-items:center;min-width:0}
+/* Sahne: fotoğrafın en-boy oranında, yüksekliği ekrana sığacak kadar. */
+.tryon-stage{position:relative;--tryon-max-h:62vh;width:min(100%,calc(var(--tryon-max-h) * var(--tryon-ar,.75)));aspect-ratio:var(--tryon-ar,.75);border-radius:14px;background:var(--color-bg-alt,#f2efe9)}
+@supports (height:1dvh){.tryon-stage{--tryon-max-h:62dvh}}
+.tryon-canvas{display:block;width:100%;height:100%;border-radius:14px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .tryon-canvas:active{cursor:grabbing}
-.tryon-mag{position:absolute;pointer-events:none;border-radius:50%;box-shadow:0 8px 24px rgba(0,0,0,.3);z-index:5}
-.tryon-status{font-size:13px;color:var(--color-info);margin-top:8px;text-align:center}
+.tryon-mag{position:absolute;left:0;top:0;z-index:5;width:160px;height:160px;border-radius:50%;pointer-events:none;opacity:0;transition:opacity .12s;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.tryon-progress{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;border-radius:14px;background:rgba(255,255,255,.5);backdrop-filter:blur(2px);text-align:center;font-size:14px;font-weight:600}
+.tryon-progress p{margin:0}
+.tryon-progress small{font-size:12px;font-weight:400;color:var(--color-text-muted,#666)}
+.tryon-spinner{width:34px;height:34px;border-radius:50%;border:3px solid rgba(25,24,27,.15);border-top-color:var(--color-primary,#24201c);animation:tryon-spin .9s linear infinite}
+@keyframes tryon-spin{to{transform:rotate(360deg)}}
+.tryon-bar{width:min(220px,70%);height:6px;border-radius:3px;background:rgba(25,24,27,.12);overflow:hidden}
+.tryon-bar span{display:block;height:100%;border-radius:3px;background:var(--color-primary,#24201c);transition:width .2s}
+.tryon-steps{display:flex;gap:6px;margin:4px 0 0;padding:0;list-style:none}
+.tryon-steps li{width:22px;height:4px;border-radius:2px;background:rgba(25,24,27,.15)}
+.tryon-steps li.is-done{background:var(--color-primary,#24201c)}
+.tryon-steps li.is-current{background:var(--color-primary,#24201c);opacity:.55}
+.tryon-compare{position:absolute;left:50%;bottom:10px;z-index:4;display:flex;padding:3px;border-radius:999px;background:rgba(25,24,27,.72);backdrop-filter:blur(6px);transform:translateX(-50%)}
+.tryon-compare button{min-width:64px;min-height:36px;padding:0 14px;border:none;border-radius:999px;background:transparent;color:#fff;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.tryon-compare button[aria-pressed="true"]{background:#fff;color:#19181b}
+.tryon-hint{margin:8px 0 0;font-size:12px;color:var(--color-text-muted,#666);text-align:center}
+.tryon-panel{display:flex;flex-direction:column;gap:14px;min-width:0}
+.tryon-notice{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:12px;background:var(--color-bg-alt,#f6f6f6);font-size:13px;line-height:1.45}
+.tryon-notice i{margin-top:3px}
+.tryon-notice span{flex:1;min-width:0}
+.tryon-field{display:flex;flex-direction:column;gap:6px;margin:0}
+.tryon-label{display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:600}
+.tryon-label output{font-weight:500;color:var(--color-text-muted,#666);font-variant-numeric:tabular-nums}
+.tryon-field input[type="range"]{width:100%;height:28px;margin:0;padding:0;accent-color:var(--color-primary,#24201c)}
+.tryon-thumbs{display:flex;gap:8px;padding:2px;overflow-x:auto}
+.tryon-thumb{flex:none;width:52px;height:68px;padding:0;border-radius:10px;border:2px solid transparent;background:var(--color-bg-alt,#f6f6f6);overflow:hidden;cursor:pointer}
+.tryon-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+.tryon-thumb[aria-pressed="true"]{border-color:var(--color-primary,#24201c)}
+.tryon-thumb:disabled{opacity:.6;cursor:default}
+.tryon-actions{display:flex;flex-wrap:wrap;gap:8px}
+.tryon-actions .tryon-btn{flex:1 1 auto}
+.tryon-actions.is-secondary{gap:2px 18px}
+.tryon-note{margin:0;font-size:12px;line-height:1.5;color:var(--color-text-muted,#666)}
+.tryon-status{margin:0;font-size:13px;color:var(--color-info)}
+.tryon-error{margin:0;font-size:13px;color:var(--color-error,#a22f35)}
+@media (min-width:860px){
+  .tryon-body{grid-template-columns:minmax(0,1.15fr) minmax(260px,.85fr);align-items:start;gap:24px}
+}
+@media (max-width:640px){
+  .tryon-backdrop{padding:0;align-items:stretch}
+  .tryon-modal,.tryon-modal.has-photo{width:100%;height:100vh;height:100dvh;max-height:none;border-radius:0}
+  .tryon-head{padding:8px 10px 8px 14px}
+  .tryon-intro{padding:14px}
+  .tryon-body{gap:12px;padding:12px 14px 20px}
+  .tryon-stage{--tryon-max-h:54vh}
+  @supports (height:1dvh){.tryon-stage{--tryon-max-h:54dvh}}
+  /* Telefonda önce işlem düğmeleri; boyut/döndürme zaten parmakla yapılır. */
+  .tryon-notice{order:-2}
+  .tryon-actions:not(.is-secondary){order:-1}
+}
 
 :where(a, button, input, select, textarea, [role="button"], [tabindex]):focus-visible {
     outline: 2px solid var(--color-focus) !important;
@@ -8790,8 +8859,6 @@ a.detail-vendor:hover{border-color:var(--color-primary);box-shadow:0 6px 20px rg
         transition-duration: .01ms !important;
     }
 }
-.tryon-controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:12px}
-.tryon-controls label{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
 
 /* ====================================================================
    Faz 4 — İkincil sayfalar (bkz. kullanıcı geri bildirimi 2026-10-29:
@@ -9326,7 +9393,6 @@ a.detail-vendor:hover{border-color:var(--color-primary);box-shadow:0 6px 20px rg
         padding: 24px 20px;
     }
 }
-.tryon-hint{font-size:12px;color:#999;margin-top:8px;text-align:center}
 
 /* Ortak mağaza yüzeyleri */
 

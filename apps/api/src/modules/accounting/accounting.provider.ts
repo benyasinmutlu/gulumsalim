@@ -9,6 +9,7 @@
 // tekrar deneme, belirsiz-sonuç akışı ve admin görünürlüğü hazırdır.
 import type { Env } from "../../config/env";
 import type { AccountingAggregateType, AccountingEventType } from "./accounting-events";
+import { createMikroProviderFromEnv } from "./providers/mikro.factory";
 
 // code: güvenli, loglanabilir kısa kod (ör. "PARASUT_TIMEOUT").
 // unknownOutcome: istek sağlayıcıya ulaşmış olabilir ama sonucu bilinmiyor
@@ -82,18 +83,32 @@ export interface AccountingProvider {
 
 export type AccountingProviderFactory = (config: Env) => AccountingProvider;
 
-// Kayıtlı adapter'lar. Bugün BOŞ: ACCOUNTING_PROVIDER ne olursa olsun worker
-// çalışmaz, olaylar yalnız outbox'ta birikir. Örnek: parasut: (config) => new ParasutClient({...}).
-export const ACCOUNTING_PROVIDERS: Readonly<Record<string, AccountingProviderFactory>> = {};
+// Kayıtlı adapter'lar. Fabrika AccountingNotConfiguredError fırlatırsa
+// (eksik secret) worker çalışmaz, olaylar outbox'ta birikir.
+// Fabrika ok fonksiyonla sarılır: döngüsel import'ta modül değerlendirme
+// sırasında çağrılmasın.
+export const ACCOUNTING_PROVIDERS: Readonly<Record<string, AccountingProviderFactory>> = {
+  mikro: (config) => createMikroProviderFromEnv(config),
+};
 
 export function resolveAccountingProvider(
   config: Env,
   registry: Readonly<Record<string, AccountingProviderFactory>> = ACCOUNTING_PROVIDERS,
+  onNotConfigured?: (reason: string) => void,
 ): AccountingProvider | null {
   const name = config.ACCOUNTING_PROVIDER;
   if (!name || name === "none") return null;
   const factory = Object.prototype.hasOwnProperty.call(registry, name) ? registry[name] : undefined;
-  return factory ? factory(config) : null;
+  if (!factory) return null;
+  try {
+    return factory(config);
+  } catch (error) {
+    if (error instanceof AccountingNotConfiguredError) {
+      onNotConfigured?.(error.message);
+      return null;
+    }
+    throw error;
+  }
 }
 
 export function getAccountingProvider(config: Env, registry = ACCOUNTING_PROVIDERS): AccountingProvider {

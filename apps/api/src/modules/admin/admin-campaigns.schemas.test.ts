@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { campaignInputSchema, updateCampaignSchema } from "./admin-campaigns.schemas";
+import { campaignInputSchema, defaultCampaignFundedBy, updateCampaignSchema } from "./admin-campaigns.schemas";
 
 const valid = { name: "Yaz Kampanyası", type: "percent", scope: "all", value: 10 };
 
@@ -18,6 +18,21 @@ describe("campaignInputSchema", () => {
     [{ ...valid, startsAt: "2026-08-18", endsAt: "2026-08-17" }, "reverse date range"],
   ])("rejects %s (%s)", (input, _label) => {
     expect(campaignInputSchema.safeParse(input).success).toBe(false);
+  });
+
+  it("defaults funding by scope: only store campaigns are vendor-funded", () => {
+    expect(campaignInputSchema.parse(valid).fundedBy).toBe("platform");
+    expect(campaignInputSchema.parse({ ...valid, scope: "category", scopeId: 3 }).fundedBy).toBe("platform");
+    expect(campaignInputSchema.parse({ ...valid, scope: "product", scopeId: 7 }).fundedBy).toBe("platform");
+    expect(campaignInputSchema.parse({ ...valid, scope: "vendor", scopeId: 5 }).fundedBy).toBe("vendor");
+    expect(campaignInputSchema.parse({ name: "Kargo", type: "free_shipping" }).fundedBy).toBe("platform");
+    expect(defaultCampaignFundedBy("vendor")).toBe("vendor");
+    expect(defaultCampaignFundedBy("all")).toBe("platform");
+  });
+
+  it("keeps an explicit funding choice regardless of scope", () => {
+    expect(campaignInputSchema.parse({ ...valid, fundedBy: "vendor" }).fundedBy).toBe("vendor");
+    expect(campaignInputSchema.parse({ ...valid, scope: "vendor", scopeId: 5, fundedBy: "platform" }).fundedBy).toBe("platform");
   });
 
   it("rejects an empty patch", () => {

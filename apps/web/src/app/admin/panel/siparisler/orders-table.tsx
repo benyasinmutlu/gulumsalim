@@ -28,7 +28,10 @@ const STATUS_CLASS: Record<string, string> = {
   refunded: "inactive",
 };
 
-const FILTERS = ["Tümü", "pending", "processing", "shipped", "delivered", "cancelled", "refunded"] as const;
+// "ptt_attention": PTT takibi takılan siparişler (N gündür teslim kaydı yok,
+// takip sorgulanamıyor ya da hata/iade). Kanıtsız otomatik teslim yapılmaz;
+// teslim belgelendiyse kalem gerekçeyle "teslim edildi" yapılır.
+const FILTERS = ["Tümü", "pending", "processing", "shipped", "delivered", "cancelled", "refunded", "ptt_attention"] as const;
 
 // Sipariş ilerleme hattı (CRM'lerdeki "deal stage" çubuğunun karşılığı) -
 // sadece GERÇEK verisi olan aşamalar bir tarih taşır (createdAt, en erken
@@ -73,12 +76,12 @@ function formatMoney(value: string) {
 // satır detayının artık tablonun altına gömülü değil sağdan açılan bir
 // panelde (slide-over) gösterilmesi - çoğu CRM'de kayıt detayı bu şekilde
 // açılır.
-export default function OrdersTable() {
+export default function OrdersTable({ initialFilter = "Tümü" }: { initialFilter?: (typeof FILTERS)[number] }) {
   const [orders, setOrders] = useState<AdminOrderRow[] | null>(null);
   const [selected, setSelected] = useState<AdminOrderDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("Tümü");
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>(initialFilter);
 
   async function load() {
     setOrders(await fetchJson<AdminOrderRow[]>("/admin/orders"));
@@ -159,6 +162,33 @@ export default function OrdersTable() {
     }
   }
 
+  // Owner kararı (2026-12-15): teslimi satıcı işaretleyemez; PTT takibi,
+  // müşteri onayı ya da 10 günlük otomatik onay işaretler. Bunlar işlemediğinde
+  // (ör. PTT teslim kaydı hiç gelmedi ama teslim belgelendi) gerekçeli elle
+  // düzeltme: hakediş ve 14 günlük süreler bu andan başlar, işlem loguna yazılır.
+  async function markItemDelivered(item: AdminOrderDetail["items"][number]) {
+    if (!selected) return;
+    const reason = window.prompt(`"${item.productNameSnapshot}" kalemini teslim edildi sayma gerekçesi (işlem loguna yazılır):`);
+    if (reason === null) return;
+    if (reason.trim().length < 5) {
+      setCancelNotice({ kind: "error", text: "Gerekçe en az 5 karakter olmalıdır." });
+      return;
+    }
+    if (!window.confirm(`"${item.productNameSnapshot}" teslim edildi sayılacak: müşterinin iade süresi ve satıcının hakediş süresi şimdi başlar. Devam edilsin mi?`)) return;
+    setCancellingItemId(item.id);
+    setCancelNotice(null);
+    try {
+      await mutateJson(`/admin/order-items/${item.id}/mark-delivered`, "POST", { reason: reason.trim() });
+      setCancelNotice({ kind: "success", text: "Kalem teslim edildi olarak işaretlendi." });
+      setSelected(await fetchJson<AdminOrderDetail>(`/admin/orders/${selected.id}`));
+      load();
+    } catch (err) {
+      setCancelNotice({ kind: "error", text: err instanceof ClientApiError ? err.message : "Teslim kaydedilemedi" });
+    } finally {
+      setCancellingItemId(null);
+    }
+  }
+
   async function reverseAdjustment(adjustment: AdminItemAdjustment) {
     if (!selected) return;
     const reason = window.prompt(`${VENDOR_ADJUSTMENT_KIND_LABEL[adjustment.kind]} (${formatMoney(adjustment.amount)}) iptal gerekçesi:`);
@@ -195,6 +225,7 @@ export default function OrdersTable() {
       if (o.status !== "cancelled") revenue += Number(o.total);
     }
     counts.total = orders?.length ?? 0;
+    counts.ptt_attention = (orders ?? []).filter((o) => o.pttAttention).length;
     return { counts, revenue };
   }, [orders]);
 
@@ -202,7 +233,9 @@ export default function OrdersTable() {
     if (!orders) return null;
     const q = search.trim().toLowerCase();
     return orders.filter((o) => {
-      if (filter !== "Tümü" && o.status !== filter) return false;
+      if (filter === "ptt_attention") {
+        if (!o.pttAttention) return false;
+      } else if (filter !== "Tümü" && o.status !== filter) return false;
       if (!q) return true;
       return o.orderNumber.toLowerCase().includes(q) || o.customerName.toLowerCase().includes(q) || o.customerEmail.toLowerCase().includes(q);
     });
@@ -296,7 +329,7 @@ export default function OrdersTable() {
                 type="button"
               >
                 <span className="order-filter-pill">
-                  {f === "Tümü" ? "Tümü" : (STATUS_LABEL[f] ?? f)}
+                  {f === "Tümü" ? "Tümü" : f === "ptt_attention" ? "PTT takibi takılanlar" : (STATUS_LABEL[f] ?? f)}
                   <span className="cnt">{f === "Tümü" ? stats.counts.total : (stats.counts[f] ?? 0)}</span>
                 </span>
               </button>
@@ -344,6 +377,11 @@ export default function OrdersTable() {
                     <td>{formatMoney(o.total)}</td>
                     <td>
                       <span className={`admin-badge admin-badge-${STATUS_CLASS[o.status] ?? "pending"}`}>{STATUS_LABEL[o.status] ?? o.status}</span>
+                      {o.pttAttention && (
+                        <div style={{ fontSize: "0.75rem", color: "var(--admin-error)", marginTop: 4 }}>
+                          <i className="fas fa-triangle-exclamation" /> PTT takibi takıldı
+                        </div>
+                      )}
                     </td>
                     <td style={{ fontSize: "0.85rem" }}>{formatDate(o.createdAt)}</td>
                   </tr>
@@ -501,6 +539,14 @@ export default function OrdersTable() {
                             {item.shipmentProviderStatus && PTT_REGISTERED_STATUSES.has(item.shipmentProviderStatus) && (
                               <div style={{ color: "var(--admin-text-muted)" }}>PTT kaydı var</div>
                             )}
+                            {item.shipmentProviderLastError && (
+                              <div style={{ color: "var(--admin-error)" }}>PTT: {item.shipmentProviderLastErrorText ?? item.shipmentProviderLastError}</div>
+                            )}
+                            {item.pttAttention && item.vendorStatus === "shipped" && item.inPttPackage !== false && (
+                              <div style={{ color: "var(--admin-error)" }}>
+                                PTT takibi takıldı (teslim kaydı gelmedi ya da takip sorgulanamıyor). Teslim belgelendiyse &quot;Teslim edildi&quot; ile gerekçeli düzeltin.
+                              </div>
+                            )}
                             {(item.adjustments ?? []).map((adjustment) => (
                               <div key={adjustment.id} style={{ marginTop: 4, color: adjustment.status === "reversed" ? "var(--admin-text-muted)" : "var(--admin-error)" }}>
                                 {VENDOR_ADJUSTMENT_KIND_LABEL[adjustment.kind]}: {formatMoney(adjustment.amount)} ({VENDOR_ADJUSTMENT_STATUS_LABEL[adjustment.status]})
@@ -521,6 +567,18 @@ export default function OrdersTable() {
                                 onClick={() => cancelItem(item)}
                               >
                                 {cancellingItemId === item.id ? "İptal ediliyor..." : "Kalemi İptal Et"}
+                              </button>
+                            )}
+                            {selected.paymentStatus === "paid" && item.vendorStatus === "shipped" && (
+                              <button
+                                type="button"
+                                className="admin-btn admin-btn-secondary admin-btn-sm"
+                                style={{ marginLeft: 6 }}
+                                disabled={cancellingItemId !== null}
+                                title="PTT teslim kaydı ya da müşteri onayı gelmediğinde gerekçeli elle düzeltme"
+                                onClick={() => markItemDelivered(item)}
+                              >
+                                Teslim Edildi Say
                               </button>
                             )}
                             {selected.paymentStatus === "paid"

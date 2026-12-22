@@ -22,6 +22,8 @@ import {
   EmptyCartError,
   GuestEmailRequiredError,
   handlePaymentCallback,
+  paymentResultQueryState,
+  type PaymentResultQueryState,
   IdempotencyConflictError,
   CheckoutInProgressError,
   InsufficientStockError,
@@ -30,6 +32,7 @@ import {
   previewContract,
   startCheckout,
   UnavailableItemsError,
+  UnpayableBasketItemError,
   ZeroTotalCheckoutError,
 } from "./checkout.service";
 import { CouponExpiredError, CouponMembersOnlyError, CouponMinOrderError, CouponNotFoundError, CouponUsageLimitError } from "./coupon.service";
@@ -58,6 +61,9 @@ const resumePendingPaymentSchema = z.object({
 export const COUPON_MEMBERS_ONLY_MESSAGE = "Kuponlar yalnız üyelerimize özeldir; kupon kullanmak için giriş yapın veya üye olun.";
 const ZERO_TOTAL_MESSAGE =
   "Ödenecek tutar 0 TL olduğu için online ödeme başlatılamıyor. Kuponu kaldırıp tekrar deneyin veya bizimle iletişime geçin.";
+// Ödeme sepeti v2: indirim bir ürünü 0 TL'ye düşürdü (iyzico 0 TL kalem kabul etmez).
+const ZERO_ITEM_MESSAGE =
+  "İndirim sonrası sepetinizdeki bir ürünün tutarı 0 TL oluyor; bu haliyle online ödeme başlatılamıyor. Kuponu kaldırıp tekrar deneyin veya bizimle iletişime geçin.";
 const CART_TOO_LARGE_MESSAGE = `Sepetinizde en fazla ${MAX_CART_LINES} farklı ürünle ödeme yapılabilir; lütfen sepetinizi düzenleyin.`;
 
 function couponErrorReply(reply: FastifyReply, err: unknown): boolean {
@@ -140,6 +146,9 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
       if (err instanceof ZeroTotalCheckoutError) {
         return reply.status(400).send({ error: { code: "zero_total", message: ZERO_TOTAL_MESSAGE } });
       }
+      if (err instanceof UnpayableBasketItemError) {
+        return reply.status(400).send({ error: { code: "zero_item", message: ZERO_ITEM_MESSAGE } });
+      }
       if (err instanceof UnavailableItemsError) {
         return reply.status(409).send({ error: { message: "Sepetinizdeki bazı ürünler artık uygun değil, lütfen sepeti gözden geçirin" } });
       }
@@ -218,6 +227,9 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
       if (err instanceof ZeroTotalCheckoutError) {
         return reply.status(400).send({ error: { code: "zero_total", message: ZERO_TOTAL_MESSAGE } });
       }
+      if (err instanceof UnpayableBasketItemError) {
+        return reply.status(400).send({ error: { code: "zero_item", message: ZERO_ITEM_MESSAGE } });
+      }
       if (err instanceof InsufficientStockError) {
         return reply.status(409).send({ error: { message: "Sepetinizdeki bir ürün için yeterli stok kalmadı, lütfen adedi güncelleyin" } });
       }
@@ -260,7 +272,10 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
   // Sipariş önce token'la bulunur; işleme sırasında ne olursa olsun tarayıcı
   // /siparis-sonucu'na "doğrulanıyor" (pending) durumuyla yönlendirilir.
   // success=pending: sonuç kesinleşmedi, mutabakat tekrar soracak.
-  const resultUrl = (orderNumber: string | null, state: "true" | "false" | "pending") =>
+  // success=review: doğrulanmış ödeme, zaman aşımıyla "failed" kapanmış
+  // siparişe geç geldi (outcome "orphaned") - para alındı, admin inceliyor;
+  // müşteriye tekrar ödeme yapmaması söylenir.
+  const resultUrl = (orderNumber: string | null, state: PaymentResultQueryState) =>
     orderNumber
       ? `${siteOrigin}/siparis-sonucu?order=${encodeURIComponent(orderNumber)}&success=${state}&access=${createOrderAccessToken(orderNumber)}`
       : `${siteOrigin}/siparis-sonucu?success=${state}`;
@@ -289,8 +304,7 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
         request.session.couponCode = undefined;
         syncCartProductIndex(app.redis, request.session.sessionId, request.session.cart.map((c) => c.productId)).catch(() => {});
       }
-      const state = result.outcome === "paid" ? "true" : result.outcome === "pending" ? "pending" : "false";
-      return reply.redirect(resultUrl(result.orderNumber, state));
+      return reply.redirect(resultUrl(result.orderNumber, paymentResultQueryState(result.outcome)));
     } catch (err) {
       app.log.error(
         { err, orderNumber },

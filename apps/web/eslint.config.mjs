@@ -20,6 +20,9 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Build sırasında node_modules'tan kopyalanan üçüncü taraf MediaPipe
+    // dosyaları (scripts/copy-mediapipe-wasm.mjs).
+    "public/mediapipe/**",
   ]),
 ]);
 

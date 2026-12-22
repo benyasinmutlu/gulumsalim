@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
 import { AI_JOB_STATUS_LABEL, type VendorAiJob, type VendorAiOverview } from "@/lib/ai-types";
-import type { VendorProductImage } from "@/lib/types";
+import type { ProductReReviewFields, VendorProductImage } from "@/lib/types";
 
 const IN_FLIGHT = new Set(["pending", "submitted", "running"]);
 const PROMPT_MAX = 300;
@@ -20,7 +20,9 @@ export default function AiVideoPanel({
 }: {
   productId: number;
   images: VendorProductImage[];
-  onAttached: (videoUrl: string) => void;
+  // bkz. satıcı paneli denetimi M7: yanıt, bireysel satıcının onaylı ürünü
+  // yeniden incelemeye düştüyse bunu da bildirir.
+  onAttached: (result: { videoUrl: string } & ProductReReviewFields) => void;
 }) {
   const [overview, setOverview] = useState<VendorAiOverview | null>(null);
   const [jobs, setJobs] = useState<VendorAiJob[]>([]);
@@ -84,9 +86,9 @@ export default function AiVideoPanel({
     if (!confirm("Bu video ürün videosu olarak eklensin mi? Ürün sayfasında \"Yapay zekâ ile üretildi\" etiketiyle gösterilir.")) return;
     setMessage(null);
     try {
-      const res = await mutateJson<{ videoUrl: string }>(`/vendor/ai/jobs/${jobId}/attach`, "POST");
-      onAttached(res.videoUrl);
-      setMessage({ kind: "ok", text: "Video ürüne eklendi" });
+      const res = await mutateJson<{ videoUrl: string } & ProductReReviewFields>(`/vendor/ai/jobs/${jobId}/attach`, "POST");
+      onAttached(res);
+      setMessage({ kind: "ok", text: res.reReviewRequired ? (res.reReviewMessage ?? "Video eklendi; ürün yeniden onaya gönderildi.") : "Video ürüne eklendi" });
       await load();
     } catch (err) {
       setMessage({ kind: "error", text: err instanceof ClientApiError ? err.message : "Video eklenemedi" });

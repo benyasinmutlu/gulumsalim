@@ -10,6 +10,7 @@ import {
   CustomerCancelNotAllowedError,
 } from "./customer-cancel.repository";
 import { notifyCustomerItemCancelled, notifyVendorItemCancelledByCustomer } from "./cancellation-notifications";
+import { confirmDeliveryByCustomer, DeliveryItemNotFoundError, DeliveryNotAllowedError } from "../vendors/delivery-confirmation";
 import { listCustomerActiveCoupons } from "./reward-coupon";
 import { findBuyerContractCopy } from "./contract-copy";
 import { InvalidImageError, saveImage } from "../../lib/image-upload";
@@ -30,6 +31,7 @@ import {
   WithdrawalNotAllowedError,
 } from "./customer-refunds.repository";
 import { WITHDRAWAL_REASON_MESSAGE } from "./withdrawal-policy";
+import { notifyVendorRefundRequested, notifyVendorReturnShipped } from "./refund-notifications";
 import { createRefundRequestSchema, orderItemIdParamsSchema, refundIdParamsSchema, submitTrackingSchema } from "./customer-refunds.schemas";
 
 // bkz. kullanıcı isteği: "iade süreçlerinde ürün iade edildiğinde satıcıya
@@ -83,6 +85,8 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
         quantity: result.item.quantity,
         total: result.item.total,
         paidAmount: result.item.paidAmount,
+        refundAmount: result.refundAmount,
+        shippingRefundAmount: result.shippingRefundAmount,
       };
       void Promise.allSettled([notifyCustomerItemCancelled(info, "customer"), notifyVendorItemCancelledByCustomer(info)]).then((results) => {
         for (const failed of results.filter((r): r is PromiseRejectedResult => r.status === "rejected")) {
@@ -90,6 +94,41 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
         }
       });
       return reply.send({ item: { id: result.item.id, vendorStatus: result.item.vendorStatus, cancelledAt: result.item.cancelledAt } });
+    },
+  );
+
+  // Owner kararı (2026-12-15): PTT dışı kargoda teslimi müşteri onaylar
+  // ("Teslim aldım"); onay vermezse kalem kargoya verilişten N gün sonra
+  // otomatik teslim sayılır. Yetki iptalle aynıdır: oturumdaki sipariş sahibi
+  // ya da imzalı sipariş erişim anahtarı; e-postayla sorgulamak yetki VERMEZ.
+  // Yetkisiz/var olmayan sipariş ya da başka siparişin kalemi aynı 404'ü alır.
+  app.post(
+    "/orders/:orderNumber/items/:orderItemId/confirm-delivery",
+    { preHandler: [app.csrfProtection] },
+    async (request, reply) => {
+      const { orderNumber, orderItemId } = customerCancelParamsSchema.parse(request.params);
+      const { access } = customerCancelBodySchema.parse(request.body ?? {});
+      const [order] = await db
+        .select({ customerId: orders.customerId })
+        .from(orders)
+        .where(eq(orders.orderNumber, orderNumber))
+        .limit(1);
+      const sessionOwns = Boolean(order && request.session.customerId && order.customerId === request.session.customerId);
+      if (!order || (!sessionOwns && !verifyOrderAccessToken(orderNumber, access))) {
+        return reply.status(404).send({ error: { message: "Sipariş bulunamadı" } });
+      }
+      try {
+        const item = await confirmDeliveryByCustomer(orderNumber, orderItemId);
+        return reply.send({ item: { id: item.id, vendorStatus: item.vendorStatus, deliveredAt: item.deliveredAt } });
+      } catch (err) {
+        if (err instanceof DeliveryItemNotFoundError) {
+          return reply.status(404).send({ error: { message: "Sipariş kalemi bulunamadı" } });
+        }
+        if (err instanceof DeliveryNotAllowedError) {
+          return reply.status(409).send({ error: { message: err.message } });
+        }
+        throw err;
+      }
     },
   );
 
@@ -125,6 +164,11 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
       const { reason } = createRefundRequestSchema.parse(request.body);
       try {
         const refund = await createCustomerRefundRequest(request.session.customerId!, orderItemId, reason);
+        // bkz. satıcı denetimi C1: satıcı talebi panel bildirimiyle öğrenir
+        // (commit sonrası, en iyi çaba; hata talebi geri almaz).
+        void notifyVendorRefundRequested(refund.id).catch((err) =>
+          request.log.warn({ err, refundId: refund.id }, "İade talebi satıcıya bildirilemedi"),
+        );
         return reply.status(201).send(refund);
       } catch (err) {
         if (err instanceof OrderItemNotFoundError) {
@@ -193,6 +237,9 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
       try {
         const refund = await submitReturnTracking(request.session.customerId!, id, carrier, trackingNumber);
         if (!refund) return reply.status(404).send({ error: { message: "İade talebi bulunamadı" } });
+        void notifyVendorReturnShipped(refund.id).catch((err) =>
+          request.log.warn({ err, refundId: refund.id }, "İade kargosu satıcıya bildirilemedi"),
+        );
         return reply.send(refund);
       } catch (err) {
         if (err instanceof RefundNotFoundError) {

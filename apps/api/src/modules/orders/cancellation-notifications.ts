@@ -4,6 +4,7 @@ import { escapeHtml } from "../../lib/escape-html";
 import { findCustomerById } from "../auth/auth.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
 import { createNotification } from "../notifications/notifications.repository";
+import { formatKurus, resolveRefundAmount, toKurus } from "../accounting/accounting-money";
 
 export type ItemCancelledBy = "vendor" | "admin" | "customer";
 
@@ -15,6 +16,12 @@ export interface CancelledItemInfo {
   quantity: number;
   total: string;
   paidAmount: string | null;
+  // İptal transaction'ının hesapladığı ve iade akışının GERÇEKTEN göndereceği
+  // kalem tutarı (bkz. vendor-orders.repository.ts ItemCancellationOutcome).
+  // Verilmezse tutar paidAmount/total'dan aynı kuralla (v1) türetilir.
+  refundAmount?: string | null;
+  // Bu iptal satıcının siparişteki son kalemiyse iade edilecek kargo ücreti.
+  shippingRefundAmount?: string | null;
   productImage?: string | null;
   productSlug?: string | null;
 }
@@ -28,17 +35,82 @@ const CANCELLER_TEXT: Record<Exclude<ItemCancelledBy, "customer">, string> = {
   admin: "Gülüm Şalım tarafından",
 };
 
-// İade edilecek tutar: iyzico'nun bu kalem için gerçekten tahsil ettiği tutar
-// (paidAmount; sipariş indirimi düşülmüş olabilir), yoksa kalem toplamı.
-export function refundAmountForCancelledItem(item: Pick<CancelledItemInfo, "paidAmount" | "total">): string {
-  return item.paidAmount ?? item.total;
+// İade edilecek kalem tutarı: iade akışının iyzico'ya göndereceği tutarın
+// aynısı (bkz. accounting-money.ts resolveRefundAmount). Eskiden doğrudan
+// paidAmount söyleniyordu; v1 sepette paidAmount kargo payı taşıdığı için
+// müşteriye iade edilenden fazlası vaat ediliyordu (ör. 259,90 ₺ yerine 200,00 ₺).
+export function refundAmountForCancelledItem(item: Pick<CancelledItemInfo, "paidAmount" | "total" | "refundAmount">): string {
+  return item.refundAmount ?? resolveRefundAmount(item.total, item.paidAmount).amount;
+}
+
+// Müşteriye iade edilecek toplam (kalem + varsa kargo ücreti), tam kuruşta.
+export function totalRefundForCancelledItem(item: Pick<CancelledItemInfo, "paidAmount" | "total" | "refundAmount" | "shippingRefundAmount">): string {
+  const itemKurus = toKurus(refundAmountForCancelledItem(item)) ?? 0n;
+  const shippingKurus = toKurus(item.shippingRefundAmount ?? null) ?? 0n;
+  return formatKurus(itemKurus + shippingKurus);
 }
 
 export function customerCancellationMessage(item: CancelledItemInfo, cancelledBy: ItemCancelledBy): string {
   const who = cancelledBy === "customer" ? "talebiniz üzerine" : CANCELLER_TEXT[cancelledBy];
+  const shipping = item.shippingRefundAmount && (toKurus(item.shippingRefundAmount) ?? 0n) > 0n ? item.shippingRefundAmount : null;
+  const amountText = shipping
+    ? `${formatTry(totalRefundForCancelledItem(item))} (ürün ${formatTry(refundAmountForCancelledItem(item))} + kargo ücreti ${formatTry(shipping)})`
+    : formatTry(refundAmountForCancelledItem(item));
   return `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" ${who} iptal edildi. `
-    + `Ödediğiniz ${formatTry(refundAmountForCancelledItem(item))} ödemede kullandığınız karta iade edilecektir; `
+    + `Ödediğiniz ${amountText} ödemede kullandığınız karta iade edilecektir; `
     + "tutarın hesabınıza yansıması bankanıza göre birkaç iş günü sürebilir.";
+}
+
+export interface CompletedRefundInfo {
+  customerId: number | null;
+  orderNumber: string;
+  // Kalem iadesi (yoksa yalnız kargo iadesi bildirilir).
+  productNameSnapshot?: string | null;
+  itemAmount?: string | null;
+  shippingAmount?: string | null;
+}
+
+// SAF: iade tamamlandı mesajı - kartına gerçekten iade edilen tutar.
+export function customerRefundCompletedMessage(info: CompletedRefundInfo): string | null {
+  const itemKurus = toKurus(info.itemAmount ?? null) ?? 0n;
+  const shippingKurus = toKurus(info.shippingAmount ?? null) ?? 0n;
+  if (itemKurus + shippingKurus <= 0n) return null;
+  const total = formatTry(formatKurus(itemKurus + shippingKurus));
+  const subject = itemKurus > 0n && info.productNameSnapshot
+    ? `#${info.orderNumber} numaralı siparişinizdeki "${info.productNameSnapshot}" için`
+    : `#${info.orderNumber} numaralı siparişiniz için`;
+  const breakdown = itemKurus > 0n && shippingKurus > 0n
+    ? ` (ürün ${formatTry(formatKurus(itemKurus))} + kargo ücreti ${formatTry(formatKurus(shippingKurus))})`
+    : itemKurus === 0n ? " (kargo ücreti)" : "";
+  return `${subject} ${total}${breakdown} ödemede kullandığınız karta iade edildi; `
+    + "tutarın hesabınıza yansıması bankanıza göre birkaç iş günü sürebilir.";
+}
+
+// Para iadesi iyzico'da tamamlanınca müşteri gerçekten iade edilen tutarı
+// (kargo dahil) site içi bildirim + e-postayla öğrenir. Ateşle-unut: iade
+// zaten commit edilmiştir; bildirim hatası çağıranda loglanır.
+export async function notifyCustomerRefundCompleted(info: CompletedRefundInfo): Promise<void> {
+  if (!info.customerId) return;
+  const message = customerRefundCompletedMessage(info);
+  if (!message) return;
+  const orderHref = `/hesabim/siparisler/${info.orderNumber}`;
+  const customer = await findCustomerById(info.customerId);
+  await Promise.all([
+    createCustomerNotification(info.customerId, "refund_completed", "İadeniz Yapıldı", message, orderHref),
+    customer
+      ? sendMail(
+          customer.email,
+          `İadeniz Yapıldı - #${info.orderNumber}`,
+          renderEmailLayout(
+            `İadeniz yapıldı - #${info.orderNumber}`,
+            emailHeading("İadeniz Yapıldı") +
+              `<p>${escapeHtml(message)}</p>` +
+              emailMuted("İade, iyzico üzerinden ödemede kullandığınız karta yapılır.") +
+              (customer.isGuest ? "" : emailButton(`${env.SITE_URL}${orderHref}`, "Siparişimi Görüntüle")),
+          ),
+        )
+      : Promise.resolve(),
+  ]);
 }
 
 // bkz. PF-9 / kullanıcı isteği: satıcı, admin veya müşteri ödenmiş bir kalemi

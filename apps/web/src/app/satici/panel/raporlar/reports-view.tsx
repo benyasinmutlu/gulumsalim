@@ -60,7 +60,7 @@ export default function ReportsView() {
         <div className="stat-card">
           <div className="sc-label">Toplam Ciro</div>
           <div className="sc-val">{tl(data.totalRevenue)}</div>
-          <div className="sc-sub">iptaller hariç</div>
+          <div className="sc-sub">ödenmiş siparişler, iptal/iade hariç</div>
         </div>
         <div className="stat-card">
           <div className="sc-label">Net Kazanç</div>
@@ -70,6 +70,7 @@ export default function ReportsView() {
         <div className="stat-card">
           <div className="sc-label">Bu Ay</div>
           <div className="sc-val">{tl(data.monthRevenue)}</div>
+          <div className="sc-sub">ödeme tarihine göre</div>
         </div>
         <div className="stat-card">
           <div className="sc-label">Sipariş</div>

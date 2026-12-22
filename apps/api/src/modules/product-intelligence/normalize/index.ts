@@ -1,6 +1,6 @@
 import type { CategoryResolver, Issue, NormalizedProduct, RawProductInput } from "../types";
 import { productFingerprint } from "../dedupe/fingerprint";
-import { normalizePrice, normalizeStock } from "./price";
+import { isPriceAboveLimit, MAX_PRICE_LABEL, normalizePrice, normalizeStock } from "./price";
 import { MAX_PRODUCT_SIZES, MAX_SIZE_LABEL_LENGTH, normalizeSizes } from "./size";
 import { cleanDescription, normalizeBrand, normalizeTitle } from "./text";
 import { normalizeCategory } from "./category";
@@ -25,10 +25,15 @@ export async function normalizeProductInput(raw: RawProductInput, opts: Normaliz
   if (!name.value) issues.push({ field: "name", level: "error", message: "Ürün adı zorunlu" });
 
   const basePrice = normalizePrice(raw.basePrice);
-  if (!basePrice.value) issues.push({ field: "basePrice", level: "error", message: `Fiyat geçersiz: ${raw.basePrice ?? ""}` });
+  if (!basePrice.value && isPriceAboveLimit(raw.basePrice)) {
+    issues.push({ field: "basePrice", level: "error", message: `Fiyat çok yüksek: en fazla ${MAX_PRICE_LABEL} olabilir` });
+  } else if (!basePrice.value) issues.push({ field: "basePrice", level: "error", message: `Fiyat geçersiz: ${raw.basePrice ?? ""}` });
   else if (Number(basePrice.value) <= 0) issues.push({ field: "basePrice", level: "error", message: "Fiyat 0'dan büyük olmalı" });
 
   const compareAtPrice = normalizePrice(raw.compareAtPrice);
+  if (!compareAtPrice.value && isPriceAboveLimit(raw.compareAtPrice)) {
+    issues.push({ field: "compareAtPrice", level: "warn", message: `Eski (üstü çizili) fiyat en fazla ${MAX_PRICE_LABEL} olabilir; indirim yok sayıldı` });
+  }
   if (compareAtPrice.value && basePrice.value) {
     const problem = compareAtPriceProblem(Number(basePrice.value), Number(compareAtPrice.value));
     if (problem === "not_higher")

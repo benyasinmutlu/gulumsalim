@@ -393,8 +393,12 @@ export default function SettingsManager() {
                 <input type="number" min="0" step="0.01" className="admin-form-control" value={field("shipping_cost")} onChange={(e) => setField("shipping_cost", e.target.value)} placeholder="49.90" />
               </div>
               <div className="admin-form-group">
-                <label>Ücretsiz Kargo Limiti (₺)</label>
+                <label>Ücretsiz Kargo Limiti (₺) — 0 = limit yok</label>
                 <input type="number" min="0" step="0.01" className="admin-form-control" value={field("free_shipping_limit")} onChange={(e) => setField("free_shipping_limit", e.target.value)} placeholder="500" />
+                <small style={{ display: "block", marginTop: 4, color: "var(--admin-text-muted)" }}>
+                  Satıcı başına sepet tutarı bu limiti geçince kargo ücretsiz olur. 0 girilirse tutara göre ücretsiz kargo uygulanmaz
+                  (ürünün kendi ücretsiz kargo seçeneği ve ücretsiz kargo kampanyaları yine geçerlidir).
+                </small>
               </div>
             </div>
             <button className="admin-btn admin-btn-primary" disabled={saving} onClick={() => saveFields(["shipping_cost", "free_shipping_limit"])}>

@@ -12,7 +12,16 @@ export function startPttTrackingScheduler(log: FastifyBaseLogger) {
     running = true;
     try {
       const result = await pollPttTrackingBatch();
-      if (result.failed > 0) log.warn(result, "PTT takip turunda bazı gönderiler sorgulanamadı");
+      if (result.authError) {
+        // Kabul ve takip servisleri ayrı şifre kullanabiliyor: takip şifresi
+        // yanlışsa hiçbir gönderi güncellenmez, teslimler hiç yazılmaz.
+        log.error(
+          { ...result, code: "PTT_AUTH_FAILED" },
+          "PTT takip servisi kimlik bilgilerini reddetti; takip turu durduruldu. PTT_CUSTOMER_ID / PTT_PASSWORD (takip web servisi şifresi kabul şifresinden farklı olabilir) kontrol edilmeli.",
+        );
+      } else if (result.failed > 0) {
+        log.warn(result, "PTT takip turunda bazı gönderiler sorgulanamadı");
+      }
     } catch (error) {
       log.warn({ err: error }, "PTT takip turu tamamlanamadı");
     } finally {

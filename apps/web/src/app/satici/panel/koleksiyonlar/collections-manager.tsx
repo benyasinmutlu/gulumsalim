@@ -3,12 +3,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { fetchJson, mutateJson, uploadFile } from "@/lib/client-api";
-import type { VendorCollection, VendorCollectionProduct, VendorProduct, VendorProfile } from "@/lib/types";
+import type { VendorCollection, VendorCollectionProduct, VendorProductPickerItem, VendorProfile } from "@/lib/types";
 import { handleVendorApiError, slugify, slugifyDraft } from "@/app/satici/vendor-form-helpers";
 
 export default function CollectionsManager() {
   const [collections, setCollections] = useState<VendorCollection[] | null>(null);
-  const [products, setProducts] = useState<VendorProduct[]>([]);
+  // bkz. satıcı paneli denetimi I4: açılır liste hafif "picker" ucundan,
+  // aranabilir (önceden tüm ürünler bütün alanlarıyla indiriliyordu).
+  const [products, setProducts] = useState<VendorProductPickerItem[] | null>(null);
+  const [productSearch, setProductSearch] = useState("");
   const [storeSlug, setStoreSlug] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -42,13 +45,25 @@ export default function CollectionsManager() {
 
   useEffect(() => {
     load();
-    fetchJson<VendorProduct[]>("/vendor/products").then(setProducts).catch((caught) => {
-      setError(handleVendorApiError(caught, "Ürünler yüklenemedi"));
-    });
     fetchJson<VendorProfile>("/vendor/auth/me").then((v) => setStoreSlug(v.storeSlug)).catch((caught) => {
       setError(handleVendorApiError(caught, "Mağaza bilgisi yüklenemedi"));
     });
   }, []);
+
+  useEffect(() => {
+    let current = true;
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ limit: "200" });
+      if (productSearch.trim()) params.set("search", productSearch.trim());
+      fetchJson<{ items: VendorProductPickerItem[] }>(`/vendor/products/picker?${params.toString()}`)
+        .then((result) => { if (current) setProducts(result.items); })
+        .catch((caught) => { if (current) setError(handleVendorApiError(caught, "Ürünler yüklenemedi")); });
+    }, productSearch ? 300 : 0);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [productSearch]);
 
   function handleNameChange(value: string) {
     setName(value);
@@ -389,7 +404,7 @@ export default function CollectionsManager() {
             <h3>&quot;{selected.name}&quot; Ürünleri</h3>
           </div>
           <div className="card-body">
-            {products.length === 0 ? (
+            {products !== null && products.length === 0 && !productSearch.trim() ? (
               <div className="alert alert-wa" style={{ marginBottom: 16 }}>
                 <i className="fas fa-circle-info" /> Koleksiyona ürün ekleyebilmek için önce{" "}
                 <Link href="/satici/panel/urunler/yeni" style={{ color: "var(--pr)", fontWeight: 600 }}>
@@ -398,10 +413,12 @@ export default function CollectionsManager() {
                 .
               </div>
             ) : (
-              <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-                <select className="fi" value={addProductId} onChange={(e) => setAddProductId(Number(e.target.value))}>
-                  <option value="">Ürün seç...</option>
-                  {products.filter((p) => !collectionProducts.some((item) => item.productId === p.id)).map((p) => (
+              <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+                <input className="fi" type="search" value={productSearch} maxLength={100} placeholder="Ürün ara" aria-label="Eklenecek ürünü ara"
+                  onChange={(e) => setProductSearch(e.target.value)} style={{ flex: "1 1 160px" }} />
+                <select className="fi" value={addProductId} onChange={(e) => setAddProductId(e.target.value ? Number(e.target.value) : "")} style={{ flex: "2 1 220px" }}>
+                  <option value="">{products === null ? "Yükleniyor…" : "Ürün seç..."}</option>
+                  {(products ?? []).filter((p) => !collectionProducts.some((item) => item.productId === p.id)).map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>

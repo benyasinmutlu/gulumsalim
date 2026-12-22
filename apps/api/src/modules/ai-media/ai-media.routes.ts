@@ -21,6 +21,7 @@ import {
   startProductVideoJob,
 } from "./ai-media.service";
 import { AI_PROMPT_MAX_LENGTH } from "./prompt-filter";
+import { syncProductToIndexInBackground } from "../catalog/search-index.service";
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 const startBody = z
@@ -96,7 +97,10 @@ const aiMediaRoutes: FastifyPluginAsync = async (app) => {
   app.post("/vendor/ai/jobs/:id/attach", { preHandler: [app.requireVendor, app.csrfProtection] }, async (request, reply) => {
     const { id } = idParams.parse(request.params);
     try {
-      return reply.send(await attachJobVideo(request.session.vendorId!, id));
+      const attached = await attachJobVideo(request.session.vendorId!, id);
+      // Yeniden incelemeye düşen ürün aramadan da gizlensin.
+      if (attached.reReviewRequired) syncProductToIndexInBackground(attached.productId, "yapay zekâ videosu");
+      return reply.send(attached);
     } catch (err) {
       return sendAiError(reply, err);
     }

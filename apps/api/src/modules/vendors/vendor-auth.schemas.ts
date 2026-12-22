@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { isValidTurkishIban, normalizeIban } from "../../lib/iban";
+import { normalizeIban } from "../../lib/iban";
 import { toTitleCaseTr } from "../../lib/name-case";
 import { isValidTckn } from "../../lib/tckn";
+import { turkishPhoneSchema } from "../orders/checkout.schemas";
 
 const slugPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const fullNameSchema = z.string().trim().min(2).max(120).transform(toTitleCaseTr);
@@ -34,7 +35,10 @@ export const vendorRegisterSchema = z.object({
   email: emailSchema,
   password: passwordSchema,
   fullName: fullNameSchema,
-  phone: z.string().trim().max(30).optional(),
+  // Admin onayı telefonsuz yapılamaz (bkz. admin-vendors.service.ts
+  // assertVendorReadyToSell); kayıtta zorunlu ve sabit hat/cep biçiminde
+  // "05XXXXXXXXX" olarak normalize edilir (fatura telefonu ile aynı kural).
+  phone: z.string({ error: "Telefon numarası giriniz" }).pipe(turkishPhoneSchema),
   // Mesafeli Satış Sözleşmesi'nin satıcı bloğu için zorunlu (bkz.
   // vendors.ts taxId/legalAddress).
   taxId: corporateTaxIdSchema,
@@ -94,17 +98,24 @@ export const updateVendorProfileSchema = z.object({
   seoTitle: z.string().max(255).optional(),
   seoDescription: z.string().max(500).optional(),
   bankName: z.string().trim().max(120).optional(),
+  // Biçim/sağlama yalnız DEĞİŞEN IBAN'da kontrol edilir (vendor-auth.service.ts
+  // InvalidIbanError): form kayıtlı değeri her kayıtta yeniden gönderir ve
+  // eski, geçersiz bir kayıt yalnız telefon kaydını bile 400'e düşürmesin.
   bankIban: z
     .string()
     .max(40)
     .transform(normalizeIban)
-    .refine((value) => value === "" || isValidTurkishIban(value), "Geçerli bir Türkiye IBAN'ı giriniz")
     .optional(),
   bankAccountHolder: z.string().trim().max(120).optional(),
   // Biçim yalnız DEĞİŞEN değerde kontrol edilir (assertValidChangedTaxId):
   // form kayıtlı değeri hep yeniden gönderir, eski biçimsiz kayıt kaydetmeyi kilitlemesin.
   taxId: z.string().trim().max(32).optional(),
   legalAddress: z.string().trim().min(10, "Açık adres giriniz").max(500).optional(),
+  // Fatura kimliği (e-Fatura/e-Arşiv, Mikro cari kartı). Boş string "henüz
+  // girilmedi" demektir; kilit kuralı vendor-auth.service.ts'te.
+  taxOffice: z.string().trim().max(80).optional(),
+  legalCity: z.string().trim().max(60).optional(),
+  legalDistrict: z.string().trim().max(60).optional(),
   // bkz. kargo/PTT denetim raporu Faz 1 (2026-09-10): legalAddress'ten
   // AYRI operasyonel kargo çıkış adresi - customerAddresses (customers.ts)
   // ile AYNI doğrulama standardı (min uzunluklar) kullanılır.
@@ -116,7 +127,7 @@ export const updateVendorProfileSchema = z.object({
   currentPassword: z.string().max(72).optional(),
   // Şifresi olmayan (Google ile kayıtlı) bireysel satıcının banka değişikliği
   // için e-postasına gönderilen tek kullanımlık kod (bkz. vendor-bank-otp.ts).
-  emailOtp: z.string().trim().regex(/^d{6}$/, "6 haneli doğrulama kodunu giriniz").optional(),
+  emailOtp: z.string().trim().regex(/^\d{6}$/, "6 haneli doğrulama kodunu giriniz").optional(),
   bankOwnershipConfirmed: z.boolean().optional(),
   newPassword: passwordSchema.optional(),
 }).superRefine((data, ctx) => {

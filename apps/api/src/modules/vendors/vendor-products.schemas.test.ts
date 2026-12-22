@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createProductSchema, createVariantSchema, productListQuerySchema, updateProductSchema } from "./vendor-products.schemas";
+import { bulkProductStatusSchema, createProductSchema, createVariantSchema, productListQuerySchema, productPickerQuerySchema, updateProductSchema, updateVariantSchema } from "./vendor-products.schemas";
 
 const validProduct = {
   categoryId: 1,
@@ -88,6 +88,27 @@ describe("createProductSchema - shipping dimensions", () => {
   });
 });
 
+// Fiyatlar kuruş hassasiyetinde: en fazla 2 ondalık, en az 0,01 TL.
+describe("sale price precision (basePrice / priceOverride)", () => {
+  it.each([[199.9], ["19.99"], [0.01], ["1000"]])("accepts %s", (price) => {
+    expect(createProductSchema.parse({ ...validProduct, basePrice: price }).basePrice).toBe(Number(price));
+    expect(updateProductSchema.parse({ basePrice: price }).basePrice).toBe(Number(price));
+    expect(createVariantSchema.parse({ stock: 1, priceOverride: price }).priceOverride).toBe(Number(price));
+    expect(updateVariantSchema.parse({ priceOverride: price }).priceOverride).toBe(Number(price));
+  });
+
+  it.each([[19.999], ["0.005"], [0], [-5], ["0.001"]])("rejects %s", (price) => {
+    expect(() => createProductSchema.parse({ ...validProduct, basePrice: price })).toThrow();
+    expect(() => updateProductSchema.parse({ basePrice: price })).toThrow();
+    expect(() => createVariantSchema.parse({ stock: 1, priceOverride: price })).toThrow();
+    expect(() => updateVariantSchema.parse({ priceOverride: price })).toThrow();
+  });
+
+  it("still lets a variant clear its override with null", () => {
+    expect(updateVariantSchema.parse({ priceOverride: null }).priceOverride).toBeNull();
+  });
+});
+
 describe("productListQuerySchema", () => {
   it("defaults sort to newest and leaves optional filters undefined", () => {
     const r = productListQuerySchema.parse({});
@@ -121,5 +142,52 @@ describe("productListQuerySchema", () => {
 
   it("rejects an overly long search term", () => {
     expect(() => productListQuerySchema.parse({ search: "x".repeat(101) })).toThrow();
+  });
+});
+
+// bkz. satıcı paneli denetimi (2026-12-22) M1/M8/I3/I4.
+describe("seller panel audit fixes", () => {
+  it("M1: an emptied attribute is dropped instead of failing the whole save", () => {
+    const parsed = updateProductSchema.parse({ attributes: { Materyal: " İpek ", Desen: "", Kalıp: "   " } });
+    expect(parsed.attributes).toEqual({ Materyal: "İpek" });
+  });
+
+  it("M1: attribute errors are Turkish", () => {
+    const result = updateProductSchema.safeParse({ attributes: { Materyal: "x".repeat(241) } });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain("en fazla 240 karakter");
+  });
+
+  it("M8: prices must fit numeric(10,2)", () => {
+    expect(updateProductSchema.parse({ basePrice: 99_999_999.99 }).basePrice).toBe(99_999_999.99);
+    for (const schema of [updateProductSchema, createVariantSchema, updateVariantSchema]) {
+      const field = schema === updateProductSchema ? "basePrice" : "priceOverride";
+      const result = schema.safeParse({ [field]: 100_000_000 });
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result.error?.issues)).toContain("99.999.999,99");
+    }
+    expect(updateProductSchema.safeParse({ compareAtPrice: 100_000_000 }).success).toBe(false);
+    expect(createProductSchema.safeParse({ ...validProduct, compareAtPrice: 100_000_000 }).success).toBe(false);
+  });
+
+  it("M8: weight/dimensions and the size chart can be cleared with null on update", () => {
+    const parsed = updateProductSchema.parse({ weightGrams: null, widthCm: null, heightCm: null, lengthCm: null, sizeChart: null });
+    expect(parsed).toMatchObject({ weightGrams: null, widthCm: null, heightCm: null, lengthCm: null, sizeChart: null });
+    expect(updateVariantSchema.parse({ weightGrams: null }).weightGrams).toBeNull();
+  });
+
+  it("I4: list query pages with sane defaults and caps", () => {
+    expect(productListQuerySchema.parse({})).toMatchObject({ page: 1, pageSize: 25, sort: "newest" });
+    expect(productListQuerySchema.parse({ page: "3", pageSize: "50", sort: "updated" })).toMatchObject({ page: 3, pageSize: 50, sort: "updated" });
+    expect(() => productListQuerySchema.parse({ pageSize: "101" })).toThrow();
+    expect(() => productListQuerySchema.parse({ page: "0" })).toThrow();
+    expect(productPickerQuerySchema.parse({ ids: "3,4" })).toMatchObject({ limit: 200, ids: [3, 4] });
+    expect(() => productPickerQuerySchema.parse({ limit: "501" })).toThrow();
+  });
+
+  it("I3: bulk status ids are de-duplicated and capped at 200", () => {
+    expect(bulkProductStatusSchema.parse({ productIds: [1, 1, 2], status: "active" }).productIds).toEqual([1, 2]);
+    expect(() => bulkProductStatusSchema.parse({ productIds: [], status: "active" })).toThrow();
+    expect(() => bulkProductStatusSchema.parse({ productIds: [1], status: "rejected" })).toThrow();
   });
 });

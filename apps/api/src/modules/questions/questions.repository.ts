@@ -4,21 +4,25 @@ import { customers, productQuestionVotes, productQuestions, products, vendors } 
 import { outer } from "../../lib/sql-helpers";
 import { maskPersonName } from "../../lib/name-case";
 import { createNotification } from "../notifications/notifications.repository";
+import { createCustomerNotification } from "../notifications/customer-notifications.repository";
 
 const helpfulCountExpr = sql<number>`(SELECT COUNT(*) FROM ${productQuestionVotes} WHERE ${productQuestionVotes.questionId} = ${outer(productQuestions.id)})`.mapWith(
   Number,
 );
 
+// Yalnız soruyu yazar; satıcı bildirimi route'ta en-iyi-çaba yürür (soru
+// kaydedildikten sonra bildirim hatası 500 döndürüp tekrar gönderime itmesin).
 export async function insertQuestion(productId: number, customerId: number, question: string) {
   const [row] = await db.insert(productQuestions).values({ productId, customerId, question }).returning();
   if (!row) throw new Error("Soru kaydedilemedi");
+  return row;
+}
 
+export async function notifyVendorOfQuestion(productId: number) {
   const [product] = await db.select({ vendorId: products.vendorId, name: products.name }).from(products).where(eq(products.id, productId)).limit(1);
   if (product) {
     await createNotification(product.vendorId, "new_question", "Yeni Ürün Sorusu", `"${product.name}" için yeni bir soru var.`, "/satici/panel/sorular");
   }
-
-  return row;
 }
 
 // Herkese açık listede sadece cevaplanmış sorular gösterilir - henüz
@@ -103,8 +107,10 @@ export async function listQuestionsByCustomer(customerId: number) {
     .orderBy(desc(productQuestions.createdAt));
 }
 
+// bkz. satıcı denetimi: satıcı soran müşterinin tam adını görüyordu; herkese
+// açık listeyle aynı maske ("Ayşe Y.", bkz. listAnsweredQuestions).
 export async function listVendorQuestions(vendorId: number) {
-  return db
+  const rows = await db
     .select({
       id: productQuestions.id,
       productId: productQuestions.productId,
@@ -119,11 +125,19 @@ export async function listVendorQuestions(vendorId: number) {
     .innerJoin(customers, eq(productQuestions.customerId, customers.id))
     .where(eq(products.vendorId, vendorId))
     .orderBy(desc(productQuestions.createdAt));
+  return rows.map((row) => ({ ...row, customerName: maskPersonName(row.customerName) }));
 }
 
+// Cevap/cevap düzeltme yetkisi: soru satıcının kendi ürününe ait olmalı.
+// Mevcut cevap, ilk cevapta müşteriye bildirim gitmesi için döner.
 export async function findQuestionOwnedByVendor(vendorId: number, questionId: number) {
   const [row] = await db
-    .select({ id: productQuestions.id })
+    .select({
+      id: productQuestions.id,
+      answer: productQuestions.answer,
+      customerId: productQuestions.customerId,
+      productName: products.name,
+    })
     .from(productQuestions)
     .innerJoin(products, eq(productQuestions.productId, products.id))
     .where(and(eq(productQuestions.id, questionId), eq(products.vendorId, vendorId)))
@@ -131,6 +145,21 @@ export async function findQuestionOwnedByVendor(vendorId: number, questionId: nu
   return row ?? null;
 }
 
+// bkz. satıcı denetimi: müşteri sorusunun cevaplandığını öğrenmiyordu.
+// "Sorularım" (hesabım/değerlendirmelerim) cevabı gösterir.
+export const CUSTOMER_QUESTIONS_LINK = "/hesabim/degerlendirmelerim";
+
+export async function notifyCustomerQuestionAnswered(question: { customerId: number; productName: string }) {
+  await createCustomerNotification(
+    question.customerId,
+    "question_answered",
+    "Sorunuz Cevaplandı",
+    `"${question.productName}" hakkındaki sorunuz satıcı tarafından cevaplandı.`,
+    CUSTOMER_QUESTIONS_LINK,
+  );
+}
+
+// İlk cevap ve cevap düzeltmesi aynı yazımdır (aynı iletişim bilgisi filtresi, bkz. answerQuestionSchema).
 export async function answerQuestion(questionId: number, answer: string) {
   const [row] = await db
     .update(productQuestions)

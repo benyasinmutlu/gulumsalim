@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 
 // vendor/boot.php'deki hamburger + overlay mobil menü açma/kapama
@@ -41,7 +42,13 @@ export default function VendorSidebarToggle() {
       <button className="hamburger" onClick={() => toggle(!open)} aria-label="Menü">
         <i className="fas fa-bars" />
       </button>
-      {open && <div className="overlay open" onClick={() => toggle(false)} />}
+      {/* Karartma katmanı body'ye taşınır: bu bileşen .topbar içinde ve
+          .topbar'daki backdrop-filter, position:fixed çocuğunu topbar
+          kutusuna hapsediyordu (overlay yalnız üst şeridi kaplıyor, dışarı
+          dokununca menü kapanmıyordu - bireysel satıcıdaki olayla aynı kök
+          sebep, bkz. vendor-mobile-nav.tsx). open yalnız tıklamayla true
+          olur, yani portal yalnız istemcide render edilir. */}
+      {open && createPortal(<div className="overlay open" onClick={() => toggle(false)} />, document.body)}
     </>
   );
 }

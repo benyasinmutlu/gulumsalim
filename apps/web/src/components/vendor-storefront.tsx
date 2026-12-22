@@ -427,6 +427,11 @@ export default async function VendorStorefrontView({ slug, cursor }: { slug: str
 
   return (
     <main className="main-content">
+      {vendor.ownerPreview && (
+        <div className="container" role="status" style={{ margin: "12px auto", padding: "10px 14px", borderRadius: 10, background: "#fff4e5", border: "1px solid #f5c27a", color: "#7a4b00", fontSize: "0.9rem" }}>
+          <i className="fas fa-eye" /> Önizleme: mağazanız {vendor.ownerPreviewStatus === "suspended" ? "askıya alındığı için" : "henüz onaylanmadığı için"} ziyaretçilere kapalı. Bu sayfayı yalnız siz görüyorsunuz.
+        </div>
+      )}
       {/* bkz. kullanıcı isteği (mockup): "mağaza sayfasını mockup'taki gibi
           sade yap" - önceki gradyanlı/glassmorphism "hero" banner yerine,
           mockup'ın MODA&CO örneğindeki gibi düz beyaz zeminli, sade bir

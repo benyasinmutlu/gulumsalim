@@ -43,13 +43,28 @@ const sizeChartSchema = z
 // kargo verisi - üst sınırlar DB check constraint'leriyle (catalog.ts)
 // birebir aynı (50kg / 500cm). Opsiyonel: satıcı doldurmazsa null kalır,
 // mevcut ürünlere geriye dönük hiçbir değer zorlanmaz.
-const weightGramsSchema = z.coerce.number().int().min(0).max(50_000).optional();
-const dimensionCmSchema = z.coerce.number().min(0).max(500).optional();
+const weightGramsSchema = z.coerce
+  .number({ message: "Ağırlık sayı olmalıdır" })
+  .int("Ağırlık tam sayı (gram) olmalıdır")
+  .min(0, "Ağırlık negatif olamaz")
+  .max(50_000, "Ağırlık en fazla 50.000 gram olabilir");
+const dimensionCmSchema = z.coerce
+  .number({ message: "Ölçü sayı olmalıdır" })
+  .min(0, "Ölçü negatif olamaz")
+  .max(500, "Ölçü en fazla 500 cm olabilir");
 const shippingDimensionFields = {
-  weightGrams: weightGramsSchema,
-  widthCm: dimensionCmSchema,
-  heightCm: dimensionCmSchema,
-  lengthCm: dimensionCmSchema,
+  weightGrams: weightGramsSchema.optional(),
+  widthCm: dimensionCmSchema.optional(),
+  heightCm: dimensionCmSchema.optional(),
+  lengthCm: dimensionCmSchema.optional(),
+};
+// bkz. satıcı paneli denetimi M8: düzenlemede null = alanı temizle (önceden
+// boşaltılan ağırlık/ölçü hiç gönderilmiyor, eski değer sonsuza dek kalıyordu).
+const clearableShippingDimensionFields = {
+  weightGrams: weightGramsSchema.nullable().optional(),
+  widthCm: dimensionCmSchema.nullable().optional(),
+  heightCm: dimensionCmSchema.nullable().optional(),
+  lengthCm: dimensionCmSchema.nullable().optional(),
 };
 
 const optionalQueryText = z.preprocess(
@@ -57,22 +72,75 @@ const optionalQueryText = z.preprocess(
   z.string().trim().max(100).optional(),
 );
 
+// bkz. satıcı paneli denetimi M1: boş değer (ör. temizlenen kategori özelliği)
+// artık "bu özelliği sil" demek - önceden İngilizce bir Zod hatasıyla tüm
+// kayıt reddediliyordu. Anahtar/değer hataları Türkçe.
 const attributesSchema = z
-  .record(z.string().trim().min(1).max(40), z.string().trim().min(1).max(240))
+  .record(
+    z.string().trim().min(1, "Özellik adı boş olamaz").max(40, "Özellik adı en fazla 40 karakter olabilir"),
+    z.string().trim().max(240, "Özellik değeri en fazla 240 karakter olabilir"),
+  )
+  .transform((attributes) => Object.fromEntries(Object.entries(attributes).filter(([, value]) => value !== "")))
   .refine((attributes) => Object.keys(attributes).length <= 20, "En fazla 20 ürün özelliği eklenebilir")
   .optional();
 
-const optionalQueryEnum = <T extends [string, ...string[]]>(values: T) =>
+// Satış fiyatı (basePrice / varyant priceOverride) kuruş hassasiyetindedir:
+// en fazla 2 ondalık ve en az 0,01 TL. Daha fazla ondalık (ör. 19.999)
+// numeric(10,2)'ye yuvarlanarak sessizce değişiyor, sepet/ödeme toplamlarında
+// kuruş farkı doğuruyordu.
+export function hasAtMostTwoDecimals(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
+}
+
+// bkz. satıcı paneli denetimi M8: fiyat sütunları numeric(10,2) - 100 milyon
+// TL ve üstü önceden veritabanında taşıp 500 veriyordu.
+export const MAX_PRICE = 99_999_999.99;
+const salePriceSchema = z.coerce
+  .number({ message: "Fiyat sayı olmalıdır" })
+  .min(0.01, "Fiyat en az 0,01 TL olmalıdır")
+  .max(MAX_PRICE, "Fiyat en fazla 99.999.999,99 TL olabilir")
+  .refine(hasAtMostTwoDecimals, "Fiyat en fazla 2 ondalık basamak (kuruş) içerebilir");
+const compareAtPriceSchema = z.coerce
+  .number({ message: "Eski fiyat sayı olmalıdır" })
+  .positive("Eski fiyat sıfırdan büyük olmalıdır")
+  .max(MAX_PRICE, "Eski fiyat en fazla 99.999.999,99 TL olabilir");
+
+const optionalQueryEnum = <const T extends readonly [string, ...string[]]>(values: T) =>
   z.preprocess((value) => (value === "" ? undefined : value), z.enum(values).optional());
 
+// bkz. satıcı paneli denetimi I4: GET /vendor/products sayfalı/aranabilir.
+export const VENDOR_PRODUCT_PAGE_SIZE_MAX = 100;
 export const productListQuerySchema = z.object({
   search: optionalQueryText,
   status: optionalQueryEnum(["draft", "pending", "active", "inactive", "rejected"]),
   stock: optionalQueryEnum(["in_stock", "low", "out_of_stock"]),
   sort: z.preprocess(
     (value) => (value === "" || value == null ? "newest" : value),
-    z.enum(["newest", "oldest", "price_asc", "price_desc", "stock_asc", "stock_desc"]),
+    z.enum(["newest", "oldest", "updated", "price_asc", "price_desc", "stock_asc", "stock_desc", "name"]),
   ),
+  page: z.preprocess((value) => (value === "" || value == null ? 1 : value), z.coerce.number().int().min(1).max(10_000)),
+  pageSize: z.preprocess((value) => (value === "" || value == null ? 25 : value), z.coerce.number().int().min(1).max(VENDOR_PRODUCT_PAGE_SIZE_MAX)),
+});
+
+// Açılır listeler (kanal eşleme, koleksiyon) için hafif ürün listesi.
+export const productPickerQuerySchema = z.object({
+  search: optionalQueryText,
+  limit: z.preprocess((value) => (value === "" || value == null ? 200 : value), z.coerce.number().int().min(1).max(500)),
+  ids: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() !== "" ? value.split(",") : undefined),
+    z.array(z.coerce.number().int().positive()).max(200).optional(),
+  ),
+});
+
+// bkz. satıcı paneli denetimi I3: ürün listesinde çoklu seçim + toplu yayına
+// alma/durdurma tek istekte; ürün bazında başarısızlıklar ayrı raporlanır.
+export const bulkProductStatusSchema = z.object({
+  productIds: z
+    .array(z.number().int().positive())
+    .min(1, "En az bir ürün seçin")
+    .max(200, "Tek seferde en fazla 200 ürün seçebilirsiniz")
+    .transform((ids) => [...new Set(ids)]),
+  status: z.enum(["active", "inactive", "pending"], { message: "Geçersiz ürün durumu" }),
 });
 
 export const createProductSchema = z
@@ -88,8 +156,8 @@ export const createProductSchema = z
     brand: z.string().min(1).optional(),
     // bkz. denetim raporu madde 1: her yeni ürün için zorunlu.
     condition: productConditionSchema,
-    basePrice: z.coerce.number().positive(),
-    compareAtPrice: z.coerce.number().positive().optional(),
+    basePrice: salePriceSchema,
+    compareAtPrice: compareAtPriceSchema.optional(),
     // bkz. kullanıcı isteği: "bireysel olarak ... 2. el ürün letgo dolap
     // gibi" ve sonrasında "normal kurumsal satıcılar için 2.el seçeneği
     // olmasın" - şema seviyesinde her iki tip de gönderebilir, ama route
@@ -123,19 +191,21 @@ export const updateProductSchema = z
     attributes: attributesSchema,
     brand: z.string().min(1).optional(),
     condition: productConditionSchema.optional(),
-    basePrice: z.coerce.number().positive().optional(),
+    basePrice: salePriceSchema.optional(),
     // bkz. listeleme denetimi PL-5: null = eski (üstü çizili) fiyatı kaldır.
     // Önceden alan boşaltılınca hiçbir şey gönderilmiyordu ve indirim
     // sonsuza dek kalıyordu; satıcı sahte bir eski fiyat yazmaya itiliyordu.
-    compareAtPrice: z.coerce.number().positive().nullable().optional(),
+    compareAtPrice: compareAtPriceSchema.nullable().optional(),
     status: z.enum(["draft", "pending", "active", "inactive"]).optional(),
     freeShipping: z.coerce.boolean().optional(),
     isSecondHand: z.coerce.boolean().optional(),
     stock: z.coerce.number().int().min(0).max(1_000_000).optional(),
-    sizeChart: sizeChartSchema,
+    // bkz. satıcı paneli denetimi M8: beden tablosu oluşturduktan sonra da
+    // düzenlenebilir; null = tabloyu kaldır.
+    sizeChart: sizeChartSchema.nullable(),
     packageUnits: z.coerce.number().int().min(1).max(100).optional(),
     ...defectFields,
-    ...shippingDimensionFields,
+    ...clearableShippingDimensionFields,
   })
   .superRefine(refineDefect);
 
@@ -164,7 +234,7 @@ export const createVariantSchema = z.object({
   sku: z.string().min(1).optional(),
   size: z.string().min(1).optional(),
   color: z.string().min(1).optional(),
-  priceOverride: z.coerce.number().positive().optional(),
+  priceOverride: salePriceSchema.optional(),
   stock: z.coerce.number().int().min(0).max(1_000_000).default(0),
   ...shippingDimensionFields,
 });
@@ -173,9 +243,9 @@ export const updateVariantSchema = z.object({
   sku: z.string().min(1).optional(),
   size: z.string().min(1).optional(),
   color: z.string().min(1).optional(),
-  priceOverride: z.coerce.number().positive().nullable().optional(),
+  priceOverride: salePriceSchema.nullable().optional(),
   stock: z.coerce.number().int().min(0).max(1_000_000).optional(),
-  ...shippingDimensionFields,
+  ...clearableShippingDimensionFields,
 });
 
 export const productVariantParamsSchema = z.object({

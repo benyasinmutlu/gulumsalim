@@ -29,8 +29,11 @@ import {
   setVendorEmailVerificationToken,
   setVendorResetToken,
   updateVendorProfile,
+  wasVendorEverApproved,
 } from "./vendor.repository";
-import { toKurus } from "../accounting/accounting-money";
+import { formatKurus, toKurus } from "../accounting/accounting-money";
+import { openAdjustmentsTotal } from "./vendor-adjustments";
+import { isValidTurkishIban, normalizeIban } from "../../lib/iban";
 import { toTitleCaseTr } from "../../lib/name-case";
 import { isAcceptableVendorTaxId } from "../../lib/tckn";
 import type { BecomeIndividualSellerInput, UpdateVendorProfileInput, VendorLoginInput, VendorRegisterInput } from "./vendor-auth.schemas";
@@ -44,6 +47,10 @@ export class EmailInUseError extends Error {}
 export class SlugInUseError extends Error {}
 export class InvalidCredentialsError extends Error {}
 export class VendorBannedError extends Error {}
+// Hiç onaylanmamış bir başvurunun admin tarafından reddedilmesi (durum yine
+// "banned"; bkz. vendor.repository.ts wasVendorEverApproved). Kullanıcıya
+// "yasaklandı" yerine başvurunun onaylanmadığı söylenir.
+export class VendorApplicationRejectedError extends Error {}
 // bkz. kullanıcı isteği (2026-08-02): "satıcı üyelik iptali olacak" -
 // VendorBannedError'dan kasıtlı olarak AYRI: kendi isteğiyle kapatmış bir
 // satıcıya "hesabınız yasaklandı" demek yanıltıcı/rahatsız edici olurdu.
@@ -53,12 +60,17 @@ export class InvalidBankOtpError extends Error {}
 export class BankOtpNotApplicableError extends Error {}
 export class BankAccountOwnerMismatchError extends Error {}
 export class BankAccountConfirmationError extends Error {}
+export class InvalidIbanError extends Error {}
 export class InvalidResetTokenError extends Error {}
 export class EmailNotVerifiedError extends Error {}
 export class VendorNotFoundError extends Error {}
 export class VendorHasOpenOrdersError extends Error {}
 export class VendorHasOpenRefundsError extends Error {}
-export class VendorHasWithdrawableBalanceError extends Error {}
+export class VendorHasWithdrawableBalanceError extends Error {
+  constructor(readonly payable = "0.00") {
+    super("Satıcının ödenebilir bakiyesi var");
+  }
+}
 export class InvalidTcknError extends Error {}
 export class VendorLegalIdentityLockedError extends Error {
   constructor(readonly fields: LegalIdentityField[]) {
@@ -70,10 +82,12 @@ export class VendorLegalIdentityLockedError extends Error {
 // giren yasal kimlik alanları. Bireysel satıcıda yasal ad fullName'dir
 // (storeName yalnız görünen kullanıcı adı); kurumsal satıcıda sözleşmedeki
 // yasal ad storeName'dir (bkz. checkout.service.ts legalName).
-export type LegalIdentityField = "storeName" | "fullName" | "taxId" | "legalAddress";
+// taxOffice/legalCity/legalDistrict: e-Fatura ve muhasebe (Mikro) cari kartı
+// için; aynı kilit kuralına tabidir (boşsa satıcı doldurur, doluysa admin).
+export type LegalIdentityField = "storeName" | "fullName" | "taxId" | "taxOffice" | "legalAddress" | "legalCity" | "legalDistrict";
 const LEGAL_IDENTITY_FIELDS: Record<"individual" | "business", readonly LegalIdentityField[]> = {
-  individual: ["fullName", "taxId", "legalAddress"],
-  business: ["storeName", "taxId", "legalAddress"],
+  individual: ["fullName", "taxId", "taxOffice", "legalAddress", "legalCity", "legalDistrict"],
+  business: ["storeName", "taxId", "taxOffice", "legalAddress", "legalCity", "legalDistrict"],
 };
 
 type LegalIdentityVendor = {
@@ -82,7 +96,10 @@ type LegalIdentityVendor = {
   storeName: string;
   fullName: string;
   taxId: string | null;
+  taxOffice: string | null;
   legalAddress: string | null;
+  legalCity: string | null;
+  legalDistrict: string | null;
 };
 
 function normalizeLegalIdentityValue(field: LegalIdentityField, value: string | null | undefined): string {
@@ -312,7 +329,8 @@ export async function verifyVendorCredentials(input: VendorLoginInput) {
   // bkz. mağaza denetimi VU-16 (politika varsayılanı): askıdaki satıcı panele
   // kısıtlı modda girer (bkz. plugins/vendor-access.ts); yasaklı/kapalı giremez.
   if (vendor.status === "banned") {
-    throw new VendorBannedError();
+    if (await wasVendorEverApproved(vendor.id)) throw new VendorBannedError();
+    throw new VendorApplicationRejectedError();
   }
 
   if (!vendor.emailVerifiedAt) throw new EmailNotVerifiedError();
@@ -408,12 +426,20 @@ export async function updateVendorAccount(vendorId: number, input: UpdateVendorP
   for (const field of identity.unchanged) delete data[field];
   if (typeof data.taxId === "string" && data.taxId !== "") assertValidChangedTaxId(vendor.vendorType, data.taxId);
 
+  // Kayıtlı değer de normalize edilerek karşılaştırılır: 0104 öncesi boşluklu/
+  // küçük harfle kaydedilmiş bir IBAN, form aynı hesabı (normalize) yeniden
+  // gönderdiğinde "değişti" sayılıp yalnız telefon kaydında bile şifre
+  // istemesin. Değişmeyen değer yine yazılır ve böylece normalize olur.
   const bankFieldsSupplied = rest.bankIban !== undefined || rest.bankAccountHolder !== undefined || rest.bankName !== undefined;
+  const storedIban = normalizeIban(vendor.bankIban ?? "");
+  const storedHolder = (vendor.bankAccountHolder ?? "").trim();
+  const storedBankName = (vendor.bankName ?? "").trim();
   const bankChanged = bankFieldsSupplied && (
-    (rest.bankIban ?? vendor.bankIban ?? "") !== (vendor.bankIban ?? "")
-    || (rest.bankAccountHolder ?? vendor.bankAccountHolder ?? "") !== (vendor.bankAccountHolder ?? "")
-    || (rest.bankName ?? vendor.bankName ?? "") !== (vendor.bankName ?? "")
+    (rest.bankIban === undefined ? storedIban : normalizeIban(rest.bankIban)) !== storedIban
+    || (rest.bankAccountHolder?.trim() ?? storedHolder) !== storedHolder
+    || (rest.bankName?.trim() ?? storedBankName) !== storedBankName
   );
+  if (bankChanged && rest.bankIban && !isValidTurkishIban(rest.bankIban)) throw new InvalidIbanError();
 
   if (bankChanged) {
     if ((await bankChangeAuthMethod(vendor)) === "email_otp") {
@@ -493,9 +519,13 @@ export async function closeVendorSelfAccount(vendorId: number): Promise<void> {
   // bkz. mağaza denetimi VB-1: kapalı satıcı panele bir daha giremez - açık
   // iade talebi askıda kalır, çekilebilir bakiye de hiç ödenemezdi. Minimum
   // ödeme tutarının altındaki bakiye zaten çekilemediği için kapatmayı
-  // engellemez (aksi halde hesap hiç kapatılamazdı).
+  // engellemez (aksi halde hesap hiç kapatılamazdı). Ölçüt, ödeme talebinin
+  // kullandığı ödenebilir tutardır: cüzdan eksi açık kesintiler (ceza, AI
+  // bedeli; bkz. vendor-escrow.ts payable) - ham cüzdan 50 TL'yi geçse de
+  // kesintiler düşülünce ödenemeyecek bakiye kapatmayı engellemez.
   if ((await countOpenRefundsForVendor(vendorId)) > 0) throw new VendorHasOpenRefundsError();
-  if ((toKurus(vendor.walletBalance) ?? 0n) >= MIN_WITHDRAWABLE_KURUS) throw new VendorHasWithdrawableBalanceError();
+  const payableKurus = (toKurus(vendor.walletBalance) ?? 0n) - (toKurus(await openAdjustmentsTotal(vendorId)) ?? 0n);
+  if (payableKurus >= MIN_WITHDRAWABLE_KURUS) throw new VendorHasWithdrawableBalanceError(formatKurus(payableKurus));
 
   const result = await deleteVendorIfNoBusinessHistory(vendorId);
   if (result.status === "deleted") {

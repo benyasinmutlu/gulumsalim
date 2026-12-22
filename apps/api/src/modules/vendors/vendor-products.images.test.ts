@@ -104,7 +104,7 @@ describe("POST /vendor/products/:id/images cap", () => {
     const app = await buildApp();
     const res = await upload(app);
     expect(res.statusCode).toBe(409);
-    expect(mocks.insertProductImageWithinCap).toHaveBeenCalledWith(55, "/uploads/products/7/a.webp", false);
+    expect(mocks.insertProductImageWithinCap).toHaveBeenCalledWith(55, "/uploads/products/7/a.webp", false, { vendorType: undefined });
     expect(mocks.deleteObject).toHaveBeenCalledWith("/uploads/products/7/a.webp");
     await app.close();
   });

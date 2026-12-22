@@ -101,3 +101,14 @@ export function isProductSlugUniqueViolation(err: unknown): boolean {
   const { code, constraint } = pgErrorInfo(err);
   return code === "23505" && (!constraint || constraint.includes("slug"));
 }
+
+// bkz. satıcı paneli denetimi I8: galeri sınırı yalnız genel (vitrin)
+// fotoğrafları sayar; kusur fotoğrafları ayrı sınırlanır. Önceden kusur
+// fotoğrafı da 8'lik sınıra sayılıyordu ama sihirbaz 8 + 1 kusur fotoğrafına
+// izin veriyordu - 8 fotoğraflı kusurlu ürün hiç tamamlanamıyordu.
+export const MAX_PRODUCT_IMAGES = 8;
+export const MAX_DEFECT_PHOTOS = 3;
+
+export function productImageCap(isDefectPhoto: boolean): number {
+  return isDefectPhoto ? MAX_DEFECT_PHOTOS : MAX_PRODUCT_IMAGES;
+}

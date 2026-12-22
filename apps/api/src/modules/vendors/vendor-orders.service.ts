@@ -10,13 +10,52 @@ import { syncShipmentAfterItemStatusChange } from "../orders/shipment.repository
 import { findCustomerById } from "../auth/auth.repository";
 import { createCustomerNotification } from "../notifications/customer-notifications.repository";
 import { notifyCustomerItemCancelled } from "../orders/cancellation-notifications";
-import { findVendorOrderItem, ShipmentProviderRegisteredError, updateVendorOrderItemStatus } from "./vendor-orders.repository";
+import {
+  correctVendorOrderItemTracking,
+  findPaidOrderItemForAction,
+  findVendorOrderItem,
+  type OrderItemForAction,
+  ShipmentProviderRegisteredError,
+  updateVendorOrderItemStatus,
+} from "./vendor-orders.repository";
+import { type DeliverySource, isPttCarrierName, isPttTrackedShipment, sellerDeliveryBlockedMessage } from "../orders/delivery-rules";
+import { PTT_CANCEL_LOCK_MESSAGE, statusTransitionMessage } from "./vendor-orders.list";
 
-// bkz. satıcı denetimi VB-5.
-export const PTT_REGISTERED_CANCEL_MESSAGE = "Bu kalem için PTT kaydı oluşturuldu; iptal için destek ile iletişime geçin";
-import { DEFAULT_COMMISSION_RATE, resolveCommissionRate } from "./commission";
+// bkz. satıcı denetimi VB-5: PTT paketi teslim aldıktan sonra iptal yok.
+export const PTT_REGISTERED_CANCEL_MESSAGE = PTT_CANCEL_LOCK_MESSAGE.accepted;
+
+// Commit'ten sonraki bildirimler en iyi çabadır: hata yalnız loglanır, başarıyla
+// yazılmış durum değişikliği 500 dönüp satıcıyı tekrar denemeye (409) itmez.
+export type BestEffortLog = { warn: (obj: unknown, msg?: string) => void };
+
+async function bestEffort(log: BestEffortLog | undefined, context: Record<string, unknown>, label: string, task: () => Promise<unknown>) {
+  try {
+    await task();
+  } catch (err) {
+    log?.warn({ err, ...context }, label);
+  }
+}
+
+// bkz. satıcı denetimi I2 (2026-12-22): PTT ön kaydı olan kalemi başka bir
+// kargoyla göndermek PTT kaydını sildirir; satıcı bunu açıkça onaylamalıdır.
+export class PttReleaseConfirmationRequiredError extends Error {}
+export const PTT_RELEASE_CONFIRMATION_MESSAGE =
+  "Bu ürün için PTT kaydınız var. Ürünü başka bir kargo firmasıyla gönderirseniz PTT kaydınız silinecek. Onaylayıp tekrar kaydedin.";
+// PTT paketi teslim aldıysa taşıyıcı PTT olarak kalır.
+export const PTT_ACCEPTED_CARRIER_MESSAGE =
+  "PTT bu paketi teslim aldı; kargo firması PTT Kargo olarak kalmalı. Takip numarası PTT barkodudur.";
+
+function pttRegistrationOf(item: Pick<OrderItemForAction, "shipmentProvider" | "shipmentProviderStatus" | "shipmentProviderEvents" | "inPttPackage">) {
+  if (item.shipmentProvider !== "ptt" || !item.inPttPackage) return "none" as const;
+  const status = item.shipmentProviderStatus;
+  const hasEvents = Array.isArray(item.shipmentProviderEvents) && item.shipmentProviderEvents.length > 0;
+  if (status === "tracking" || status === "delivered" || (status === "registered" && hasEvents)) return "accepted" as const;
+  if (status === "registered" || status === "registering" || status === "registration_pending") return "pre_registered" as const;
+  return "none" as const;
+}
+import { commissionRateForDelivery, DEFAULT_COMMISSION_RATE } from "./commission";
 import { orderItemDeliveredEvent } from "../accounting/accounting-events";
-import { formatKurus, toKurus } from "../accounting/accounting-money";
+import { vendorSaleValue } from "../accounting/accounting-money";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 
 // bkz. kullanıcı isteği: "kargo ... gibi mailler gönderelim" - uygulama içi
@@ -60,30 +99,106 @@ export function calculateEarning(total: string, commissionRatePercent: number | 
   };
 }
 
-// Hakediş brütü = kalem toplamı - satıcı finansmanlı kampanya payı (>= 0).
+// Hakediş brütü = kalem toplamı - satıcı finansmanlı kampanya payı (>= 0) =
+// satıcının satış değeri (bkz. accounting-money.ts vendorSaleValue; satıcı
+// cezaları da aynı tabanı kullanır).
 export function earningGrossBase(total: string, vendorFundedCampaignDiscount: string | null | undefined): string {
-  const totalKurus = toKurus(total) ?? 0n;
-  const discountKurus = toKurus(vendorFundedCampaignDiscount ?? "0") ?? 0n;
-  const base = totalKurus - discountKurus;
-  return formatKurus(base > 0n ? base : 0n);
+  return vendorSaleValue(total, vendorFundedCampaignDiscount);
 }
 
 export class OrderItemNotFoundError extends Error {}
 export class InvalidStatusTransitionError extends Error {}
 
 export class MissingTrackingInfoError extends Error {}
+// Owner kararı (2026-12-15): satıcı kalemi "teslim edildi" yapamaz (409).
+export class SellerDeliveryNotAllowedError extends InvalidStatusTransitionError {}
+
+// Teslim bildirimi (site içi + e-posta). Metin bugünküyle aynıdır; yalnız
+// otomatik onayda müşteriye neden teslim sayıldığı ve ürün ulaşmadıysa ne
+// yapacağı söylenir. E-posta hatası teslimi geri almaz (sendOrderStatusEmail).
+async function notifyCustomerItemDelivered(item: OrderItemForAction, source: DeliverySource, autoConfirmDays: number) {
+  const auto = source === "auto";
+  await createCustomerNotification(
+    item.customerId,
+    "order_delivered",
+    "Siparişiniz Teslim Edildi",
+    auto
+      ? `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" kargoya verilişinin üzerinden ${autoConfirmDays} gün geçtiği için teslim edildi sayıldı. Ürün size ulaşmadıysa bizimle iletişime geçin.`
+      : `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" teslim edildi olarak işaretlendi.`,
+    `/hesabim/siparisler/${item.orderNumber}`,
+  );
+  const trackHref = `${env.SITE_URL}/hesabim/siparisler/${item.orderNumber}`;
+  await sendOrderStatusEmail(
+    item.customerId,
+    `Siparişiniz Teslim Edildi - #${item.orderNumber}`,
+    `Siparişiniz teslim edildi - #${item.orderNumber}`,
+    emailHeading("Siparişiniz Teslim Edildi ✅") +
+      (auto
+        ? `<p>#${escapeHtml(item.orderNumber)} numaralı siparişinizdeki ürün, kargoya verilişinin üzerinden ${autoConfirmDays} gün geçtiği için teslim edildi sayıldı:</p>`
+        : `<p>#${escapeHtml(item.orderNumber)} numaralı siparişinizdeki ürün teslim edildi olarak işaretlendi:</p>`) +
+      emailProductRow({
+        image: item.productImage,
+        name: item.productNameSnapshot,
+        meta: `${item.quantity} adet`,
+        priceHtml: `<strong>${Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</strong>`,
+        href: item.productSlug ? `/urun/${item.productSlug}` : undefined,
+      }) +
+      (auto ? `<p>Ürün size ulaşmadıysa lütfen bizimle iletişime geçin.</p>` : "") +
+      `<p>Bir sorun varsa sipariş sayfanızdan iade talebi oluşturabilirsiniz.</p>` +
+      emailButton(trackHref, "Siparişimi Görüntüle"),
+  );
+}
+
+// Teslimin TEK giriş noktası (PTT takibi, müşteri onayı, otomatik onay,
+// admin düzeltmesi). Yetki/kural denetimi çağırandadır; burada yalnız
+// "shipped" -> "delivered" geçişi, hakediş + muhasebe olayı
+// (markDeliveredAndCreditEarning) ve müşteri bildirimi yapılır. Kalem artık
+// "shipped" değilse (eşzamanlı başka bir onay ya da tekrar çalışan takip)
+// InvalidStatusTransitionError atılır, hiçbir şey ikinci kez yazılmaz ve
+// bildirim gitmez.
+export async function deliverOrderItem(
+  orderItemId: number,
+  options: { source: DeliverySource; deliveredAt?: Date; item?: OrderItemForAction },
+) {
+  const item = options.item ?? await findPaidOrderItemForAction(orderItemId);
+  if (!item) throw new OrderItemNotFoundError();
+  if (item.vendorStatus !== "shipped") {
+    throw new InvalidStatusTransitionError(`"${item.vendorStatus}" durumundaki kalem teslim edildi olarak işaretlenemez`);
+  }
+  const updated = await markDeliveredAndCreditEarning(item.vendorId, item.id, item.orderId, item.total, options.deliveredAt);
+  await notifyCustomerItemDelivered(item, options.source, env.DELIVERY_AUTO_CONFIRM_DAYS).catch(() => {});
+  return updated;
+}
+
+export interface TransitionOptions {
+  // PTT ön kaydı olan kalemi başka kargoyla gönderirken satıcı onayı (I2).
+  confirmPttRelease?: boolean;
+  log?: BestEffortLog;
+}
 
 export async function transitionOrderItemStatus(
   vendorId: number,
   orderItemId: number,
   nextStatus: Status,
   tracking?: { carrier: string; number: string },
+  options: TransitionOptions = {},
 ) {
   const item = await findVendorOrderItem(vendorId, orderItemId);
   if (!item) throw new OrderItemNotFoundError();
 
+  // Owner kararı (2026-12-15): satıcının tıklaması cayma süresini, hakediş
+  // blokajını ve komisyon tahakkukunu başlatmaz. PTT gönderisi PTT teslim
+  // kaydıyla, diğer kargolar müşteri onayı ya da N gün sonra otomatik teslim
+  // sayılır (bkz. orders/delivery-rules.ts, vendors/delivery-confirmation.ts).
+  if (nextStatus === "delivered") {
+    throw new SellerDeliveryNotAllowedError(sellerDeliveryBlockedMessage(
+      isPttTrackedShipment(item.shipmentProvider, item.shipmentProviderStatus, item.trackingCarrier, item.inPttPackage),
+      env.DELIVERY_AUTO_CONFIRM_DAYS,
+    ));
+  }
+
   if (!isTransitionAllowed(item.vendorStatus as Status, nextStatus)) {
-    throw new InvalidStatusTransitionError(`"${item.vendorStatus}" durumundan "${nextStatus}" durumuna geçilemez`);
+    throw new InvalidStatusTransitionError(statusTransitionMessage(item.vendorStatus, nextStatus));
   }
 
   // bkz. kullanıcı isteği: "satıcı takip kodunu sisteme girecek" - zod
@@ -94,33 +209,16 @@ export async function transitionOrderItemStatus(
     throw new MissingTrackingInfoError();
   }
 
-  if (nextStatus === "delivered") {
-    const updated = await markDeliveredAndCreditEarning(vendorId, item.id, item.orderId, item.total);
-    await createCustomerNotification(
-      item.customerId,
-      "order_delivered",
-      "Siparişiniz Teslim Edildi",
-      `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" teslim edildi olarak işaretlendi.`,
-      `/hesabim/siparisler/${item.orderNumber}`,
-    );
-    const trackHref = `${env.SITE_URL}/hesabim/siparisler/${item.orderNumber}`;
-    await sendOrderStatusEmail(
-      item.customerId,
-      `Siparişiniz Teslim Edildi - #${item.orderNumber}`,
-      `Siparişiniz teslim edildi - #${item.orderNumber}`,
-      emailHeading("Siparişiniz Teslim Edildi ✅") +
-        `<p>#${escapeHtml(item.orderNumber)} numaralı siparişinizdeki ürün teslim edildi olarak işaretlendi:</p>` +
-        emailProductRow({
-          image: item.productImage,
-          name: item.productNameSnapshot,
-          meta: `${item.quantity} adet`,
-          priceHtml: `<strong>${Number(item.total).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺</strong>`,
-          href: item.productSlug ? `/urun/${item.productSlug}` : undefined,
-        }) +
-        `<p>Bir sorun varsa sipariş sayfanızdan iade talebi oluşturabilirsiniz.</p>` +
-        emailButton(trackHref, "Siparişimi Görüntüle"),
-    );
-    return updated;
+  // bkz. satıcı denetimi I2: PTT kaydı olan kalem. PTT paketi teslim aldıysa
+  // taşıyıcı PTT kalır; ön kayıt aşamasında başka kargo seçmek PTT kaydını
+  // sildirir ve açık onay ister (onaysız 409; panel "PTT kaydınız silinecek" sorar).
+  if (nextStatus === "shipped" && tracking) {
+    const registration = pttRegistrationOf(item);
+    const otherCarrier = !isPttCarrierName(tracking.carrier);
+    if (registration === "accepted" && otherCarrier) throw new InvalidStatusTransitionError(PTT_ACCEPTED_CARRIER_MESSAGE);
+    if (registration === "pre_registered" && otherCarrier && !options.confirmPttRelease) {
+      throw new PttReleaseConfirmationRequiredError(PTT_RELEASE_CONFIRMATION_MESSAGE);
+    }
   }
 
   let updated: Awaited<ReturnType<typeof updateVendorOrderItemStatus>>;
@@ -129,19 +227,21 @@ export async function transitionOrderItemStatus(
       vendorId,
       orderItemId,
       item.vendorStatus as "pending" | "processing",
-      nextStatus as Exclude<Status, "pending">,
+      nextStatus as Exclude<Status, "pending" | "delivered">,
       tracking,
     );
   } catch (err) {
-    // bkz. satıcı denetimi VB-5: PTT ön kabulü oluşmuş kalem satıcıdan iptal edilemez (409).
-    if (err instanceof ShipmentProviderRegisteredError) throw new InvalidStatusTransitionError(PTT_REGISTERED_CANCEL_MESSAGE);
+    // bkz. satıcı denetimi VB-5: PTT sonucu belirsizken ya da PTT paketi teslim
+    // aldıktan sonra paketteki kalem satıcıdan iptal edilemez (409).
+    if (err instanceof ShipmentProviderRegisteredError) throw new InvalidStatusTransitionError(PTT_CANCEL_LOCK_MESSAGE[err.lock]);
     throw err;
   }
-  if (!updated) throw new InvalidStatusTransitionError("Sipariş kalemi başka bir işlem tarafından güncellendi");
+  if (!updated) throw new InvalidStatusTransitionError("Ürün bu sırada başka bir işlemle güncellendi. Sayfayı yenileyip tekrar deneyin.");
+  const context = { orderItemId, vendorId };
   // Satıcı ödenmiş kalemi iptal etti: müşteri iade bilgisiyle haberdar edilir
   // (site içi bildirim + e-posta). Bildirim hatası iptali geri almaz.
   if (nextStatus === "cancelled") {
-    await notifyCustomerItemCancelled({
+    await bestEffort(options.log, context, "Satıcı iptali müşteriye bildirilemedi", () => notifyCustomerItemCancelled({
       vendorId,
       customerId: item.customerId,
       orderNumber: item.orderNumber,
@@ -149,20 +249,24 @@ export async function transitionOrderItemStatus(
       quantity: item.quantity,
       total: item.total,
       paidAmount: updated.paidAmount ?? null,
+      // İptal transaction'ının hesapladığı gerçek iade tutarları (kalem net
+      // tutarı; satıcının son kalemiyse kargo ücreti de).
+      refundAmount: updated.refundAmount ?? null,
+      shippingRefundAmount: updated.shippingRefundAmount ?? null,
       productImage: item.productImage,
       productSlug: item.productSlug,
-    }, "vendor").catch(() => {});
+    }, "vendor"));
   }
-  if (updated && nextStatus === "shipped") {
-    await createCustomerNotification(
+  if (nextStatus === "shipped") {
+    await bestEffort(options.log, context, "Kargoya verildi bildirimi yazılamadı", () => createCustomerNotification(
       item.customerId,
       "order_shipped",
       "Siparişiniz Kargoya Verildi",
       `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" kargoya verildi.${tracking ? ` Takip no: ${tracking.number}` : ""}`,
       `/hesabim/siparisler/${item.orderNumber}`,
-    );
+    ));
     const trackHref = `${env.SITE_URL}/hesabim/siparisler/${item.orderNumber}`;
-    await sendOrderStatusEmail(
+    await bestEffort(options.log, context, "Kargoya verildi e-postası gönderilemedi", () => sendOrderStatusEmail(
       item.customerId,
       `Siparişiniz Kargoya Verildi - #${item.orderNumber}`,
       `Siparişiniz kargoya verildi - #${item.orderNumber}`,
@@ -177,9 +281,46 @@ export async function transitionOrderItemStatus(
         }) +
         (tracking ? `<p>Kargo Firması: <strong>${escapeHtml(tracking.carrier)}</strong><br>Takip No: <strong>${escapeHtml(tracking.number)}</strong></p>` : "") +
         emailButton(trackHref, "Siparişimi Takip Et"),
-    );
+    ));
   }
   return updated;
+}
+
+export class TrackingCorrectionItemNotFoundError extends Error {}
+
+// bkz. satıcı denetimi I1: kargodaki (PTT ile takip edilmeyen) kalemin yanlış
+// girilmiş taşıyıcı/takip numarası düzeltilir; müşteri yeni bilgiyle
+// bilgilendirilir (site içi + e-posta, en iyi çaba).
+export async function correctOrderItemTracking(
+  vendorId: number,
+  orderItemId: number,
+  tracking: { carrier: string; number: string },
+  options: { log?: BestEffortLog } = {},
+) {
+  const item = await findVendorOrderItem(vendorId, orderItemId);
+  if (!item) throw new TrackingCorrectionItemNotFoundError();
+  const result = await correctVendorOrderItemTracking(vendorId, orderItemId, tracking);
+  if (!result) throw new InvalidStatusTransitionError("Ürün bu sırada başka bir işlemle güncellendi. Sayfayı yenileyip tekrar deneyin.");
+  const context = { orderItemId, vendorId };
+  const orderHref = `/hesabim/siparisler/${item.orderNumber}`;
+  const text = `#${item.orderNumber} numaralı siparişinizdeki "${item.productNameSnapshot}" için kargo takip bilgisi güncellendi: ${tracking.carrier} - ${tracking.number}.`;
+  await bestEffort(options.log, context, "Takip düzeltmesi müşteriye bildirilemedi", () => createCustomerNotification(
+    item.customerId,
+    "order_tracking_updated",
+    "Kargo Takip Bilgisi Güncellendi",
+    text,
+    orderHref,
+  ));
+  await bestEffort(options.log, context, "Takip düzeltmesi e-postası gönderilemedi", () => sendOrderStatusEmail(
+    item.customerId,
+    `Kargo Takip Bilgisi Güncellendi - #${item.orderNumber}`,
+    `Kargo takip bilgisi güncellendi - #${item.orderNumber}`,
+    emailHeading("Kargo Takip Bilgisi Güncellendi") +
+      `<p>${escapeHtml(text)}</p>` +
+      `<p>Kargo Firması: <strong>${escapeHtml(tracking.carrier)}</strong><br>Takip No: <strong>${escapeHtml(tracking.number)}</strong></p>` +
+      emailButton(`${env.SITE_URL}${orderHref}`, "Siparişimi Takip Et"),
+  ));
+  return result.item;
 }
 
 // Kazanç kaydı teslimat onaylandığı anda oluşur ama cüzdana HENÜZ geçmez:
@@ -191,9 +332,12 @@ export async function transitionOrderItemStatus(
 // ya hep ya hiç yazılır. vendor_earnings.order_item_id UNIQUE olduğu için
 // aynı kalem yanlışlıkla iki kez "delivered"a alınsa bile çifte kazanç
 // kredisi imkansızdır.
-async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: number, orderId: number, total: string) {
+// deliveredAt: PTT teslim hareketinin tarihi (bkz. delivery-rules.ts
+// pttDeliveryDate); verilmezse ya da gelecekteyse "şimdi".
+async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: number, orderId: number, total: string, requestedDeliveredAt?: Date) {
   return db.transaction(async (tx) => {
-    const deliveredAt = new Date();
+    const now = new Date();
+    const deliveredAt = requestedDeliveredAt && requestedDeliveredAt.getTime() <= now.getTime() ? requestedDeliveredAt : now;
     // bkz. satıcı denetimi VB-9: sipariş satırı kilitlenir; eşzamanlı iki
     // "teslim edildi" geçişi birbirini eski durumda görüp siparişi "shipped"
     // bırakamaz.
@@ -205,26 +349,31 @@ async function markDeliveredAndCreditEarning(vendorId: number, orderItemId: numb
       .returning();
     if (!updatedItem) throw new InvalidStatusTransitionError("Sipariş kalemi başka bir işlem tarafından güncellendi");
 
-    // Komisyon: satıcıya özel oran, yoksa ürünün (ya da üst) kategorisine
-    // göre tablo (bkz. commission.ts). Ürün sonradan silinmiş olabilir: o
-    // zaman varsayılan oran.
-    const parentCategories = alias(categories, "parent_categories");
-    const [rateRow] = await tx
-      .select({
-        vendorOverride: vendors.commissionRate,
-        categorySlug: categories.slug,
-        parentCategorySlug: parentCategories.slug,
-      })
-      .from(vendors)
-      .leftJoin(products, eq(products.id, updatedItem.productId))
-      .leftJoin(categories, eq(categories.id, products.categoryId))
-      .leftJoin(parentCategories, eq(parentCategories.id, categories.parentId))
-      .where(eq(vendors.id, vendorId))
-      .limit(1);
-    const { rate } = resolveCommissionRate({
-      vendorOverride: rateRow?.vendorOverride,
-      categorySlug: rateRow?.categorySlug,
-      parentCategorySlug: rateRow?.parentCategorySlug,
+    // Komisyon: sipariş anında kaleme donmuş oran (order_items.commission_rate,
+    // bkz. order.repository.ts createOrderOnce). Satıcı ürünü satıştan sonra
+    // düşük oranlı bir kategoriye taşıyarak komisyonu düşüremez. 0090 öncesi
+    // kalemlerde oran yoktur: satıcıya özel oran, yoksa ürünün (ya da üst)
+    // kategorisine göre tablo (bkz. commission.ts). Ürün sonradan silinmiş
+    // olabilir: o zaman varsayılan oran.
+    const rate = await commissionRateForDelivery(updatedItem.commissionRate, async () => {
+      const parentCategories = alias(categories, "parent_categories");
+      const [rateRow] = await tx
+        .select({
+          vendorOverride: vendors.commissionRate,
+          categorySlug: categories.slug,
+          parentCategorySlug: parentCategories.slug,
+        })
+        .from(vendors)
+        .leftJoin(products, eq(products.id, updatedItem.productId))
+        .leftJoin(categories, eq(categories.id, products.categoryId))
+        .leftJoin(parentCategories, eq(parentCategories.id, categories.parentId))
+        .where(eq(vendors.id, vendorId))
+        .limit(1);
+      return {
+        vendorOverride: rateRow?.vendorOverride,
+        categorySlug: rateRow?.categorySlug,
+        parentCategorySlug: rateRow?.parentCategorySlug,
+      };
     });
     // Satıcı finansmanlı kampanya payı hakediş brütünden düşülür; kupon
     // indirimi platformundur ve burada yoktur (bkz. order_items.campaign_discount).

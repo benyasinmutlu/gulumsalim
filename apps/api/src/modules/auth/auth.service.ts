@@ -23,6 +23,7 @@ import {
 import type { LoginInput, RegisterInput, UpdateProfileInput } from "./auth.schemas";
 import type { SizePrefs } from "../../db/schema/customers";
 import { deleteObject } from "../../lib/storage";
+import { syncProductToIndexInBackground } from "../catalog/search-index.service";
 import { DUMMY_PASSWORD_HASH } from "../../lib/password-security";
 
 const SALT_ROUNDS = 12;
@@ -244,4 +245,7 @@ export async function deleteCustomerAccount(customerId: number): Promise<void> {
   const result = await deleteCustomerAccountData(customerId);
   if (result.status === "not_found") throw new CustomerNotFoundError();
   if (result.avatarUrl) deleteObject(result.avatarUrl).catch(() => {});
+  // Fotoğrafı silinen yorumların ürünleri "fotoğraflı yorum" filtresinden
+  // düşsün diye transaction commit edildikten sonra yeniden indekslenir.
+  for (const productId of result.reviewPhotoProductIds) syncProductToIndexInBackground(productId, "account deletion review photo");
 }

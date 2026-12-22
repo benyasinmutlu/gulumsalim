@@ -18,6 +18,7 @@ import {
 const DRAIN_INTERVAL_MS = 5000;
 const BATCH = 50;
 const MAX_ATTEMPTS = 8;
+const VARIANT_REQUIRED_ERROR = "Stok gönderilmedi: bu eşleme için varyant (beden/renk) seçilmemiş.";
 
 let timer: NodeJS.Timeout | null = null;
 let draining = false;
@@ -34,7 +35,8 @@ async function handleFail(row: DueRow, error: string): Promise<void> {
   }
 }
 
-async function drainOnce(): Promise<void> {
+// Testlerden de çağrılır (tek tur).
+export async function drainOnce(): Promise<void> {
   if (draining) return;
   draining = true;
   try {
@@ -43,6 +45,14 @@ async function drainOnce(): Promise<void> {
       // Listing kapalı -> beklet. Satıcı kendi kanal anahtarını girmemişse ->
       // beklet (pending kalır, hata değil; key girince otomatik işlenir).
       if (!row.enabled) continue;
+      // bkz. satıcı paneli denetimi C1: stok kaynağı belirsiz (varyant
+      // seçilmemiş) eşlemeye kuyruktaki eski olay itilmez - 0 stok gitmesin.
+      if (!row.stockSourceValid) {
+        if (row.claimToken && (await markOutboxFailed(row.id, row.claimToken, VARIANT_REQUIRED_ERROR))) {
+          await updateListingSyncError(row.listingId, VARIANT_REQUIRED_ERROR);
+        }
+        continue;
+      }
       const creds = await getVendorCredentials(row.vendorId, row.channel);
       if (!creds) continue;
       const client = getChannelClient(row.channel, creds);

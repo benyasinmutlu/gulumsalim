@@ -1,5 +1,6 @@
 import { countCustomerRedemptions, findCouponByCode, isMemberCustomer } from "./coupon.repository";
 import { revokeRewardCouponIfSourceVoid } from "./reward-coupon";
+import { kurusToNumber, numberToKurus, percentOfKurus, toKurus } from "../accounting/accounting-money";
 
 export class CouponNotFoundError extends Error {}
 export class CouponExpiredError extends Error {}
@@ -67,8 +68,15 @@ export async function validateAndComputeDiscount(
     if (usedByCustomer >= coupon.maxUsesPerCustomer) throw new CouponUsageLimitError();
   }
 
-  const discountAmount =
-    coupon.type === "percent" ? Math.round(subtotal * (Number(coupon.value) / 100) * 100) / 100 : Math.min(Number(coupon.value), subtotal);
+  return { coupon, discountAmount: couponDiscountAmount(coupon, subtotal) };
+}
 
-  return { coupon, discountAmount };
+// İndirim tam kuruşta hesaplanır: yüzde kuponda yarım kuruş yukarı yuvarlanır
+// (20.70 TL'nin %5'i = 1.04 TL; float Math.round 1.03 verebiliyordu), sabit
+// tutarlı kupon ara toplamı aşamaz.
+export function couponDiscountAmount(coupon: Pick<CouponRow, "type" | "value">, subtotal: number): number {
+  const subtotalKurus = numberToKurus(Math.max(0, subtotal));
+  if (coupon.type === "percent") return kurusToNumber(percentOfKurus(subtotalKurus, coupon.value));
+  const valueKurus = toKurus(coupon.value) ?? numberToKurus(Number(coupon.value));
+  return kurusToNumber(valueKurus < subtotalKurus ? valueKurus : subtotalKurus);
 }

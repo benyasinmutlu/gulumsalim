@@ -12,6 +12,7 @@ export const DEFAULT_FREE_SHIPPING_THRESHOLD = 500;
 // Admin panelden gelen ayar serbest metindir - hatalı bir değer ("abc",
 // negatif, boş) girilirse Number() ile NaN'a düşüp SEPET/ÖDEME TOPLAMINI
 // NaN yapabilirdi. Geçerli (sonlu, >= 0) değilse güvenle varsayılana düşülür.
+// free_shipping_limit = 0 "eşik yok" demektir (bkz. qualifiesForFreeShipping).
 function safePositiveNumber(raw: unknown, fallback: number): number {
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
   const n = Number(String(raw).replace(",", "."));
@@ -66,12 +67,20 @@ export function computeVendorShipping(
   const breakdown: VendorShippingRow[] = [];
   let total = 0;
   for (const [vendorId, g] of byVendor) {
-    const free = g.allFree || g.subtotal >= freeShippingThreshold;
+    const free = g.allFree || qualifiesForFreeShipping(g.subtotal, freeShippingThreshold);
     const fee = free ? 0 : baseFee;
     total += fee;
     breakdown.push({ vendorId, storeName: g.storeName, itemsSubtotal: g.subtotal, fee, free });
   }
   return { total, breakdown };
+}
+
+// Ücretsiz kargo eşiği (free_shipping_limit): 0 = eşik YOK, tutara göre
+// ücretsiz kargo kapalı (eskiden 0 her gönderiyi ücretsiz yapıyordu). Ürünün
+// kendi "ücretsiz kargo" bayrağı ve ücretsiz kargo kampanyaları bundan
+// bağımsız çalışır.
+export function qualifiesForFreeShipping(vendorSubtotal: number, freeShippingThreshold: number): boolean {
+  return freeShippingThreshold > 0 && vendorSubtotal >= freeShippingThreshold;
 }
 
 // Yalnızca toplamı isteyen çağıranlar (checkout) için ince sarmalayıcı - tek

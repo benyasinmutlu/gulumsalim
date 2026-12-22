@@ -125,12 +125,20 @@ export const orders = pgTable("orders", {
   // yazılır; bu kolondan önceki siparişlerde null (backfill: createdAt değil,
   // iyzico raporu esas alınmalı).
   paidAt: timestamp("paid_at", { withTimezone: true, precision: 3 }),
+  // iyzico sepet biçimi (bkz. orders/payment-basket.ts). 1 = eski: kalemler
+  // indirimsiz satır toplamıyla, price = ara toplam; kargo ve indirim yalnız
+  // paidPrice farkında (iyzico kalemlere oransal yayar). 2 = kalemler net
+  // tutarla + satıcı başına ayrı kargo kalemi (order_shipping_charges),
+  // price = paidPrice = toplam. Ödeme doğrulaması ve iade bu değere göre
+  // yapılır; 0101 öncesi (ve hâlâ bekleyen) siparişler 1 kalır.
+  paymentBasketVersion: integer("payment_basket_version").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
 }, (table) => ({
   customerIdx: index("idx_orders_customer").on(table.customerId, table.createdAt),
   paymentRefUnique: uniqueIndex("uniq_orders_payment_ref").on(table.paymentRef),
   checkoutIdempotencyKeyUnique: uniqueIndex("uniq_orders_checkout_idempotency_key").on(table.checkoutIdempotencyKey),
   moneyCheck: check("order_money_check", sql`${table.subtotal} >= 0 AND ${table.shippingFee} >= 0 AND ${table.discountAmount} >= 0 AND ${table.discountAmount} <= ${table.subtotal} AND ${table.total} = ${table.subtotal} - ${table.discountAmount} + ${table.shippingFee}`),
+  basketVersionCheck: check("order_payment_basket_version_check", sql`${table.paymentBasketVersion} IN (1, 2)`),
 }));
 
 // Bir müşterinin bir kuponu kaç kez kullandığını (maxUsesPerCustomer
@@ -180,6 +188,9 @@ export const shipments = pgTable("shipments", {
   providerEvents: jsonb("provider_events").notNull().default([]),
   shippedAt: timestamp("shipped_at", { withTimezone: true, precision: 3 }),
   deliveredAt: timestamp("delivered_at", { withTimezone: true, precision: 3 }),
+  // Takılan PTT gönderisi (N gün teslim yok ya da takip hatası) satıcıya bir
+  // kez bildirildiğinde yazılır (bkz. delivery-confirmation.ts).
+  attentionNotifiedAt: timestamp("attention_notified_at", { withTimezone: true, precision: 3 }),
   // Gönderen (satıcı) anlık görüntüsü - shipment oluşturulduğu anda
   // vendors.shipping* alanlarından kopyalanır (bkz. vendors.ts Faz 1
   // yorumu). Nullable: satıcı henüz kargo gönderim profilini doldurmamış
@@ -248,6 +259,18 @@ export const orderItems = pgTable("order_items", {
   // Satıcı finansmanlı kampanyada hakediş brütü total - campaign_discount
   // olur; kupon (platform finansmanlı) burada YOKTUR. 0079 öncesi kalemlerde 0.
   campaignDiscount: numeric("campaign_discount", { precision: 10, scale: 2 }).notNull().default("0.00"),
+  // Platform finansmanlı indirimin (kupon ya da platform kampanyası) bu
+  // kaleme düşen payı - satın alma anında tam kuruşta dağıtılır (en büyük
+  // kalan). Hakedişi ve satıcı cezalarını ETKİLEMEZ; yalnız müşterinin bu
+  // kalem için ödediği net tutarı (total - campaign_discount -
+  // platform_discount) belirler. Ödeme sepeti v2'de kalem iyzico'ya bu net
+  // tutarla gider. 0101 öncesi kalemlerde 0.
+  platformDiscount: numeric("platform_discount", { precision: 10, scale: 2 }).notNull().default("0.00"),
+  // Sipariş anında donmuş platform komisyon oranı (yüzde, bkz. commission.ts
+  // resolveCommissionRate). Teslimde hakediş bu oranla hesaplanır; satıcı
+  // ürünü sonradan daha düşük oranlı bir kategoriye taşısa da değişmez.
+  // 0090 öncesi kalemlerde null kalır ve teslim anındaki oran kullanılır.
+  commissionRate: numeric("commission_rate", { precision: 5, scale: 2 }),
   vendorStatus: orderStatusEnum("vendor_status").notNull().default("pending"),
   // Kargo bilgisi satici tarafindan girilir (urunu satici kargoluyor) -
   // hem musteri hem admin gorebilir. "shipped" durumuna gecerken zorunlu
@@ -273,6 +296,10 @@ export const orderItems = pgTable("order_items", {
   // Kalemin teslim edildiği / iptal edildiği an (e-Arşiv ve cayma süresi).
   deliveredAt: timestamp("delivered_at", { withTimezone: true, precision: 3 }),
   cancelledAt: timestamp("cancelled_at", { withTimezone: true, precision: 3 }),
+  // Kalem, gönderinin PTT kaydına (paketine) dahil mi: satıcı kayıt sırasında
+  // seçer (varsayılan: hazırlanmayı bekleyen tüm kalemler). PTT teslimi yalnız
+  // bu kalemleri kargoya verildi/teslim edildi yapar (bkz. 0102).
+  inPttPackage: boolean("in_ptt_package").notNull().default(false),
 }, (table) => ({
   vendorIdx: index("idx_order_items_vendor").on(table.vendorId, table.vendorStatus),
   orderIdx: index("idx_order_items_order").on(table.orderId),
@@ -280,6 +307,48 @@ export const orderItems = pgTable("order_items", {
   paymentItemRefUnique: uniqueIndex("uniq_order_items_payment_item_ref").on(table.paymentItemRef),
   packageUnitsCheck: check("order_item_package_units_check", sql`${table.packageUnits} BETWEEN 1 AND 100`),
   moneyCheck: check("order_item_money_check", sql`${table.quantity} > 0 AND ${table.unitPrice} >= 0 AND ${table.total} = ${table.unitPrice} * ${table.quantity}`),
+  platformDiscountCheck: check("order_item_platform_discount_check", sql`${table.platformDiscount} >= 0`),
+}));
+
+// Ödeme sepeti v2 (bkz. orders/payment-basket.ts): siparişte kargo ücreti
+// alınan her satıcı için iyzico'ya ayrı bir kargo sepet kalemi gider ve
+// burada saklanır. Kargo ücreti platformundur (tek PTT sözleşmesi), satıcı
+// hakedişine girmez. Mesafeli Sözleşmeler Yönetmeliği md.15: cayma/iptalde
+// teslim masrafı da iade edilir - bir satıcının siparişteki SON canlı kalemi
+// iptal/iade olunca o satıcının kargo ücreti iade borcu açılır
+// (refund_status pending) ve kalem iadeleriyle aynı akışla (iyzico kalem
+// iadesi, belirsiz sonuçta elle kontrol) iade edilir.
+export const SHIPPING_REFUND_STATUSES = ["none", "pending", "refunding", "refunded"] as const;
+export const orderShippingCharges = pgTable("order_shipping_charges", {
+  id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+  orderId: bigint("order_id", { mode: "number" }).notNull().references(() => orders.id),
+  vendorId: bigint("vendor_id", { mode: "number" }).notNull().references(() => vendors.id),
+  // Müşteriden bu satıcı için alınan kargo ücreti (sözleşmedeki tutar).
+  amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+  // iyzico basket item id (kargo-<siparişNo>-<satıcıId>) ve başarılı CF
+  // Retrieve sonucundaki kalem işlem kimliği/tahsil edilen tutar.
+  paymentItemRef: text("payment_item_ref").notNull(),
+  paymentTransactionId: text("payment_transaction_id"),
+  paidAmount: numeric("paid_amount", { precision: 10, scale: 2 }),
+  // none: iade borcu yok | pending: satıcının son kalemi iptal/iade oldu,
+  // para iadesi bekliyor | refunding: iyzico'ya istek gitti (sonuç belirsizse
+  // admin iyzico panelinden kontrol eder) | refunded: iade tamamlandı.
+  refundStatus: text("refund_status").notNull().default("none"),
+  refundRequestedAt: timestamp("refund_requested_at", { withTimezone: true, precision: 3 }),
+  // "refunding" sırasında İSTENEN, "refunded" olunca sağlayıcı yanıtıyla
+  // doğrulanmış tutar; providerRefundRef isteğin conversationId'si.
+  refundedAmount: numeric("refunded_amount", { precision: 10, scale: 2 }),
+  providerRefundRef: text("provider_refund_ref"),
+  refundedAt: timestamp("refunded_at", { withTimezone: true, precision: 3 }),
+  createdAt: timestamp("created_at", { withTimezone: true, precision: 3 }).notNull().defaultNow(),
+}, (table) => ({
+  orderVendorUnique: uniqueIndex("uniq_order_shipping_charges_order_vendor").on(table.orderId, table.vendorId),
+  paymentItemRefUnique: uniqueIndex("uniq_order_shipping_charges_payment_item_ref").on(table.paymentItemRef),
+  refundQueueIdx: index("idx_order_shipping_charges_refund_queue")
+    .on(table.refundStatus, table.refundRequestedAt)
+    .where(sql`${table.refundStatus} IN ('pending', 'refunding')`),
+  amountCheck: check("order_shipping_charge_amount_check", sql`${table.amount} > 0 AND (${table.paidAmount} IS NULL OR ${table.paidAmount} >= 0) AND (${table.refundedAmount} IS NULL OR ${table.refundedAmount} > 0)`),
+  refundStatusCheck: check("order_shipping_charge_refund_status_check", sql`${table.refundStatus} IN ('none', 'pending', 'refunding', 'refunded')`),
 }));
 
 // Müşterinin bir sipariş kalemi için iade talebi - bkz. kullanıcı isteği:

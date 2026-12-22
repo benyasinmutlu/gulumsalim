@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ClientApiError, fetchJson, mutateJson } from "@/lib/client-api";
-import type { AdminOrphanedPayment, AdminRefundRow } from "@/lib/types";
+import type { AdminOrphanedPayment, AdminRefundRow, AdminShippingRefundRow } from "@/lib/types";
 
 const STATUS_LABEL: Record<AdminRefundRow["status"], string> = {
   pending: "Satıcı Kararı Bekliyor",
@@ -32,15 +32,24 @@ const FILTERS: { value: AdminRefundRow["status"] | ""; label: string }[] = [
   { value: "rejected", label: "Reddedilen" },
 ];
 
+// bkz. satıcı denetimi C1: satıcının bu kadar gündür yanıtlamadığı müşteri
+// iade talebi vurgulanır; yönetici satıcı adına gerekçeyle karar verebilir.
+const STALE_VENDOR_DAYS = 3;
+
+function daysSince(iso: string): number {
+  return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+}
+
 function tl(value: string) {
   return Number(value).toLocaleString("tr-TR", { minimumFractionDigits: 2 }) + " ₺";
 }
 
 // bkz. kullanıcı isteği: "iadeyi onaylarsa satıcı ... ürün satıcıya teslim
-// edildiğinden emin olduğumuzda müşteriye parasını iade edeceğiz" - admin
-// artık onay/red kararı vermiyor (bu satıcının işi, bkz. satici panel), tek
-// yetkisi satıcı "ürünü teslim aldım" dedikten sonra gerçek parasal iadeyi
-// (iyzico) tetiklemek.
+// edildiğinden emin olduğumuzda müşteriye parasını iade edeceğiz" - onay/red
+// kararı satıcının işidir (bkz. satici panel); admin satıcı "ürünü teslim
+// aldım" dedikten sonra gerçek parasal iadeyi (iyzico) tetikler. Satıcı askıda
+// ya da yanıt vermiyorsa admin bekleyen talebi satıcı adına gerekçeyle
+// onaylayabilir/reddedebilir (satıcı denetimi C1, denetim günlüğüne yazılır).
 export default function RefundsManager() {
   const [data, setData] = useState<{ items: AdminRefundRow[]; counts: Record<string, number> } | null>(null);
   const [status, setStatus] = useState<AdminRefundRow["status"] | "">("");
@@ -50,15 +59,52 @@ export default function RefundsManager() {
   // sonra iyzico'nun başarılı bildirdiği (parası çekilmiş) ödemeler.
   const [orphaned, setOrphaned] = useState<AdminOrphanedPayment[]>([]);
   const [ackBusyId, setAckBusyId] = useState<number | null>(null);
+  // Sepet v2 kargo ücreti iadeleri: normalde kalem iadesiyle birlikte yapılır;
+  // burada yalnız bekleyen (hata) ve iyzico kontrolü gerekenler görünür.
+  const [shippingRefunds, setShippingRefunds] = useState<AdminShippingRefundRow[]>([]);
+  const [shippingBusyId, setShippingBusyId] = useState<number | null>(null);
 
   async function load() {
     const params = status ? `?status=${status}` : "";
-    const [refunds, orphanedPayments] = await Promise.all([
+    const [refunds, orphanedPayments, shipping] = await Promise.all([
       fetchJson<{ items: AdminRefundRow[]; counts: Record<string, number> }>(`/admin/refunds${params}`),
       fetchJson<{ items: AdminOrphanedPayment[] }>("/admin/accounting/orphaned-payments").catch(() => ({ items: [] })),
+      fetchJson<{ items: AdminShippingRefundRow[] }>("/admin/shipping-refunds").catch(() => ({ items: [] as AdminShippingRefundRow[] })),
     ]);
     setData(refunds);
     setOrphaned(orphanedPayments.items);
+    setShippingRefunds(shipping.items.filter((row) => row.refundStatus !== "refunded"));
+  }
+
+  async function releaseShipping(id: number, amount: string) {
+    if (!confirm(`Müşteriye ${tl(amount)} kargo ücreti iadesi yapılacak. Onaylıyor musunuz?`)) return;
+    setShippingBusyId(id);
+    setError(null);
+    try {
+      await mutateJson(`/admin/shipping-refunds/${id}/release`, "POST");
+      await load();
+    } catch (err) {
+      setError(err instanceof ClientApiError ? err.message : "Kargo ücreti iadesi başarısız oldu");
+    } finally {
+      setShippingBusyId(null);
+    }
+  }
+
+  async function reconcileShipping(id: number, providerStatus: "refunded" | "not_refunded") {
+    const message = providerStatus === "refunded"
+      ? "iyzico panelinde bu kargo ücreti iadesinin gerçekten tamamlandığını gördünüz mü? Yerel kayıt tamamlanacak."
+      : "iyzico panelinde kargo ücreti iadesinin yapılmadığını doğruladınız mı? Kayıt yeniden iade edilebilir duruma açılacak.";
+    if (!confirm(message)) return;
+    setShippingBusyId(id);
+    setError(null);
+    try {
+      await mutateJson(`/admin/shipping-refunds/${id}/reconcile`, "POST", { providerStatus });
+      await load();
+    } catch (err) {
+      setError(err instanceof ClientApiError ? err.message : "Kargo iadesi mutabakatı kaydedilemedi");
+    } finally {
+      setShippingBusyId(null);
+    }
   }
 
   async function acknowledge(id: number) {
@@ -80,6 +126,23 @@ export default function RefundsManager() {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
+
+  async function decideOnBehalf(id: number, action: "approve" | "reject") {
+    const reason = prompt(action === "approve"
+      ? "Satıcı adına ONAY gerekçesi (müşteriye ve satıcıya gösterilir, en az 5 karakter):"
+      : "Satıcı adına RED gerekçesi (müşteriye ve satıcıya gösterilir, en az 5 karakter):");
+    if (!reason || reason.trim().length < 5) return;
+    setBusyId(id);
+    setError(null);
+    try {
+      await mutateJson(`/admin/refunds/${id}/decide`, "POST", { action, reason: reason.trim() });
+      await load();
+    } catch (err) {
+      setError(err instanceof ClientApiError ? err.message : "Karar kaydedilemedi");
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   async function release(id: number, amount: string) {
     if (!confirm(`Müşteriye ${tl(amount)} gerçek para iadesi yapılacak. Onaylıyor musunuz?`)) return;
@@ -179,6 +242,75 @@ export default function RefundsManager() {
         </div>
       )}
 
+      {shippingRefunds.length > 0 && (
+        <div className="admin-card">
+          <div className="admin-card-header">
+            <h2>Kargo Ücreti İadeleri</h2>
+          </div>
+          <div className="admin-card-body" style={{ fontSize: "0.85rem" }}>
+            <p style={{ marginTop: 0 }}>
+              Satıcının siparişteki son ürünü iptal/iade edildiğinde müşterinin o satıcı için ödediği kargo ücreti de iade edilir
+              (Mesafeli Sözleşmeler Yönetmeliği md.15). Normalde ürün iadesiyle birlikte otomatik yapılır; burada kalanlar bekleyen ya da
+              iyzico kontrolü gereken kargo iadeleridir.
+            </p>
+            <div style={{ overflowX: "auto" }}>
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Sipariş</th>
+                    <th>Satıcı</th>
+                    <th>Müşteri</th>
+                    <th>Kargo Ücreti</th>
+                    <th>Durum</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shippingRefunds.map((s) => (
+                    <tr key={s.id}>
+                      <td>{s.orderNumber}</td>
+                      <td style={{ fontSize: "0.85rem" }}>{s.vendorStoreName}</td>
+                      <td style={{ fontSize: "0.85rem" }}>{s.customerName}</td>
+                      <td style={{ fontWeight: 700, color: "var(--admin-error)" }}>{tl(s.refundAmount)}</td>
+                      <td>
+                        <span className={`admin-badge admin-badge-${s.refundStatus === "pending" ? "active" : "pending"}`}>
+                          {s.refundStatus === "pending" ? "Para İadesi Bekliyor" : "İyzico Kontrolü Gerekli"}
+                        </span>
+                      </td>
+                      <td style={{ textAlign: "right" }}>
+                        {s.refundStatus === "pending" && (
+                          <button className="admin-btn admin-btn-success admin-btn-sm" disabled={shippingBusyId === s.id} onClick={() => releaseShipping(s.id, s.refundAmount)}>
+                            {shippingBusyId === s.id ? "İşleniyor..." : "Kargo Ücretini İade Et"}
+                          </button>
+                        )}
+                        {s.refundStatus === "refunding" && (
+                          <div style={{ display: "grid", gap: 6, minWidth: 180 }}>
+                            <small style={{ color: "var(--admin-warning)", display: "block" }}>
+                              Otomatik tekrar kapalıdır. Önce iyzico panelinden kontrol edin.
+                            </small>
+                            {s.providerRefundRef && (
+                              <small style={{ display: "block", wordBreak: "break-all", color: "var(--admin-text-muted)" }}>
+                                conversationId: {s.providerRefundRef}
+                              </small>
+                            )}
+                            <button className="admin-btn admin-btn-success admin-btn-sm" disabled={shippingBusyId === s.id} onClick={() => reconcileShipping(s.id, "refunded")}>
+                              Panelde İade Edilmiş
+                            </button>
+                            <button className="admin-btn admin-btn-secondary admin-btn-sm" disabled={shippingBusyId === s.id} onClick={() => reconcileShipping(s.id, "not_refunded")}>
+                              İade Olmamış, Yeniden Aç
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="admin-card">
         <div className="admin-card-header">
           <h2>İadeler</h2>
@@ -263,8 +395,26 @@ export default function RefundsManager() {
                       <span className={`admin-badge admin-badge-${STATUS_BADGE[r.status]}`}>
                         {(r.source === "vendor_cancel" || r.source === "admin" || r.source === "customer_cancel") && r.status === "item_received" ? "Para İadesi Bekliyor (İptal)" : STATUS_LABEL[r.status]}
                       </span>
+                      <div style={{ fontSize: "0.75rem", color: r.status === "pending" && daysSince(r.requestedAt) >= STALE_VENDOR_DAYS ? "var(--admin-error)" : "var(--admin-text-muted)", marginTop: 4 }}>
+                        {daysSince(r.requestedAt) === 0 ? "Bugün açıldı" : `${daysSince(r.requestedAt)} gün önce açıldı`}
+                        {r.status === "pending" && daysSince(r.requestedAt) >= STALE_VENDOR_DAYS ? " · satıcı yanıt vermiyor" : ""}
+                      </div>
+                      {r.adminNote && r.source === "customer" && (
+                        <div style={{ fontSize: "0.75rem", color: "var(--admin-text-muted)", marginTop: 4 }}>Yönetim notu: {r.adminNote}</div>
+                      )}
                     </td>
                     <td style={{ textAlign: "right" }}>
+                      {r.status === "pending" && r.source === "customer" && (
+                        <div style={{ display: "grid", gap: 6, minWidth: 170 }}>
+                          <small style={{ color: "var(--admin-text-muted)", display: "block" }}>Satıcı adına karar (gerekçeli, kayda geçer)</small>
+                          <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === r.id} onClick={() => decideOnBehalf(r.id, "approve")}>
+                            Satıcı Adına Onayla
+                          </button>
+                          <button className="admin-btn admin-btn-secondary admin-btn-sm" disabled={busyId === r.id} onClick={() => decideOnBehalf(r.id, "reject")}>
+                            Satıcı Adına Reddet
+                          </button>
+                        </div>
+                      )}
                       {r.status === "item_received" && (
                         <button className="admin-btn admin-btn-success admin-btn-sm" disabled={busyId === r.id} onClick={() => release(r.id, r.refundAmount)}>
                           {busyId === r.id ? "İşleniyor..." : "Parayı İade Et"}

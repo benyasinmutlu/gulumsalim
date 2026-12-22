@@ -624,6 +624,48 @@
       "when": 1797298225000,
       "tag": "0088_checkout_profiles",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1797350815424,
+      "tag": "0089_vendor_invoice_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797352967055,
+      "tag": "0090_order_item_commission_rate",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797352967056,
+      "tag": "0100_marketplace_excel_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1797352967057,
+      "tag": "0101_payment_basket_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1797962615895,
+      "tag": "0102_vendor_orders_messaging_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1797963031827,
+      "tag": "0104_vendor_payout_rejected_period_iban_normalize",
+      "breakpoints": true
     }
   ]
 }

@@ -4,9 +4,11 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, orderItems, orderRefunds, orders, vendorEarnings, vendors } from "../../db/schema/index";
 import { refundCompletedEvent, type RefundAmountSource } from "../accounting/accounting-events";
-import { resolveRefundAmount } from "../accounting/accounting-money";
+import { resolveItemRefundAmount } from "../accounting/accounting-money";
 import { enqueueAccountingEventTx } from "../accounting/accounting-outbox.repository";
 import { debitRefundedEarningTx } from "../vendors/vendor-adjustments";
+import { lockOrderRowForItem } from "../orders/order.repository";
+import { markVendorShippingRefundDueTx } from "../orders/shipping-refunds.repository";
 
 export class RefundNotFoundError extends Error {}
 export class InvalidRefundStateError extends Error {}
@@ -34,6 +36,9 @@ export async function listRefunds(status?: "pending" | "approved" | "rejected" |
       productNameSnapshot: orderItems.productNameSnapshot,
       total: orderItems.total,
       paidAmount: orderItems.paidAmount,
+      campaignDiscount: orderItems.campaignDiscount,
+      platformDiscount: orderItems.platformDiscount,
+      paymentBasketVersion: orders.paymentBasketVersion,
       source: orderRefunds.source,
       refundedAmount: orderRefunds.refundedAmount,
       providerRefundRef: orderRefunds.providerRefundRef,
@@ -47,16 +52,58 @@ export async function listRefunds(status?: "pending" | "approved" | "rejected" |
 
   const rows = await (status ? base.where(eq(orderRefunds.status, status)) : base);
   // refundAmount: admin'in "Parayı İade Et" ile göndereceği (ya da gönderilmiş)
-  // tutar - claimRefundForRelease ile aynı kural (bkz. resolveRefundAmount).
-  return rows.map((row) => ({
+  // tutar - claimRefundForRelease ile aynı kural (bkz. resolveItemRefundAmount).
+  return rows.map(({ campaignDiscount, platformDiscount, paymentBasketVersion, ...row }) => ({
     ...row,
-    refundAmount: row.refundedAmount ?? resolveRefundAmount(row.total, row.paidAmount).amount,
+    refundAmount: row.refundedAmount ?? resolveItemRefundAmount({
+      total: row.total,
+      paidAmount: row.paidAmount,
+      campaignDiscount,
+      platformDiscount,
+      paymentBasketVersion,
+    }).amount,
   }));
 }
 
 export async function countRefundsByStatus() {
   const rows = await db.select({ status: orderRefunds.status, count: sql<number>`COUNT(*)` }).from(orderRefunds).groupBy(orderRefunds.status);
   return Object.fromEntries(rows.map((r) => [r.status, Number(r.count)]));
+}
+
+// Satıcının bu kadar gündür yanıtlamadığı müşteri iade talebi yöneticiye
+// "satıcı yanıt vermiyor" olarak gösterilir (admin rozeti + liste vurgusu).
+export const STALE_VENDOR_REFUND_DAYS = 3;
+
+export function staleVendorRefundCutoff(now = new Date()): Date {
+  return new Date(now.getTime() - STALE_VENDOR_REFUND_DAYS * 24 * 60 * 60 * 1000);
+}
+
+export class RefundDecisionNotAllowedError extends Error {}
+
+// bkz. satıcı denetimi C1 (2026-12-22): satıcı askıda/yanıt vermiyorsa müşteri
+// iade talebi sonsuza dek "beklemede" kalıyordu. Yönetici, karar bekleyen
+// (pending) bir MÜŞTERİ talebini satıcı adına gerekçeyle onaylar/reddeder;
+// gerekçe admin_note'a, kim yaptığı denetim günlüğüne yazılır (route).
+// Sonraki adımlar (müşteri iade kargosu, satıcının teslim alması, para iadesi)
+// değişmez.
+export async function decideRefundOnVendorBehalf(refundId: number, decision: "approved" | "rejected", reason: string) {
+  const [row] = await db
+    .update(orderRefunds)
+    .set({ status: decision, adminNote: reason, processedAt: new Date() })
+    .where(and(eq(orderRefunds.id, refundId), eq(orderRefunds.status, "pending"), eq(orderRefunds.source, "customer")))
+    .returning();
+  if (row) return row;
+  const [existing] = await db
+    .select({ status: orderRefunds.status, source: orderRefunds.source })
+    .from(orderRefunds)
+    .where(eq(orderRefunds.id, refundId))
+    .limit(1);
+  if (!existing) throw new RefundNotFoundError();
+  throw new RefundDecisionNotAllowedError(
+    existing.source !== "customer"
+      ? "Bu kayıt bir iptal iadesidir; onay/red kararı gerekmez."
+      : "Bu talep için zaten karar verilmiş.",
+  );
 }
 
 // releaseRefund'ın (bkz. admin-refunds.service.ts) iyzico çağrısından ÖNCE
@@ -78,14 +125,27 @@ export async function claimRefundForRelease(refundId: number) {
     }
 
     const [item] = await tx
-      .select({ orderId: orderItems.orderId, total: orderItems.total, paidAmount: orderItems.paidAmount, paymentTransactionId: orderItems.paymentTransactionId })
+      .select({
+        orderId: orderItems.orderId,
+        total: orderItems.total,
+        paidAmount: orderItems.paidAmount,
+        campaignDiscount: orderItems.campaignDiscount,
+        platformDiscount: orderItems.platformDiscount,
+        paymentTransactionId: orderItems.paymentTransactionId,
+        productNameSnapshot: orderItems.productNameSnapshot,
+      })
       .from(orderItems)
       .where(eq(orderItems.id, refund.orderItemId))
       .limit(1);
     if (!item) throw new Error("Sipariş kalemi bulunamadı");
 
     const [order] = await tx
-      .select({ paymentId: orders.paymentTransactionId })
+      .select({
+        paymentId: orders.paymentTransactionId,
+        paymentBasketVersion: orders.paymentBasketVersion,
+        orderNumber: orders.orderNumber,
+        customerId: orders.customerId,
+      })
       .from(orders)
       .where(eq(orders.id, item.orderId))
       .limit(1);
@@ -106,10 +166,18 @@ export async function claimRefundForRelease(refundId: number) {
 
     // bkz. muhasebe denetim raporu B4: iade, iyzico'nun bu kalem için tahsil
     // ettiği tutarı (paid_amount) aşamaz; bilinmiyorsa eski davranış (kalem
-    // toplamı). İstenen tutar ve bu isteğin conversationId'si claim ile birlikte
+    // toplamı). Sepet v2'de kalem net tutarla tahsil edildiği için iade net
+    // tutardır (kargo ayrı kalemdir, bkz. shipping-refunds.repository.ts).
+    // İstenen tutar ve bu isteğin conversationId'si claim ile birlikte
     // yazılır: sonuç belirsiz kalırsa admin iyzico panelinde bu referansla arar
     // ve elle onay (confirmRefundReleaseAfterProviderCheck) aynı tutarı kaydeder.
-    const { amount: refundAmount, basis: refundAmountBasis } = resolveRefundAmount(item.total, item.paidAmount);
+    const { amount: refundAmount, basis: refundAmountBasis } = resolveItemRefundAmount({
+      total: item.total,
+      paidAmount: item.paidAmount,
+      campaignDiscount: item.campaignDiscount,
+      platformDiscount: item.platformDiscount,
+      paymentBasketVersion: order?.paymentBasketVersion,
+    });
     if (refundAmount === "0.00") throw new InvalidRefundAmountError();
     const conversationId: string = randomUUID();
     await tx
@@ -126,6 +194,11 @@ export async function claimRefundForRelease(refundId: number) {
     return {
       refundId: refund.id,
       orderItemId: refund.orderItemId,
+      orderId: item.orderId,
+      // Müşteriye "iadeniz yapıldı" bildirimi için.
+      orderNumber: order?.orderNumber ?? null,
+      customerId: order?.customerId ?? null,
+      productNameSnapshot: item.productNameSnapshot,
       vendorId: refund.vendorId,
       itemTotal: item.total,
       refundAmount,
@@ -161,6 +234,9 @@ export async function commitRefundRelease(
 ) {
   const committed = await db.transaction(async (tx) => {
     const refundedAt = new Date();
+    // Sipariş satırı önce kilitlenir (VB-9 kilit sırası): aynı satıcının son
+    // iki kalemi eşzamanlı iade/iptal edilirse kargo iadesi kaçmasın.
+    await lockOrderRowForItem(tx, orderItemId);
     const [refund] = await tx
       .update(orderRefunds)
       .set({
@@ -179,6 +255,9 @@ export async function commitRefundRelease(
       .where(eq(orderItems.id, orderItemId))
       .returning({ orderId: orderItems.orderId, productId: orderItems.productId });
     if (!item) throw new Error("Sipariş kalemi bulunamadı");
+    // Satıcının son canlı kalemi iade edildiyse kargo ücreti iade borcu açılır
+    // (sepet v2; idempotent - iptalde zaten açılmışsa no-op).
+    await markVendorShippingRefundDueTx(tx, item.orderId, vendorId, refundedAt);
 
     // Escrow: kazanç serbest bırakılmadıysa bakiyede yoktur (düşülecek bir şey
     // yok); bırakılmışsa bakiyeden düşülür, yetmeyen kısım refund_clawback
@@ -225,6 +304,8 @@ export async function resetRefundReleaseClaim(refundId: number): Promise<boolean
 // ikinci bir para iadesi istegi GONDERMEZ.
 export async function confirmRefundReleaseAfterProviderCheck(refundId: number) {
   const committed = await db.transaction(async (tx) => {
+    const [claimed] = await tx.select({ orderItemId: orderRefunds.orderItemId }).from(orderRefunds).where(eq(orderRefunds.id, refundId)).limit(1);
+    if (claimed) await lockOrderRowForItem(tx, claimed.orderItemId);
     const [refund] = await tx
       .select({
         orderItemId: orderRefunds.orderItemId,
@@ -259,6 +340,7 @@ export async function confirmRefundReleaseAfterProviderCheck(refundId: number) {
       .returning();
     if (!updated) throw new InvalidRefundStateError();
     await tx.update(orderItems).set({ vendorStatus: "refunded" }).where(eq(orderItems.id, refund.orderItemId));
+    await markVendorShippingRefundDueTx(tx, item.orderId, refund.vendorId, refundedAt);
     const debit = earning?.netAmount
       ? await debitRefundedEarningTx(tx, { vendorId: refund.vendorId, orderItemId: refund.orderItemId, refundId })
       : null;

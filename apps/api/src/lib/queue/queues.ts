@@ -1,3 +1,4 @@
+import type { ImportRow } from "../../modules/vendors/vendor-bulk-import.service";
 import { Queue } from "bullmq";
 import { createQueueConnection } from "./connection";
 
@@ -8,7 +9,7 @@ export const QUEUE_BULK_IMPORT = "bulk-import";
 // bunları importRows ile DB'ye yazar. Büyük dosyalar isteği bloklamaz.
 export interface BulkImportJobData {
   vendorId: number;
-  rows: Record<string, string>[];
+  rows: ImportRow[];
   enrichMissing?: boolean;
 }
 
@@ -23,8 +24,11 @@ export function getBulkImportQueue(): Queue<BulkImportJobData> {
         // sonra otomatik temizle - Redis şişmesin.
         removeOnComplete: { age: 3600 },
         removeOnFail: { age: 86400 },
-        attempts: 2,
-        backoff: { type: "exponential", delay: 3000 },
+        // bkz. satıcı paneli denetimi I5: işi tümden yeniden denemek, ilk
+        // denemede kaydedilen satırları "olası kopya" diye raporluyor ve asıl
+        // sonucu kaybediyordu. Satır hataları artık satır başına raporlanır
+        // (vendor-bulk-import.service.ts); iş bir kez çalışır.
+        attempts: 1,
       },
     });
   }

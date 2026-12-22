@@ -1,6 +1,7 @@
-import { and, avg, count, desc, eq, gte, sql } from "drizzle-orm";
+import { and, avg, count, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, orderItems, orders, productReviews, products, productVariants, vendorFollowers, vendors } from "../../db/schema/index";
+import { countedVendorSale, istanbulDayKeys, istanbulDayStart, istanbulMonthStart, saleAtSql, saleDayIstanbulSql } from "./vendor-sales-metrics";
 
 const LOW_STOCK_THRESHOLD = 5;
 // bkz. kullanıcı isteği (mockup): satıcı panelinde "satış grafiği" - son 30
@@ -12,10 +13,13 @@ const SALES_CHART_DAYS = 30;
 // finans/cüzdan kartlarını tekrarlıyordu (bkz. re-audit bulgusu), gerçek
 // dashboard içeriği (satış/sipariş/ürün/puan istatistikleri, düşük stok,
 // son siparişler) hiç yoktu.
-export async function getVendorDashboardStats(vendorId: number) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+// Satış kartları Raporlar ile aynı tanımı kullanır (bkz. vendor-sales-metrics.ts):
+// ödenmiş sipariş, iptal/iade edilmemiş kalem; "bugün" ve "bu ay" sunucunun
+// yerel saatine göre değil Europe/Istanbul takvimine göre.
+export async function getVendorDashboardStats(vendorId: number, now = new Date()) {
+  const today = istanbulDayStart(now);
+  const monthStart = istanbulMonthStart(now);
+  const sale = countedVendorSale(vendorId);
 
   const [
     [todaySalesRow],
@@ -33,18 +37,18 @@ export async function getVendorDashboardStats(vendorId: number) {
       .select({ total: sql<string>`COALESCE(SUM(${orderItems.total}), 0)` })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid"), gte(orders.createdAt, today))),
+      .where(and(sale, gte(saleAtSql, today))),
     db
       .select({ total: sql<string>`COALESCE(SUM(${orderItems.total}), 0)` })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid"), gte(orders.createdAt, monthStart))),
+      .where(and(sale, gte(saleAtSql, monthStart))),
     db
       // bkz. mağaza denetimi VU-1: COUNT(DISTINCT) bigint -> sürücüde string.
       .select({ count: sql<number>`COUNT(DISTINCT ${orderItems.orderId})`.mapWith(Number) })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid"))),
+      .where(sale),
     // bkz. vendor-orders.repository.ts countPendingVendorOrders - listVendorOrderItems ile
     // AYNI paymentStatus='paid' filtresini kullanmalı, aksi halde ödenmemiş siparişler de
     // sayılıp panoda "bekleyen sipariş" olarak yanlış gösterilir.
@@ -102,30 +106,25 @@ export async function getVendorDashboardStats(vendorId: number) {
 // vendor-reports.routes.ts'teki aylık ciro sorgusunun günlük hali, sıfır
 // doldurma vendor-promo-banners.repository.ts'teki getVendorBannerStats
 // deseniyle aynı (grafikte boşluk/atlama olmasın diye).
-export async function getVendorSalesTimeSeries(vendorId: number) {
-  const since = new Date();
-  since.setDate(since.getDate() - (SALES_CHART_DAYS - 1));
-  since.setHours(0, 0, 0, 0);
+export async function getVendorSalesTimeSeries(vendorId: number, now = new Date()) {
+  const keys = istanbulDayKeys(now, SALES_CHART_DAYS);
+  const since = new Date(istanbulDayStart(now).getTime() - (SALES_CHART_DAYS - 1) * 24 * 60 * 60 * 1000);
 
+  // Gün kırılımı ve anahtarlar aynı (İstanbul) takvimde: eskiden gruplama DB
+  // oturum saat diliminde, anahtarlar UTC'de üretiliyordu; gece yarısı
+  // civarındaki satışlar yanlış güne düşüyor ya da hiç görünmüyordu.
   const rows = await db
     .select({
-      day: sql<string>`to_char(${orders.createdAt}, 'YYYY-MM-DD')`,
+      day: saleDayIstanbulSql,
       total: sql<string>`COALESCE(SUM(${orderItems.total}), 0)`,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orderItems.orderId, orders.id))
-    .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid"), gte(orders.createdAt, since)))
-    .groupBy(sql`to_char(${orders.createdAt}, 'YYYY-MM-DD')`);
+    .where(and(countedVendorSale(vendorId), gte(saleAtSql, since)))
+    .groupBy(saleDayIstanbulSql);
 
   const map = new Map(rows.map((r) => [r.day, r.total]));
-  const series: { date: string; total: string }[] = [];
-  for (let i = SALES_CHART_DAYS - 1; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
-    const key = d.toISOString().slice(0, 10);
-    series.push({ date: key, total: map.get(key) ?? "0" });
-  }
-  return series;
+  return keys.map((key) => ({ date: key, total: map.get(key) ?? "0" }));
 }
 
 // bkz. kullanıcı isteği (mockup): "sipariş durumu dağılımı (pasta grafik)" -
@@ -155,12 +154,10 @@ function computeChangePercent(current: number, previous: number): number | null 
   return Math.round(((current - previous) / previous) * 1000) / 10;
 }
 
-export async function getVendorPeriodComparison(vendorId: number) {
-  const now = new Date();
-  const periodStart = new Date(now);
-  periodStart.setDate(periodStart.getDate() - 30);
-  const previousPeriodStart = new Date(now);
-  previousPeriodStart.setDate(previousPeriodStart.getDate() - 60);
+export async function getVendorPeriodComparison(vendorId: number, now = new Date()) {
+  const periodStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const previousPeriodStart = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
+  const sale = countedVendorSale(vendorId);
 
   const [[current], [previous]] = await Promise.all([
     db
@@ -170,7 +167,7 @@ export async function getVendorPeriodComparison(vendorId: number) {
       })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(and(eq(orderItems.vendorId, vendorId), eq(orders.paymentStatus, "paid"), gte(orders.createdAt, periodStart))),
+      .where(and(sale, gte(saleAtSql, periodStart))),
     db
       .select({
         revenue: sql<string>`COALESCE(SUM(${orderItems.total}), 0)`,
@@ -178,14 +175,7 @@ export async function getVendorPeriodComparison(vendorId: number) {
       })
       .from(orderItems)
       .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(
-        and(
-          eq(orderItems.vendorId, vendorId),
-          eq(orders.paymentStatus, "paid"),
-          gte(orders.createdAt, previousPeriodStart),
-          sql`${orders.createdAt} < ${periodStart}`,
-        ),
-      ),
+      .where(and(sale, gte(saleAtSql, previousPeriodStart), lt(saleAtSql, periodStart))),
   ]);
 
   return {

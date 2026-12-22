@@ -9,6 +9,15 @@ const nextConfig: NextConfig = {
   // çalıştırılabiliyor. Next dev istemcisinin ikinci origin'de hydration/HMR
   // kaynaklarını engellemesini önler; üretim davranışını etkilemez.
   allowedDevOrigins: ["127.0.0.1"],
+  // "Üzerimde Dene" ürün görselini aynı kaynaktan (/_next/image) okumalı ki
+  // tarayıcıdaki model kıyafeti fotoğraftan kesip çıkarabilsin (S3 CORS
+  // göndermiyor). Yalnız kendi bucket'ımızın ürün görselleri izinli; host
+  // listesi lib/tryon.ts TRYON_IMAGE_HOSTS ile aynı tutulmalı.
+  images: {
+    remotePatterns: [
+      { protocol: "https", hostname: "gulum-salim-uploads.s3.eu-north-1.amazonaws.com", pathname: "/products/**" },
+    ],
+  },
   // İç içe iki eski workspace dosyası bulunduğunda Next üst dizini yanlış
   // seçebiliyordu. Uygulamanın gerçek pnpm workspace kökünü açıkça sabitler.
   // Next 16 `turbopack.root` için mutlak yol bekler.
