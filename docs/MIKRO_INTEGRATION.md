@@ -57,7 +57,16 @@ Satıcı carileri muhasebecinin istediği harfli düzendedir (2026-12-15). Kod, 
 
 - Türkçe harfler ASCII'ye çevrilir: Ş→S, İ→I, Ö→O ve diğerleri. Harf içermeyen unvan `X` alır.
 - Satıcı numarası tekil olduğu için iki satıcı aynı kodu alamaz.
-- İlk açılan kod `accounting_external_refs`'te saklanır. Satıcının unvanı sonradan değişse de aynı cari kullanılır.
+- Kullanılan kod `accounting_external_refs`'te saklanır. Satıcının unvanı sonradan değişse de aynı cari kullanılır.
+
+Mikro firması aynı VKN'deki başka işletmeyle (Haliç Oto) ortak olabilir. Bu yüzden kod Mikro'ya bakılarak seçilir, ilk uyan kural geçerli olur:
+
+1. Daha önce bu satıcıya bağlanmış kod.
+2. Aynı önekte (`120.01.` / `320.01.`) aynı VKN/TCKN'li cari zaten varsa o cari. Muhasebecinin elle açtığı cari tekrar açılmaz.
+3. Harf + satıcı no (`F017`), eğer o kod boşsa.
+4. O kod başka bir VKN'ye aitse aynı harfte ilk boş numara (`F023` gibi). Fatura asla başkasının carisine yazılmaz.
+
+Aynı önekte aynı VKN'li iki cari varsa fatura yazılmaz; olay "başarısız" düşer ve hangisinin kullanılacağına muhasebe karar verir.
 
 Cari yoksa ilk faturada iki cari tek `CariKaydetV2` isteğiyle açılır. Bunun için satıcıda şu bilgiler gerekir:
 
@@ -81,7 +90,20 @@ Geç gelen ödemeler (`payment.orphaned`) bu ekranda çözülmez; onlar İadeler
 
 - **Çift fatura yok.** Mikro'da idempotency anahtarı yoktur. Bu yüzden her belgenin `cha_aciklama` alanına kendi referansımız yazılır. Her gönderimden önce `SqlVeriOkuV2` ile bu referans aranır; bulunursa yazmadan "tamam" sayılır. Zaman aşımı sonrası tekrar deneme bu yüzden güvenlidir.
 - **Mikro "kaydettim" deyip belgeyi göstermezse** olay tekrar gönderilmez, `needs_review` olur.
-- **Okuma yanıtı tanınmazsa** bu asla "kayıt yok" sayılmaz; hata olarak tekrar denenir.
+- **Okuma yanıtı tanınmazsa** bu asla "kayıt yok" ya da "kayıt var" sayılmaz; hata olarak tekrar denenir. `SqlVeriOkuV2` satırları `Data[0].SQLResult1` içinden okunur ve her satırda seçilen kolon bulunmak zorundadır.
+- **Yanıt sözleşmesi** [apidocs.mikro.com.tr](https://apidocs.mikro.com.tr) "Yanıt Modelleri"ne göre (2026-12-22). V2/V3'te HTTP kodu hep 200'dür, karar gövdeden verilir:
+
+  | Gövde | Anlamı | Olayın durumu |
+  |---|---|---|
+  | `IsError:false` ya da `success:true` | Başarılı (`ErrorMessage` dolu olabilir) | devam |
+  | `StatusCode 400` | İş kuralı / doğrulama | `failed`, admin görür |
+  | `StatusCode 401` + "connection error", şifre, ApiKey, lisans | Kimlik / lisans | tekrar denenir |
+  | `StatusCode 401` başka mesaj | Mikro'da beklenmeyen (SQL) hata | okuma tekrar, yazma `failed` |
+  | `success:false` + "MikroAPI - TimeOut" | Mikro bekleme süresi doldu, işlem sürüyor olabilir | yazma `unknown_outcome`: ≥60 sn sonra önce referansla aranır |
+  | "ApiKey / Login bilgileri eksik" | Ayar eksik | tekrar denenir |
+
+- **Zaman aşımı.** Her isteğe `TimeoutSaniye` = `MIKRO_TIMEOUT_MS` − 5 sn gönderilir. Böylece Mikro'nun kendi zaman aşımı yanıtı bize ulaşır.
+- **Lease.** Worker olayları tek tek ve 10 dakikalık lease ile alır. Bir olayın ~10 Mikro çağrısı sürerken başka bir süreç aynı olayı alamaz.
 - **SQL'e giren her değer** `[A-Za-z0-9._-]` ile sınırlıdır. Okuma yalnız tek bir `SELECT`'tir.
 - **API anahtarı, şifre ve MD5 hash** hiçbir hata mesajına ya da log'a girmez.
 - **Siparişe bağlı olaylar engellenmez.** Siparişe bağlı bir olay `needs_review` olursa aynı siparişin sonraki olayları da bekler. Bu yüzden belirsiz durumların varsayılanı "gönderme"dir; olay `skipped` ve gerekçesiyle durur, sonradan aktarılabilir.
@@ -101,6 +123,7 @@ MIKRO_KULLANICI_KODU=              # API'ye özel Mikro kullanıcısı
 MIKRO_SIFRE=
 MIKRO_FIRMA_NO=0
 MIKRO_SUBE_NO=0
+MIKRO_TIMEOUT_MS=45000             # 15000-120000; Mikro'ya 5 sn kısası TimeoutSaniye olarak gider
 
 MIKRO_CARI_MUSTERI_ONEKI=120.01.   # muhasebeci, 2026-12-15
 MIKRO_CARI_TEDARIKCI_ONEKI=320.01.
@@ -170,16 +193,17 @@ Kurallar:
 
 ## Canlıya geçiş
 
-1. **Erişim.** Micron'dan şunlar alınır:
-   - API anahtarı
-   - API kullanıcısı ve şifresi
-   - Test firması
-   - Mikro'ya şifreli erişim yolu (VPN kullanıcısı ya da tünel)
+1. **Erişim.** Şunlar gerekir:
+   - API anahtarı: Mikro verir. Başvuru 2026-12-21'de onaylandı, uygulama tanımı ve anahtar Mikro'nun "MK - Şifre" ekibinden e-postayla gelecek.
+   - Mikro'da API'ye özel kullanıcı ve şifresi (Micron açar; Windows yönetici hesabı DEĞİL)
+   - Test firması (Micron)
+   - Mikro'ya şifreli erişim yolu: site sunucusu için VPN kullanıcısı ya da tünel (Micron). MikroAPI yalnız HTTP konuşur, açık internetten kullanılmaz.
 
-   Bunlar API sunucusunun secret ortamına yazılır; repoya ve sohbete yazılmaz.
+   Bunlar API sunucusunun secret ortamına yazılır; repoya ve sohbete yazılmaz. Teknik soru: apidestek@mikro.com.tr. Doküman: apidocs.mikro.com.tr; Claude Code'da `apidocs-mikro-com-tr` MCP'si de bu dokümanı sorgular.
 2. **Bağlantı kontrolü.** API sunucusunda `pnpm --filter @gulumsalim/api mikro:probe` çalıştırılır. Çıktıda şunlara bakılır:
    - HealthCheck UP mı
-   - `SqlVeriOkuV2` ham yanıtının satırlara ayrışıp ayrışmadığı (`satirAyrisiyor: true` olmalı)
+   - `SqlVeriOkuV2` ham yanıtının satırlara ayrışıp ayrışmadığı (`satirAyrisiyor: true` olmalı; doküman biçimi `Data[0].SQLResult1`)
+   - Mükellef sorgusunun `Data.EFatura` döndürüp döndürmediği
    - Vergi listesi (`MIKRO_KDV_PNTR` doğrulanır)
    - Hizmet kartları
 

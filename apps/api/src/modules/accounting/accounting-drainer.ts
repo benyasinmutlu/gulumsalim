@@ -15,6 +15,9 @@ import { accountingDrainerMode, decideAccountingFailure, mustReconcileBeforeSend
 // outbox'ta birikir ve sağlayıcı bağlandığında sırayla işlenir. Dış çağrı hiçbir
 // DB transaction'ının içinde yapılmaz: claim -> çağrı -> fenced commit.
 
+// Tek olayın işlenme süresi için üst sınır (repository en çok 15 dk kabul eder).
+export const ACCOUNTING_LEASE_MS = 10 * 60_000;
+
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 let dryRunCursor = 0;
@@ -48,8 +51,12 @@ export async function drainAccountingOutboxOnce(
     return result;
   }
 
-  const due = await claimDueAccountingEvents(batchSize);
-  for (const event of due) {
+  // Olaylar TEK TEK claim edilir: bir olay birkaç dış çağrı sürebilir (Mikro:
+  // ~10 çağrı x MIKRO_TIMEOUT_MS). Toplu claim'de sıradaki olayların lease'i
+  // işlenmeden dolabilir ve başka bir süreç aynı olayı yeniden alabilirdi.
+  for (let index = 0; index < batchSize; index++) {
+    const [event] = await claimDueAccountingEvents(1, ACCOUNTING_LEASE_MS);
+    if (!event) break;
     result.handled++;
     try {
       const outcome = await provider.syncEvent(event, { dryRun: false, mustReconcile: mustReconcileBeforeSend(event.previousStatus) });

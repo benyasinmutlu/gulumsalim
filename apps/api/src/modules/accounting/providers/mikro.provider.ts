@@ -10,8 +10,11 @@
 //  4. Hizmet kartı Mikro'da yoksa yazma YOK: tekrar denenir (kart açılınca geçer).
 //  5. Seri: satıcı e-Fatura mükellefiyse e-Fatura serisi, değilse e-Arşiv
 //     serisi (EMukellefSorgulamaV2; belirsiz yanıtta tahmin yok, tekrar dene).
-//  6. Cari yoksa CariKaydetV2 ile müşteri (120) ve tedarikçi (320) carisi açılır.
-//     İlk açılan kod accounting_external_refs'te saklanır ve hep o kullanılır.
+//  6. Cari: daha önce bağlanan kod > aynı önekte aynı VKN/TCKN'li mevcut cari
+//     (Mikro firması aynı VKN'li başka işletmeyle ortak olabilir) > unvan
+//     harfi + satıcı no; o kod BAŞKASINA aitse aynı harfte ilk boş numara.
+//     Yoksa CariKaydetV2 ile müşteri (120) ve tedarikçi (320) carisi açılır.
+//     Kullanılan kod accounting_external_refs'te saklanır ve hep o kullanılır.
 //  7. Şablondan belgeyi üret, yaz, tekrar referansla ara ve Mikro'nun
 //     seri/sıra/guid bilgisini bağla. Mikro "başarılı" deyip belge bulunamazsa
 //     ASLA tekrar gönderilmez: needs_review.
@@ -44,6 +47,8 @@ export interface MikroVendorRecord {
   phone: string | null;
   // Daha önce Mikro'da açılmış müşteri cari kodu (accounting_external_refs).
   mikroCariKod: string | null;
+  // Aynı kaydın metadata.tedarikciKod'u (320 carisi).
+  mikroTedarikciKod?: string | null;
 }
 
 export type MikroVendorLoader = (vendorId: number) => Promise<MikroVendorRecord | null>;
@@ -80,6 +85,11 @@ function text(value: unknown): string | null {
   return result ? result : null;
 }
 
+// Mikro (SQL Server) kod karşılaştırması büyük/küçük harf duyarsızdır.
+function sameCode(value: unknown, code: string): boolean {
+  return text(value)?.toUpperCase() === code.toUpperCase();
+}
+
 function clip(value: string | null | undefined, max: number): string {
   return (value ?? "").trim().slice(0, max);
 }
@@ -102,12 +112,29 @@ export function missingVendorTaxFields(vendor: MikroVendorRecord): string[] {
   return missing;
 }
 
-// Saklı kod varsa onun son parçası (F017) korunur: unvan sonradan değişse de
-// aynı cari kullanılır. Yoksa unvan harfi + satıcı no.
+function codeSuffix(code: string): string {
+  return code.slice(code.lastIndexOf(".") + 1);
+}
+
+// TERCİH edilen kodlar (Mikro'ya bakmadan). Saklı kod varsa onun son parçası
+// (F017) korunur: unvan sonradan değişse de aynı cari kullanılır. Yoksa unvan
+// harfi + satıcı no. Mikro'daki çakışma kontrolü provider.resolveCari'de.
 export function resolveVendorCari(vendor: MikroVendorRecord, musteriOneki: string, tedarikciOneki: string): VendorCari {
   const stored = vendor.mikroCariKod?.trim();
-  const suffix = stored ? stored.slice(stored.lastIndexOf(".") + 1) : mikroCariSuffix(vendorLegalTitle(vendor), vendor.id);
-  return { musteri: stored || `${musteriOneki}${suffix}`, tedarikci: `${tedarikciOneki}${suffix}` };
+  const suffix = stored ? codeSuffix(stored) : mikroCariSuffix(vendorLegalTitle(vendor), vendor.id);
+  return { musteri: stored || `${musteriOneki}${suffix}`, tedarikci: vendor.mikroTedarikciKod?.trim() || `${tedarikciOneki}${suffix}` };
+}
+
+// Aynı harfle başlayan mevcut kodlardan sonraki boş numara (F001, F002 ...).
+export function nextFreeCariCode(letterPrefix: string, takenCodes: readonly string[]): string {
+  let max = 0;
+  for (const code of takenCodes) {
+    if (code.toUpperCase().startsWith(letterPrefix.toUpperCase())) {
+      const rest = code.slice(letterPrefix.length);
+      if (/^\d{1,9}$/.test(rest)) max = Math.max(max, Number(rest));
+    }
+  }
+  return `${letterPrefix}${String(max + 1).padStart(3, "0")}`;
 }
 
 export function buildCariRecord(cariKod: string, vendor: MikroVendorRecord): Record<string, unknown> {
@@ -164,7 +191,7 @@ export class MikroAccountingProvider implements AccountingProvider {
     const { client } = this.options;
     if (!(await client.healthCheck())) return { ok: false, error: "MikroAPI HealthCheck yanıt vermedi" };
     try {
-      await client.sqlRows("SELECT TOP 1 cari_kod FROM CARI_HESAPLAR");
+      await client.sqlRows("SELECT TOP 1 cari_kod FROM CARI_HESAPLAR", undefined, ["cari_kod"]);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? client.safeMessage(error.message) : "bilinmeyen hata" };
@@ -205,12 +232,18 @@ export class MikroAccountingProvider implements AccountingProvider {
     }
 
     const year = istanbulDay(plan.documentDate).year;
-    const cari = resolveVendorCari(vendor, this.options.cariMusteriOneki, this.options.cariTedarikciOneki);
 
     const existing = await this.findDocumentByRef(plan.ref, year);
     if (existing === "duplicate") return { status: "needs_review", reason: `MIKRO_AYNI_REFERANSLI_BIRDEN_FAZLA_BELGE:${plan.ref}` };
-    if (existing) return { status: "done", refs: this.refs(plan, existing, cari) };
+    if (existing) {
+      // Belge zaten var: carisi belgenin kendi carisidir.
+      const preferred = resolveVendorCari(vendor, this.options.cariMusteriOneki, this.options.cariTedarikciOneki);
+      const musteri = existing.cariKod ?? preferred.musteri;
+      const tedarikci = vendor.mikroTedarikciKod?.trim() || `${this.options.cariTedarikciOneki}${codeSuffix(musteri)}`;
+      return { status: "done", refs: this.refs(plan, existing, { musteri, tedarikci }) };
+    }
 
+    const cari = await this.resolveCari(vendor, year);
     await this.assertServiceCard(plan.hizmetKod, year);
     const eFatura = await this.isEInvoiceTaxpayer(vendor.taxId!.replace(/\s/g, ""));
     const seri = eFatura ? this.options.seriEfatura : this.options.seriEarsiv;
@@ -281,13 +314,21 @@ export class MikroAccountingProvider implements AccountingProvider {
     ];
   }
 
+  // Çok satırlı bir faturanın her satırı ayrı cari hareketidir (aynı
+  // seri/sıra): "birden fazla belge" yalnız FARKLI seri/sıra demektir.
   async findDocumentByRef(ref: string, year: number): Promise<FoundDocument | "duplicate" | null> {
     const rows = await this.options.client.sqlRows(
-      `SELECT TOP 2 cha_Guid AS guid, cha_evrakno_seri AS seri, cha_evrakno_sira AS sira, cha_kod AS cari FROM CARI_HESAP_HAREKETLERI WHERE cha_aciklama = ${sqlLiteral(ref)}`,
+      `SELECT TOP 20 cha_Guid AS guid, cha_evrakno_seri AS seri, cha_evrakno_sira AS sira, cha_kod AS cari FROM CARI_HESAP_HAREKETLERI WHERE cha_aciklama = ${sqlLiteral(ref)}`,
       year,
+      ["sira"],
     );
     if (rows.length === 0) return null;
-    if (rows.length > 1) return "duplicate";
+    const documents = new Map<string, Record<string, unknown>>();
+    for (const row of rows) {
+      const key = `${text(rowValue(row, "seri")) ?? ""}-${text(rowValue(row, "sira")) ?? ""}`;
+      if (!documents.has(key)) documents.set(key, row);
+    }
+    if (documents.size > 1) return "duplicate";
     const row = rows[0]!;
     const seri = text(rowValue(row, "seri"));
     const sira = text(rowValue(row, "sira"));
@@ -302,11 +343,58 @@ export class MikroAccountingProvider implements AccountingProvider {
   // kaydeder: yazmadan önce bak. Tekrar denenebilir hata: kart açılınca geçer.
   private async assertServiceCard(code: string, year: number): Promise<void> {
     if (this.knownServices.has(code)) return;
-    const rows = await this.options.client.sqlRows(`SELECT TOP 1 hiz_kod FROM HIZMET_HESAPLARI WHERE hiz_kod = ${sqlLiteral(code)}`, year);
-    if (rows.length === 0) {
+    const rows = await this.options.client.sqlRows(`SELECT TOP 1 hiz_kod FROM HIZMET_HESAPLARI WHERE hiz_kod = ${sqlLiteral(code)}`, year, ["hiz_kod"]);
+    if (!rows.some((row) => sameCode(rowValue(row, "hiz_kod"), code))) {
       throw new MikroError(`Mikro'da ${code} hizmet kartı yok; kart açılınca fatura otomatik yazılacak`, "MIKRO_HIZMET_KARTI_YOK", false, true);
     }
     this.knownServices.add(code);
+  }
+
+  // Satıcının müşteri/tedarikçi cari kodlarını belirler (yalnız okuma; yazma
+  // ensureCari'de). Bkz. dosya başı, adım 6.
+  private async resolveCari(vendor: MikroVendorRecord, year: number): Promise<VendorCari> {
+    const vkn = vendor.taxId!.replace(/\s/g, "");
+    const stored = vendor.mikroCariKod?.trim();
+    if (stored) {
+      const tedarikci = vendor.mikroTedarikciKod?.trim() || (await this.pickCariCode(this.options.cariTedarikciOneki, vkn, codeSuffix(stored), year));
+      return { musteri: stored, tedarikci };
+    }
+    const preferredSuffix = mikroCariSuffix(vendorLegalTitle(vendor), vendor.id);
+    const musteri = await this.pickCariCode(this.options.cariMusteriOneki, vkn, preferredSuffix, year);
+    const tedarikci = await this.pickCariCode(this.options.cariTedarikciOneki, vkn, codeSuffix(musteri), year);
+    return { musteri, tedarikci };
+  }
+
+  private async pickCariCode(prefix: string, vkn: string, suffix: string, year: number): Promise<string> {
+    const { client } = this.options;
+    const prefixMatch = `LEFT(cari_kod, ${prefix.length}) = ${sqlLiteral(prefix)}`;
+    const byVkn = await client.sqlRows(
+      `SELECT TOP 2 cari_kod FROM CARI_HESAPLAR WHERE (cari_vdaire_no = ${sqlLiteral(vkn)} OR cari_VergiKimlikNo = ${sqlLiteral(vkn)}) AND ${prefixMatch}`,
+      year,
+      ["cari_kod"],
+    );
+    const codes = byVkn.map((row) => text(rowValue(row, "cari_kod"))).filter((code): code is string => code !== null);
+    if (codes.length > 1) {
+      throw new MikroError(
+        `Mikro'da ${prefix} altında bu VKN/TCKN ile birden fazla cari var (${codes.join(", ")}); hangisinin kullanılacağına muhasebe karar vermeli`,
+        "MIKRO_CARI_BIRDEN_FAZLA",
+      );
+    }
+    if (codes.length === 1) {
+      this.knownCari.add(codes[0]!);
+      return codes[0]!;
+    }
+    const wanted = `${prefix}${suffix}`;
+    if (!(await this.cariExists(wanted, year))) return wanted;
+    // Kod dolu ama bu VKN'nin değil (yukarıdaki sorgu bulamadı): başkasının
+    // carisine fatura yazılmasın, aynı harfte ilk boş numara alınır.
+    const letterPrefix = `${prefix}${suffix.charAt(0)}`;
+    const taken = await client.sqlRows(
+      `SELECT cari_kod FROM CARI_HESAPLAR WHERE LEFT(cari_kod, ${letterPrefix.length}) = ${sqlLiteral(letterPrefix)}`,
+      year,
+      ["cari_kod"],
+    );
+    return nextFreeCariCode(letterPrefix, taken.map((row) => String(rowValue(row, "cari_kod") ?? "")));
   }
 
   private async isEInvoiceTaxpayer(vknTckn: string): Promise<boolean> {
@@ -320,9 +408,10 @@ export class MikroAccountingProvider implements AccountingProvider {
 
   private async cariExists(cariKod: string, year: number): Promise<boolean> {
     if (this.knownCari.has(cariKod)) return true;
-    const rows = await this.options.client.sqlRows(`SELECT TOP 1 cari_kod FROM CARI_HESAPLAR WHERE cari_kod = ${sqlLiteral(cariKod)}`, year);
-    if (rows.length > 0) this.knownCari.add(cariKod);
-    return rows.length > 0;
+    const rows = await this.options.client.sqlRows(`SELECT TOP 1 cari_kod FROM CARI_HESAPLAR WHERE cari_kod = ${sqlLiteral(cariKod)}`, year, ["cari_kod"]);
+    const exists = rows.some((row) => sameCode(rowValue(row, "cari_kod"), cariKod));
+    if (exists) this.knownCari.add(cariKod);
+    return exists;
   }
 
   // Eksik müşteri/tedarikçi carisini tek istekte açar. Zaman aşımında (sonuç

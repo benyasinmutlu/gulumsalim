@@ -69,7 +69,7 @@ export const loadVendorForMikro: MikroVendorLoader = async (vendorId) => {
   if (!row) return null;
   // Daha önce açılmış cari kodu (unvan değişse de aynı cari kullanılsın).
   const [ref] = await db
-    .select({ externalId: accountingExternalRefs.externalId })
+    .select({ externalId: accountingExternalRefs.externalId, metadata: accountingExternalRefs.metadata })
     .from(accountingExternalRefs)
     .where(and(
       eq(accountingExternalRefs.provider, "mikro"),
@@ -78,7 +78,8 @@ export const loadVendorForMikro: MikroVendorLoader = async (vendorId) => {
       eq(accountingExternalRefs.documentKind, "mikro_cari"),
     ))
     .limit(1);
-  return { ...row, mikroCariKod: ref?.externalId ?? null };
+  const tedarikci = (ref?.metadata as { tedarikciKod?: unknown } | null | undefined)?.tedarikciKod;
+  return { ...row, mikroCariKod: ref?.externalId ?? null, mikroTedarikciKod: typeof tedarikci === "string" ? tedarikci : null };
 };
 
 export function createMikroProviderFromEnv(config: Env): MikroAccountingProvider {

@@ -9,7 +9,7 @@ vi.mock("./accounting-outbox.repository", () => ({
 }));
 
 import { env } from "../../config/env";
-import { drainAccountingOutboxOnce } from "./accounting-drainer";
+import { ACCOUNTING_LEASE_MS, drainAccountingOutboxOnce } from "./accounting-drainer";
 import { AccountingError, getAccountingProvider, resolveAccountingProvider, type AccountingProvider } from "./accounting.provider";
 import {
   claimDueAccountingEvents,
@@ -132,17 +132,19 @@ describe("drainAccountingOutboxOnce", () => {
   });
 
   it("live mode commits done with refs under the claim token", async () => {
-    vi.mocked(claimDueAccountingEvents).mockResolvedValue([claimed]);
+    vi.mocked(claimDueAccountingEvents).mockResolvedValueOnce([claimed]).mockResolvedValue([]);
     vi.mocked(markAccountingEventDone).mockResolvedValue(true);
     const refs = [{ entityType: "order", entityId: 42, documentKind: "sales_invoice", externalId: "INV-1" }];
     const provider = fakeProvider(async () => ({ status: "done", refs }));
     await drainAccountingOutboxOnce(provider, "live", log, 10);
     expect(provider.syncEvent).toHaveBeenCalledWith(claimed, { dryRun: false, mustReconcile: false });
     expect(markAccountingEventDone).toHaveBeenCalledWith(1, "token-1", "fake", refs);
+    // Olaylar tek tek ve uzun lease ile claim edilir.
+    expect(claimDueAccountingEvents).toHaveBeenNthCalledWith(1, 1, ACCOUNTING_LEASE_MS);
   });
 
   it("live mode passes mustReconcile for a re-claimed unknown outcome and records failures", async () => {
-    vi.mocked(claimDueAccountingEvents).mockResolvedValue([{ ...claimed, previousStatus: "unknown_outcome" }]);
+    vi.mocked(claimDueAccountingEvents).mockResolvedValueOnce([{ ...claimed, previousStatus: "unknown_outcome" }]).mockResolvedValue([]);
     const provider = fakeProvider(async () => {
       throw new AccountingError("timeout", "X_TIMEOUT", true, true);
     });
@@ -153,7 +155,7 @@ describe("drainAccountingOutboxOnce", () => {
   });
 
   it("routes a provider success whose refs cannot be stored to human review instead of re-sending", async () => {
-    vi.mocked(claimDueAccountingEvents).mockResolvedValue([claimed]);
+    vi.mocked(claimDueAccountingEvents).mockResolvedValueOnce([claimed]).mockResolvedValue([]);
     vi.mocked(markAccountingEventDone).mockRejectedValue(new Error("duplicate external id"));
     const provider = fakeProvider(async () => ({ status: "done", refs: [] }));
     await drainAccountingOutboxOnce(provider, "live", log, 10);

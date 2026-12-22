@@ -118,11 +118,14 @@ const envSchema = z.object({
   MIKRO_SIFRE: optionalEnv(z.string().min(1)),
   MIKRO_FIRMA_NO: z.coerce.number().int().min(0).max(9999).default(0),
   MIKRO_SUBE_NO: z.coerce.number().int().min(0).max(9999).default(0),
-  MIKRO_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(20_000),
+  // Tek MikroAPI çağrısının HTTP zaman aşımı. Mikro'ya bundan 5 sn kısa
+  // TimeoutSaniye gönderilir (kendi zaman aşımı yanıtı bize ulaşsın).
+  MIKRO_TIMEOUT_MS: z.coerce.number().int().min(15_000).max(120_000).default(45_000),
   // Satıcı carileri (muhasebeci, 2026-12-15): harfli kod = önek + unvanın baş
   // harfi + satıcı no (en az 3 hane), ör. Ferhat Taşkın #17 -> 120.01.F017
   // (müşteri: komisyon faturası) ve 320.01.F017 (tedarikçi: hakediş ödemesi).
-  // İlk açılan kod saklanır; unvan değişse de aynı cari kullanılır.
+  // Aynı VKN'li cari zaten varsa o kullanılır; kod başkasına aitse aynı harfte
+  // ilk boş numara alınır. Kullanılan kod saklanır; unvan değişse de aynı kalır.
   MIKRO_CARI_MUSTERI_ONEKI: z.string().trim().regex(/^[A-Za-z0-9._-]{1,15}$/).default("120.01."),
   MIKRO_CARI_TEDARIKCI_ONEKI: z.string().trim().regex(/^[A-Za-z0-9._-]{1,15}$/).default("320.01."),
   // Fatura serisi satıcının e-Fatura mükellefiyetine göre seçilir (Mikro
