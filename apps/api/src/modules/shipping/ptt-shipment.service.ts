@@ -95,9 +95,12 @@ async function loadShipment(vendorId: number, shipmentId: number) {
   return row;
 }
 
-// İptal/iade edilmiş kalemler pakete girmez; ağırlık toplanır, desi toplam
-// hacimden hesaplanır (formül: ptt-rules.ts combinePackageRows).
-async function derivePackage(shipmentId: number): Promise<PttPackage | null> {
+// Pakete yalnız satıcının PTT kaydına koyduğu, hâlâ hazırlanmayı bekleyen
+// kalemler girer: iptal edilmiş ya da başka kargoyla gönderilmiş kalemin
+// ağırlığı pakete eklenmez. Ağırlık toplanır, desi toplam hacimden hesaplanır
+// (formül: ptt-rules.ts combinePackageRows).
+async function derivePackage(shipmentId: number, orderItemIds: readonly number[]): Promise<PttPackage | null> {
+  if (orderItemIds.length === 0) return null;
   const rows = await db
     .select({
       quantity: orderItems.quantity,
@@ -113,7 +116,11 @@ async function derivePackage(shipmentId: number): Promise<PttPackage | null> {
     .from(orderItems)
     .innerJoin(products, eq(orderItems.productId, products.id))
     .leftJoin(productVariants, eq(orderItems.variantId, productVariants.id))
-    .where(and(eq(orderItems.shipmentId, shipmentId), notInArray(orderItems.vendorStatus, INACTIVE_ITEM_STATUSES)));
+    .where(and(
+      eq(orderItems.shipmentId, shipmentId),
+      inArray(orderItems.id, [...orderItemIds]),
+      notInArray(orderItems.vendorStatus, INACTIVE_ITEM_STATUSES),
+    ));
   return combinePackageRows(rows.map((row) => ({
     quantity: row.quantity,
     weightGrams: row.variantWeight ?? row.productWeight,
@@ -219,14 +226,15 @@ async function saveTracking(shipmentId: number, result: PttTrackingResult, onlyF
   return updated ?? null;
 }
 
-// PTT barkodu kalemlere yazılır; başka bir kargoyla gönderilmiş kalemin
-// satıcının girdiği takip bilgisi ezilmez.
+// PTT barkodu yalnız PTT paketindeki kalemlere yazılır; pakete girmemiş ya da
+// başka bir kargoyla gönderilmiş kalemin takip bilgisi ezilmez.
 async function writeBarcodeToItems(shipmentId: number, barcode: string) {
   await db
     .update(orderItems)
     .set({ trackingCarrier: "PTT Kargo", trackingNumber: barcode })
     .where(and(
       eq(orderItems.shipmentId, shipmentId),
+      eq(orderItems.inPttPackage, true),
       or(isNull(orderItems.trackingCarrier), sql`${orderItems.trackingCarrier} ILIKE '%ptt%'`),
     ));
 }
@@ -288,7 +296,12 @@ async function releaseRegistrationIfShippedElsewhere(client: PttClient, shipment
   if (Array.isArray(shipment.providerEvents) && shipment.providerEvents.length > 0) return null;
   if (!shipment.providerFileName || !shipment.providerReference) return null;
   const items = await db
-    .select({ vendorStatus: orderItems.vendorStatus, trackingCarrier: orderItems.trackingCarrier, trackingNumber: orderItems.trackingNumber })
+    .select({
+      vendorStatus: orderItems.vendorStatus,
+      trackingCarrier: orderItems.trackingCarrier,
+      trackingNumber: orderItems.trackingNumber,
+      inPttPackage: orderItems.inPttPackage,
+    })
     .from(orderItems)
     .where(eq(orderItems.shipmentId, shipment.id));
   if (!shouldReleasePttRegistration(items)) return null;
@@ -341,7 +354,16 @@ async function cleanUpPriorAttempt(client: PttClient, shipment: ShipmentRow): Pr
   return null;
 }
 
-export async function registerPttShipment(vendorId: number, shipmentId: number, packageOverride?: PttPackage) {
+// orderItemIds: PTT paketine girecek kalemler (bölünmüş sipariş: satıcı yalnız
+// gönderdiği kalemleri seçer). Verilmezse gönderinin hazırlanmayı bekleyen
+// tüm kalemleri. Yalnız bu kalemler PTT teslimiyle kargoya verildi/teslim
+// edildi sayılır (order_items.in_ptt_package, claim ile aynı transaction'da yazılır).
+export async function registerPttShipment(
+  vendorId: number,
+  shipmentId: number,
+  packageOverride?: PttPackage,
+  orderItemIds?: readonly number[],
+) {
   const client = configuredClient();
   const loaded = await loadShipment(vendorId, shipmentId);
   if (loaded.shipment.provider === "ptt" && ["registered", "tracking", "delivered"].includes(loaded.shipment.providerStatus)) {
@@ -356,22 +378,26 @@ export async function registerPttShipment(vendorId: number, shipmentId: number, 
   if (SHIPMENT_CLOSED_STATUSES.includes(loaded.shipment.status)) {
     throw new PttShipmentValidationError("İptal edilmiş veya teslim edilmiş bir gönderi PTT'ye kaydedilemez");
   }
-  const [openItem] = await db
+  const openItems = await db
     .select({ id: orderItems.id })
     .from(orderItems)
-    .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_REGISTRABLE_ITEM_STATUSES)))
-    .limit(1);
-  if (!openItem) {
+    .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_REGISTRABLE_ITEM_STATUSES)));
+  if (openItems.length === 0) {
     throw new PttShipmentValidationError(
       "PTT kaydı yalnız beklemede veya hazırlanıyor durumunda kalemi olan gönderiler için oluşturulabilir",
     );
+  }
+  const openIds = new Set(openItems.map((item) => item.id));
+  const packageItemIds = orderItemIds && orderItemIds.length > 0 ? [...new Set(orderItemIds)] : [...openIds];
+  if (packageItemIds.some((id) => !openIds.has(id))) {
+    throw new PttShipmentValidationError("Seçilen ürünlerden biri bu gönderide hazırlanmayı beklemiyor (iptal edilmiş ya da kargoya verilmiş). Sayfayı yenileyip tekrar seçin.");
   }
   // bkz. mağaza denetimi VB-4: doğrulamadan ÖNCE gönderici bilgisi satıcının
   // güncel kargo profiliyle tazelenir, sonrası tazelenmiş satırla devam eder.
   const existing = await refreshSenderSnapshot(vendorId, loaded);
   validateAddress(existing);
 
-  const packageData = packageOverride ?? await derivePackage(shipmentId);
+  const packageData = packageOverride ?? await derivePackage(shipmentId, packageItemIds);
   if (!packageData?.weightGrams) {
     throw new PttShipmentValidationError("Ürün ağırlığı eksik. Ürüne gram bilgisi girin veya paket ağırlığını belirtin.");
   }
@@ -387,7 +413,8 @@ export async function registerPttShipment(vendorId: number, shipmentId: number, 
   const reference = registrationReference(existing.shipment.providerReference, shipmentId);
   const fileName = uniqueFileName(shipmentId);
   const attemptStartedAt = new Date();
-  const [claimed] = await db
+  const claimed = await db.transaction(async (tx) => {
+    const [row] = await tx
     .update(shipments)
     .set({
       provider: "ptt",
@@ -416,6 +443,15 @@ export async function registerPttShipment(vendorId: number, shipmentId: number, 
       ),
     ))
     .returning();
+    if (!row) return null;
+    // PTT paketi: bu denemenin kalemleri (önceki denemenin seçimi ezilir).
+    await tx.update(orderItems).set({ inPttPackage: false }).where(eq(orderItems.shipmentId, shipmentId));
+    await tx
+      .update(orderItems)
+      .set({ inPttPackage: true })
+      .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.id, packageItemIds)));
+    return row;
+  });
   if (!claimed) throw new PttShipmentBusyError("Gönderi başka bir işlem tarafından kaydediliyor");
 
   try {
@@ -463,6 +499,7 @@ export async function registerPttShipment(vendorId: number, shipmentId: number, 
           .set({ trackingCarrier: "PTT Kargo", trackingNumber: registration.barcode })
           .where(and(
             eq(orderItems.shipmentId, shipmentId),
+            eq(orderItems.inPttPackage, true),
             or(isNull(orderItems.trackingCarrier), sql`${orderItems.trackingCarrier} ILIKE '%ptt%'`),
           ));
       }
@@ -578,8 +615,13 @@ export async function pollPttTrackingBatch(limit = 25, now = new Date()): Promis
         ),
       ),
       // bkz. mağaza denetimi VB-5: iptal edilmiş/teslim edilmiş gönderiler
-      // sonsuza dek sorgulanıp 25'lik batch bütçesini tüketmesin.
-      notInArray(shipments.status, SHIPMENT_CLOSED_STATUSES),
+      // sonsuza dek sorgulanıp 25'lik batch bütçesini tüketmesin. İstisna:
+      // tüm kalemleri iptal edilmiş ama PTT ön kaydı henüz silinemeyen gönderi
+      // (silme her turda yeniden denenir, bkz. releasePttRegistrationIfUnused).
+      or(
+        notInArray(shipments.status, SHIPMENT_CLOSED_STATUSES),
+        and(eq(shipments.status, "cancelled"), eq(shipments.providerStatus, "registered")),
+      ),
     ))
     .orderBy(sql`${shipments.providerLastCheckedAt} ASC NULLS FIRST`, asc(shipments.id))
     .limit(limit);
@@ -602,4 +644,19 @@ export async function pollPttTrackingBatch(limit = 25, now = new Date()): Promis
     }
   }
   return { checked, failed, waiting, authError: null };
+}
+
+// bkz. satıcı denetimi I3 (2026-12-22): satıcı/admin iptali ya da başka
+// kargoyla gönderim gönderinin PTT ön kaydını boşa çıkardıysa (paketteki her
+// kalem iptal edildi ya da PTT dışı kargoyla gönderildi; kural:
+// ptt-rules.ts shouldReleasePttRegistration) ön kayıt hemen referansVeriSil
+// ile PTT'den silinir. Commit'ten sonra en iyi çabayla çağrılır: PTT
+// yapılandırılmamışsa ya da silme başarısızsa takip turu yeniden dener
+// (iptal edilmiş gönderinin "registered" ön kaydı da tura dahildir).
+export async function releasePttRegistrationIfUnused(shipmentId: number): Promise<boolean> {
+  if (!env.PTT_CUSTOMER_ID || !env.PTT_PASSWORD) return false;
+  const [shipment] = await db.select().from(shipments).where(eq(shipments.id, shipmentId)).limit(1);
+  if (!shipment || shipment.provider !== "ptt" || shipment.providerStatus !== "registered") return false;
+  const released = await releaseRegistrationIfShippedElsewhere(configuredClient(), shipment);
+  return released !== null;
 }

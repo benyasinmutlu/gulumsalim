@@ -4,7 +4,11 @@ import {
   isPendingRegistrationExpired,
   isStaleRegistering,
   PTT_PENDING_TIMEOUT_MS,
+  PTT_RETURN_MESSAGE,
   PTT_STALE_REGISTERING_MS,
+  pttAttentionMessageForSeller,
+  pttAttentionReason,
+  pttErrorForSeller,
   pttTrackingOutcome,
   shouldReleasePttRegistration,
 } from "./ptt-rules";
@@ -87,8 +91,29 @@ describe("başka kargoyla gönderilen PTT ön kaydı", () => {
       { vendorStatus: "shipped", trackingCarrier: "PTT Kargo" },
     ])).toBe(false);
     expect(shouldReleasePttRegistration([{ vendorStatus: "shipped", trackingCarrier: " " }])).toBe(false);
-    expect(shouldReleasePttRegistration([{ vendorStatus: "cancelled", trackingCarrier: null }])).toBe(false);
     expect(shouldReleasePttRegistration([])).toBe(false);
+  });
+
+  it("paketteki bütün kalemler iptal edildiyse ön kayıt silinir (bölünmüş sipariş)", () => {
+    expect(shouldReleasePttRegistration([{ vendorStatus: "cancelled", trackingCarrier: null }])).toBe(true);
+    expect(shouldReleasePttRegistration([
+      { vendorStatus: "cancelled", trackingCarrier: "PTT Kargo", inPttPackage: true },
+      // Pakete hiç girmemiş, hâlâ hazırlanan kalem ön kaydı tutmaz.
+      { vendorStatus: "pending", trackingCarrier: null, inPttPackage: false },
+    ])).toBe(true);
+  });
+
+  it("paket kaydı varsa yalnız paketteki kalemlere bakar", () => {
+    expect(shouldReleasePttRegistration([
+      { vendorStatus: "processing", trackingCarrier: "PTT Kargo", inPttPackage: true },
+      { vendorStatus: "cancelled", trackingCarrier: null, inPttPackage: true },
+      { vendorStatus: "shipped", trackingCarrier: "Aras Kargo", inPttPackage: false },
+    ])).toBe(false);
+    expect(shouldReleasePttRegistration([
+      { vendorStatus: "shipped", trackingCarrier: "Aras Kargo", inPttPackage: true },
+      { vendorStatus: "cancelled", trackingCarrier: null, inPttPackage: true },
+      { vendorStatus: "pending", trackingCarrier: null, inPttPackage: false },
+    ])).toBe(true);
   });
 });
 
@@ -121,5 +146,54 @@ describe("varsayılan PTT paketi", () => {
     expect(combinePackageRows([row(1, 500, ["20", "10", "30"]), row(1, 300, null)])).toEqual({ weightGrams: 800 });
     expect(combinePackageRows([row(1, 500, ["20", "10", "30"]), row(1, null, ["20", "10", "30"])])).toBeNull();
     expect(combinePackageRows([])).toBeNull();
+  });
+});
+
+describe("satıcıya gösterilen PTT hatası", () => {
+  it("ham kodları anlaşılır Türkçeye çevirir", () => {
+    expect(pttErrorForSeller(null)).toBeNull();
+    expect(pttErrorForSeller("PTT_SOAP_FAULT: Alici il adi bulunamadi")).toBe("PTT kaydı kabul etmedi: Alici il adi bulunamadi");
+    expect(pttErrorForSeller(PTT_RETURN_MESSAGE)).toContain("iade edildiğini");
+    expect(pttErrorForSeller(PTT_RETURN_MESSAGE)).not.toContain("PTT_RETURNED");
+    expect(pttErrorForSeller("PTT_AUTH_FAILED: Şifre hatalı")).toContain("başka bir kargo firmasıyla");
+    expect(pttErrorForSeller("PTT_RELEASE_FAILED: Ürün başka kargoyla gönderildi ...")).toContain("otomatik olarak yeniden");
+    expect(pttErrorForSeller("PTT_PENDING_DELETED: Sonucu belirsiz kalan PTT kaydı silindi.")).toBe("Sonucu belirsiz kalan PTT kaydı silindi.");
+    expect(pttErrorForSeller("PTT_INVALID_PHONE: Telefon numarası PTT için başında 0 olmadan 10 hane olmalı")).toBe("Telefon numarası PTT için başında 0 olmadan 10 hane olmalı");
+  });
+});
+
+describe("takılan PTT gönderisi", () => {
+  const now = new Date("2026-12-22T12:00:00.000Z");
+  const day = 24 * 60 * 60 * 1000;
+  const base = {
+    provider: "ptt",
+    providerStatus: "tracking",
+    providerLastError: null,
+    providerLastCheckedAt: new Date(now.getTime() - 60_000),
+    providerRegisteredAt: new Date(now.getTime() - 2 * day),
+    shipmentShippedAt: new Date(now.getTime() - 2 * day),
+    itemInOpenPackage: true,
+    itemShipped: true,
+  };
+
+  it("normal seyirdeki gönderiyi işaretlemez", () => {
+    expect(pttAttentionReason(base, now, 10)).toBeNull();
+  });
+
+  it("N gündür teslim yoksa, takip sorgulanamıyorsa ya da hata/iade varsa işaretler", () => {
+    expect(pttAttentionReason({ ...base, shipmentShippedAt: new Date(now.getTime() - 11 * day) }, now, 10)).toBe("no_delivery");
+    expect(pttAttentionReason({ ...base, providerLastCheckedAt: new Date(now.getTime() - 3 * day) }, now, 10)).toBe("tracking_stale");
+    expect(pttAttentionReason({ ...base, providerLastError: PTT_RETURN_MESSAGE }, now, 10)).toBe("returned");
+    expect(pttAttentionReason({ ...base, providerStatus: "registration_pending", providerLastError: "PTT_PENDING_DELETE_FAILED: x" }, now, 10)).toBe("error");
+  });
+
+  it("satıcı paketi vermediyse (yalnız ön kayıt) ya da kalem pakette değilse işaretlemez", () => {
+    expect(pttAttentionReason({ ...base, providerStatus: "registered", itemShipped: false, shipmentShippedAt: null, providerRegisteredAt: new Date(now.getTime() - 20 * day) }, now, 10)).toBeNull();
+    expect(pttAttentionReason({ ...base, itemInOpenPackage: false, shipmentShippedAt: new Date(now.getTime() - 20 * day) }, now, 10)).toBeNull();
+  });
+
+  it("satıcıya ne olduğunu ve yönetimin incelediğini söyler", () => {
+    expect(pttAttentionMessageForSeller("no_delivery", 10)).toContain("10 gündür");
+    expect(pttAttentionMessageForSeller("tracking_stale", 10)).toContain("Yönetim inceliyor");
   });
 });

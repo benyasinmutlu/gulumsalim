@@ -13,7 +13,7 @@ export async function listConversationsForAdmin() {
       vendorId: vendorAdminMessages.vendorId,
       vendorStoreName: vendors.storeName,
       vendorLogo: vendors.logo,
-      unreadCount: sql<number>`COUNT(*) FILTER (WHERE ${vendorAdminMessages.sender} = 'vendor' AND ${vendorAdminMessages.isRead} = false)`,
+      unreadCount: sql<number>`COUNT(*) FILTER (WHERE ${vendorAdminMessages.sender} = 'vendor' AND ${vendorAdminMessages.isRead} = false)`.mapWith(Number),
       lastMessage: sql<string>`(array_agg(${vendorAdminMessages.message} ORDER BY ${vendorAdminMessages.createdAt} DESC))[1]`,
       lastSender: sql<string>`(array_agg(${vendorAdminMessages.sender} ORDER BY ${vendorAdminMessages.createdAt} DESC))[1]`,
       lastMessageAt: sql<string>`MAX(${vendorAdminMessages.createdAt})`,
@@ -40,12 +40,19 @@ export async function listThread(vendorId: number) {
     .orderBy(asc(vendorAdminMessages.createdAt));
 }
 
+// Yalnız mesajı yazar; satıcı bildirimi route'ta en-iyi-çaba yürür (mesaj
+// commit edildikten sonra bildirim hatası 500 döndürüp tekrar gönderime itmesin).
 export async function sendMessage(vendorId: number, sender: "admin" | "vendor", message: string) {
   const [row] = await db.insert(vendorAdminMessages).values({ vendorId, sender, message }).returning();
-  if (sender === "admin") {
-    await createNotification(vendorId, "admin_message", "Yönetimden Yeni Mesaj", message.slice(0, 120), "/satici/panel/mesajlar");
-  }
   return row!;
+}
+
+// Bildirim doğrudan "Yönetimle Mesajlaşma" sekmesini açar (eskiden link
+// müşteri sekmesini açıyordu).
+export const VENDOR_ADMIN_THREAD_LINK = "/satici/panel/mesajlar?tab=admin";
+
+export async function notifyVendorOfAdminMessage(vendorId: number, message: string) {
+  await createNotification(vendorId, "admin_message", "Yönetimden Yeni Mesaj", message.slice(0, 120), VENDOR_ADMIN_THREAD_LINK);
 }
 
 // Bir taraf mesajları okuduğunda, KARŞI taraftan gelen okunmamış mesajları
@@ -61,7 +68,7 @@ export async function markThreadRead(vendorId: number, readerSender: "admin" | "
 
 export async function countUnreadForVendor(vendorId: number) {
   const [row] = await db
-    .select({ count: sql<number>`COUNT(*)` })
+    .select({ count: sql<number>`COUNT(*)`.mapWith(Number) })
     .from(vendorAdminMessages)
     .where(and(eq(vendorAdminMessages.vendorId, vendorId), eq(vendorAdminMessages.sender, "admin"), eq(vendorAdminMessages.isRead, false)));
   return Number(row?.count ?? 0);

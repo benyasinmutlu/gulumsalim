@@ -581,6 +581,61 @@ export interface VendorOrderItem {
   shippingAddress: { fullName?: string; phone?: string; city?: string; district?: string; addressLine?: string; zipCode?: string } | null;
   orderNote: string | null;
   customerEmail?: string | null;
+  // Satıcı denetimi (2026-12-22): kalem gönderinin PTT paketinde mi, PTT
+  // kaydının barkodu, takılan PTT gönderisi açıklaması, "İptal Et"in kapalı
+  // olma nedeni, takip düzeltilebilir mi, aynı gönderinin kalemleri, iade talebi.
+  inPttPackage?: boolean;
+  pttBarcode?: string | null;
+  pttAttention?: string | null;
+  cancelBlockedReason?: string | null;
+  canCorrectTracking?: boolean;
+  shipmentItems?: VendorShipmentItem[];
+  refund?: VendorRefund | null;
+}
+
+export interface VendorShipmentItem {
+  id: number;
+  shipmentId: number | null;
+  productNameSnapshot: string;
+  variantLabel: string | null;
+  quantity: number;
+  vendorStatus: VendorOrderItem["vendorStatus"];
+  inPttPackage: boolean;
+  trackingCarrier: string | null;
+}
+
+export type VendorOrderFilter =
+  | "all"
+  | "open"
+  | "pending"
+  | "processing"
+  | "shipped"
+  | "delivered"
+  | "cancelled"
+  | "refunded"
+  | "refund_requests"
+  | "overdue";
+
+export interface VendorOrderCounts {
+  all: number;
+  open: number;
+  pending: number;
+  processing: number;
+  shipped: number;
+  delivered: number;
+  cancelled: number;
+  refunded: number;
+  refundRequests: number;
+  overdue: number;
+  warning: number;
+}
+
+export interface VendorOrderListResponse {
+  items: VendorOrderItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  counts: VendorOrderCounts;
 }
 
 export interface VendorBalanceBreakdown {
@@ -1196,6 +1251,8 @@ export interface VendorRefund {
   productNameSnapshot: string;
   orderNumber: string;
   customerEmail?: string | null;
+  // Yönetici satıcı adına karar verdiyse gerekçesi.
+  adminNote?: string | null;
 }
 
 export interface PublicCollectionSummary {
@@ -1388,6 +1445,8 @@ export interface AdminOrderRow {
   createdAt: string;
   customerName: string;
   customerEmail: string;
+  // Takılan PTT gönderisi var mı (satıcı denetimi I4).
+  pttAttention?: boolean;
 }
 
 export interface AdminOrderDetail extends AdminOrderRow {
@@ -1414,6 +1473,9 @@ export interface AdminOrderDetail extends AdminOrderRow {
     shipmentProviderStatus: string | null;
     // PTT'nin son hata/uyarı notu (ör. PTT_RETURNED: gönderi iade edildi).
     shipmentProviderLastError?: string | null;
+    shipmentProviderLastErrorText?: string | null;
+    pttAttention?: boolean;
+    inPttPackage?: boolean;
     paidAmount?: string | null;
     campaignDiscount?: string;
     // Bu kaleme yazılmış satıcı kesintileri (geç kargo / aldatıcı satış cezası).

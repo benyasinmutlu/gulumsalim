@@ -1,7 +1,7 @@
 import ContinueListing from "./continue-listing";
 import Link from "next/link";
 import { apiFetchJson } from "@/lib/api";
-import type { VendorDashboardData, VendorProfile, VendorProductPage } from "@/lib/types";
+import type { VendorDashboardData, VendorOrderCounts, VendorProfile, VendorProductPage } from "@/lib/types";
 import { OrderStatusPieChart, SalesLineChart } from "@/components/dashboard-charts";
 import PeriodChangeBadge from "@/components/period-change-badge";
 
@@ -42,13 +42,15 @@ async function getDashboard(): Promise<VendorDashboardData | null> {
 // istatistikleri, düşük stok uyarısı, hızlı erişim, son siparişler)
 // hiç yoktu.
 export default async function VendorDashboardPage() {
-  const [dashboard, profile, products, unread] = await Promise.all([
+  const [dashboard, profile, products, unread, orderCounts] = await Promise.all([
     getDashboard(),
     apiFetchJson<VendorProfile>("/vendor/auth/me").catch(() => null),
     // bkz. satıcı paneli denetimi I4: tüm ürünleri indirmek yerine yalnız en
     // son güncellenen taslak + taslak sayısı.
     apiFetchJson<VendorProductPage>("/vendor/products?status=draft&sort=updated&page=1&pageSize=1").catch(() => null),
     apiFetchJson<{ messages: number }>("/vendor/unread-summary").catch(() => null),
+    // Gönderim bekleyen (beklemede + hazırlanıyor) ve iade talebi sayıları.
+    apiFetchJson<VendorOrderCounts>("/vendor/orders/summary").catch(() => null),
   ]);
 
   const { stats, recentOrders, salesTimeSeries, orderStatusBreakdown, periodComparison } = dashboard ?? EMPTY;
@@ -78,7 +80,11 @@ export default async function VendorDashboardPage() {
             {individual && profile && <ContinueListing vendorId={profile.id} draftId={latestDraftId} />}
           </div>
           <div className="vendor-work-links">
-            <Link href="/satici/panel/siparisler?status=processing">Gönderim bekleyen siparişler</Link>
+            {/* Beklemede + hazırlanıyor (eskiden yalnız "hazırlanıyor" süzülüyordu). */}
+            <Link href="/satici/panel/siparisler?status=open">Gönderim bekleyen siparişler{orderCounts ? ` · ${orderCounts.open}` : ""}</Link>
+            {orderCounts && orderCounts.refundRequests > 0 && (
+              <Link href="/satici/panel/siparisler?status=refund_requests">İade talepleri · {orderCounts.refundRequests} yanıt bekliyor</Link>
+            )}
             <Link href="/satici/panel/mesajlar">Mesajlar{unread && unread.messages > 0 ? ` · ${unread.messages} okunmamış` : ""}</Link>
             {individual && <>
               <Link href="/satici/panel/urunler?status=active">Yayındaki ürünlerim</Link>

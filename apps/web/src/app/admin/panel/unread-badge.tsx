@@ -17,13 +17,17 @@ interface UnreadSummary {
   // Para iadesi admin onayı bekleyen talepler + incelenmemiş eşleşmeyen ödemeler.
   refundAttention: number;
   orphanedPayments: number;
+  // Satıcının günlerdir yanıtlamadığı müşteri iade talepleri (refundAttention içinde).
+  staleVendorRefunds: number;
+  // Takılan PTT gönderileri (satıcı denetimi I4).
+  pttAttention: number;
 }
 
 const POLL_MS = 30_000;
 
 // bkz. satici/panel/unread-badge.tsx - aynı donuk rozet sorunu admin
 // tarafında da vardı, her sayfa geçişinde ve 30 saniyede bir yenilenir.
-export default function AdminUnreadBadge({ kind }: { kind: keyof UnreadSummary }) {
+export default function AdminUnreadBadge({ kind, title }: { kind: keyof UnreadSummary; title?: string }) {
   const [count, setCount] = useState(0);
   const pathname = usePathname();
 
@@ -45,5 +49,5 @@ export default function AdminUnreadBadge({ kind }: { kind: keyof UnreadSummary }
   }, [kind, pathname]);
 
   if (count === 0) return null;
-  return <span className="badge-count">{count}</span>;
+  return <span className="badge-count" title={title}>{count}</span>;
 }

@@ -78,7 +78,8 @@ export default function VendorMobileNav() {
         <Link href="/satici/panel/siparisler" className={`vmn-item${isActive("/satici/panel/siparisler") ? " is-active" : ""}`}>
           <span className="vmn-icon-wrap">
             <i className="fas fa-shopping-bag" />
-            <UnreadBadge kind="pendingOrders" />
+            <UnreadBadge kind="pendingOrders" title="Hazırlanmayı bekleyen sipariş" />
+            <UnreadBadge kind="refundRequests" title="Yanıt bekleyen iade talebi" tone="warn" />
           </span>
           <span>Siparişler</span>
         </Link>

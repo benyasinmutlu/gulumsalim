@@ -1,23 +1,19 @@
-"use client";
+import MessagesTabs, { type MessagesTab } from "./messages-tabs";
 
-import { useState } from "react";
-import MessagesThread from "./messages-thread";
-import CustomerMessages from "./customer-messages";
-
-export default function VendorMessagesPage() {
-  const [tab, setTab] = useState<"customers" | "admin">("customers");
-
+// Bildirim linkleri doğrudan doğru sekmeyi/konuşmayı açar:
+// /satici/panel/mesajlar?tab=admin, ?tab=customers&customer=<müşteri id>.
+// Aynı sayfadayken başka bir bildirime tıklanınca bileşen yeniden kurulsun
+// diye key parametrelere bağlıdır.
+export default async function VendorMessagesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string; customer?: string }>;
+}) {
+  const { tab, customer } = await searchParams;
+  const initialTab: MessagesTab | null = tab === "admin" || tab === "customers" ? tab : null;
+  const customerId = Number(customer);
+  const initialCustomerId = Number.isInteger(customerId) && customerId > 0 ? customerId : null;
   return (
-    <div>
-      <div className="tab-nav">
-        <button className={`tab-btn ${tab === "customers" ? "active" : ""}`} onClick={() => setTab("customers")}>
-          <i className="fas fa-users" /> Müşteri Mesajları
-        </button>
-        <button className={`tab-btn ${tab === "admin" ? "active" : ""}`} onClick={() => setTab("admin")}>
-          <i className="fas fa-user-shield" /> Yönetimle Mesajlaşma
-        </button>
-      </div>
-      {tab === "customers" ? <CustomerMessages /> : <MessagesThread />}
-    </div>
+    <MessagesTabs key={`${initialTab ?? "auto"}-${initialCustomerId ?? ""}`} initialTab={initialTab} initialCustomerId={initialCustomerId} />
   );
 }

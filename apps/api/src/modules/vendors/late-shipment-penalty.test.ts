@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { effectiveShippedAt, isShipmentLate, latePenaltyAmount, LATE_SHIPMENT_PENALTY_PERCENT } from "./late-shipment-penalty";
+import { effectiveShippedAt, isShipmentLate, latePenaltyAmount, latePenaltyTexts, LATE_SHIPMENT_PENALTY_PERCENT } from "./late-shipment-penalty";
 
 const ist = (iso: string) => new Date(`${iso}+03:00`);
 
@@ -76,5 +76,23 @@ describe("PTT kabul anı (effectiveShippedAt)", () => {
     const shippedAt = effectiveShippedAt({ shippedAt: ist("2026-12-10T11:00:00"), shipmentProvider: "ptt", providerEvents: [kabul] }, now);
     expect(isShipmentLate({ paidAt, shippedAt }, now)).toBe(false);
     expect(isShipmentLate({ paidAt, shippedAt: ist("2026-12-10T11:00:00") }, now)).toBe(true);
+  });
+});
+
+describe("latePenaltyTexts", () => {
+  const deadline = new Date("2026-12-09T07:00:00.000Z");
+
+  it("names the sale-value base instead of the item total", () => {
+    const texts = latePenaltyTexts({ orderNumber: "GS-1", productName: "Şal", deadline, amount: "25.00", shippedLate: false });
+    expect(texts.reason).toContain("satış değerinin (ürün tutarı - satıcı kampanya payı) %25'i");
+    expect(texts.reason).not.toContain("Kalem tutarının");
+    expect(texts.notification).toContain("lütfen en kısa sürede kargolayın");
+  });
+
+  it("does not ask to ship an item that was already shipped late", () => {
+    const texts = latePenaltyTexts({ orderNumber: "GS-1", productName: "Şal", deadline, amount: "25.00", shippedLate: true });
+    expect(texts.notification).not.toContain("kargolayın");
+    expect(texts.notification).toContain("sonra kargoya verildiği için");
+    expect(texts.reason).toContain("geç kargolandı");
   });
 });

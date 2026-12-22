@@ -188,6 +188,9 @@ export const shipments = pgTable("shipments", {
   providerEvents: jsonb("provider_events").notNull().default([]),
   shippedAt: timestamp("shipped_at", { withTimezone: true, precision: 3 }),
   deliveredAt: timestamp("delivered_at", { withTimezone: true, precision: 3 }),
+  // Takılan PTT gönderisi (N gün teslim yok ya da takip hatası) satıcıya bir
+  // kez bildirildiğinde yazılır (bkz. delivery-confirmation.ts).
+  attentionNotifiedAt: timestamp("attention_notified_at", { withTimezone: true, precision: 3 }),
   // Gönderen (satıcı) anlık görüntüsü - shipment oluşturulduğu anda
   // vendors.shipping* alanlarından kopyalanır (bkz. vendors.ts Faz 1
   // yorumu). Nullable: satıcı henüz kargo gönderim profilini doldurmamış
@@ -293,6 +296,10 @@ export const orderItems = pgTable("order_items", {
   // Kalemin teslim edildiği / iptal edildiği an (e-Arşiv ve cayma süresi).
   deliveredAt: timestamp("delivered_at", { withTimezone: true, precision: 3 }),
   cancelledAt: timestamp("cancelled_at", { withTimezone: true, precision: 3 }),
+  // Kalem, gönderinin PTT kaydına (paketine) dahil mi: satıcı kayıt sırasında
+  // seçer (varsayılan: hazırlanmayı bekleyen tüm kalemler). PTT teslimi yalnız
+  // bu kalemleri kargoya verildi/teslim edildi yapar (bkz. 0102).
+  inPttPackage: boolean("in_ptt_package").notNull().default(false),
 }, (table) => ({
   vendorIdx: index("idx_order_items_vendor").on(table.vendorId, table.vendorStatus),
   orderIdx: index("idx_order_items_order").on(table.orderId),

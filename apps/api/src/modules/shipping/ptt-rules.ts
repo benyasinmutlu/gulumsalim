@@ -60,14 +60,23 @@ export function isPendingRegistrationExpired(row: AttemptRow, now: Date): boolea
     && now.getTime() - pttAttemptStartedAt(row).getTime() >= PTT_PENDING_TIMEOUT_MS;
 }
 
-// PTT ön kaydı (registered, PTT henüz kabul etmedi) olan gönderinin kalemleri
-// başka bir kargoyla gönderildiyse ön kayıt PTT'den silinir. Güvenli koşul:
-// iptal edilmemiş her kalem kargoya verilmiş/teslim edilmiş olmalı ve HİÇBİRİ
-// PTT ile (ya da taşıyıcısız) gönderilmemiş olmalı. Hâlâ hazırlanan bir kalem
-// varsa ön kayıt o kalem için kullanılabileceğinden dokunulmaz.
-export function shouldReleasePttRegistration(items: ReadonlyArray<{ vendorStatus: string; trackingCarrier: string | null }>): boolean {
-  const active = items.filter((item) => item.vendorStatus !== "cancelled" && item.vendorStatus !== "refunded");
-  if (active.length === 0) return false;
+// PTT ön kaydı (registered, PTT henüz kabul etmedi) olan gönderinin PTT
+// paketindeki kalemleri (in_ptt_package; alan verilmezse tüm kalemler) ya
+// hepsi iptal edildiyse ya da başka bir kargoyla gönderildiyse ön kayıt
+// PTT'den silinir. Güvenli koşul: iptal edilmemiş her paket kalemi kargoya
+// verilmiş/teslim edilmiş olmalı ve HİÇBİRİ PTT ile (ya da taşıyıcısız)
+// gönderilmemiş olmalı. Hâlâ hazırlanan bir paket kalemi varsa ön kayıt o
+// kalem için kullanılabileceğinden dokunulmaz.
+export function shouldReleasePttRegistration(
+  items: ReadonlyArray<{ vendorStatus: string; trackingCarrier: string | null; inPttPackage?: boolean | null }>,
+): boolean {
+  // Paket kaydı olmayan (0102 öncesi / hiç işaretlenmemiş) gönderide tüm kalemler.
+  const flagged = items.filter((item) => item.inPttPackage === true);
+  const packageItems = flagged.length > 0 ? flagged : items;
+  if (packageItems.length === 0) return false;
+  const active = packageItems.filter((item) => item.vendorStatus !== "cancelled" && item.vendorStatus !== "refunded");
+  // Paketteki her kalem iptal edildi: PTT'ye teslim edilecek bir şey kalmadı.
+  if (active.length === 0) return true;
   return active.every((item) =>
     (item.vendorStatus === "shipped" || item.vendorStatus === "delivered")
     && Boolean(item.trackingCarrier?.trim())
@@ -119,4 +128,94 @@ export function combinePackageRows(rows: readonly PttPackageRow[]): PttPackage |
 // üst kuruşa yuvarlanmasını önler.
 export function pttDesiFromVolume(volumeCm3: number): number {
   return Math.max(1, Math.ceil(volumeCm3 / 30 - 1e-9) / 100);
+}
+
+// Satıcı ekranında gösterilecek PTT hatası: kayıtlarda/admin'de ham kod
+// ("PTT_SOAP_FAULT: ...") kalır, satıcı ne olduğunu ve ne yapacağını
+// anlatan Türkçe metni görür.
+const PTT_SERVICE_DOWN_TEXT =
+  "PTT servisine şu an ulaşılamıyor. Biraz sonra yeniden deneyebilir ya da ürünü başka bir kargo firmasıyla gönderebilirsiniz.";
+
+export function pttErrorForSeller(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const text = raw.trim();
+  const match = /^(PTT_[A-Z0-9_]+):\s*(.*)$/s.exec(text);
+  const code = match?.[1] ?? null;
+  const detail = (match?.[2] ?? text).trim();
+  if (!code) return detail || null;
+  if (code === "PTT_RETURNED") {
+    return "PTT hareketleri gönderinin size iade edildiğini gösteriyor; ürün teslim edildi sayılmadı. Yönetim gönderiyi inceliyor.";
+  }
+  if (code === "PTT_PENDING_DELETED" || code === "PTT_PENDING_NOT_FOUND") return detail;
+  if (code === "PTT_PENDING_DELETE_FAILED") {
+    return "PTT kaydının sonucu henüz doğrulanamadı; çift barkod oluşmaması için bekleniyor ve otomatik olarak yeniden denenecek. Beklemek istemezseniz ürünü başka bir kargo firmasıyla gönderebilirsiniz.";
+  }
+  if (code === "PTT_RELEASE_FAILED") {
+    return "PTT ön kaydı henüz silinemedi; sistem otomatik olarak yeniden deneyecek. Sizin bir işlem yapmanız gerekmiyor.";
+  }
+  if (code === "PTT_INTERRUPTED") return "PTT kayıt işlemi yarıda kaldı; sonuç PTT ile doğrulanıyor.";
+  if (["PTT_AUTH_FAILED", "PTT_NOT_CONFIGURED", "PTT_HTTP_ERROR", "PTT_INVALID_XML", "PTT_INVALID_RESPONSE", "PTT_TIMEOUT", "PTT_UNKNOWN", "PTT_NETWORK_ERROR"].includes(code)) {
+    return PTT_SERVICE_DOWN_TEXT;
+  }
+  if (code === "PTT_SOAP_FAULT" || code.startsWith("PTT_REGISTER_") || code.startsWith("PTT_DELETE_")) {
+    return detail ? `PTT kaydı kabul etmedi: ${detail}` : "PTT kaydı kabul etmedi.";
+  }
+  // PTT_INVALID_* doğrulama hataları zaten Türkçe ve satıcıya yöneliktir.
+  return detail || PTT_SERVICE_DOWN_TEXT;
+}
+
+// Takılan PTT gönderisi (satıcı/admin uyarısı): PTT gönderiyi taşıyor (ya da
+// satıcı PTT ile kargoya verdi) ama N gündür teslim kaydı yok, takip uzun
+// süredir sorgulanamıyor ya da kayıtta hata/iade var. Kanıt olmadan otomatik
+// teslim YAPILMAZ; yönetici inceleyip gerekirse elle teslim eder. SQL karşılığı:
+// delivery-confirmation.ts pttAttentionSql (aynı eşikler).
+export const PTT_TRACKING_STALE_MS = 48 * 60 * 60 * 1000;
+
+export type PttAttentionReason = "returned" | "error" | "no_delivery" | "tracking_stale";
+
+export interface PttAttentionInput {
+  provider: string | null;
+  providerStatus: string | null;
+  providerLastError: string | null;
+  providerLastCheckedAt: Date | string | null;
+  providerRegisteredAt: Date | string | null;
+  shipmentShippedAt: Date | string | null;
+  // Bu kalem PTT paketinde ve hâlâ açık (pending/processing/shipped) mı;
+  // satıcı kalemi PTT ile kargoya verdi mi (vendorStatus shipped).
+  itemInOpenPackage: boolean;
+  itemShipped: boolean;
+}
+
+function toDate(value: Date | string | null): Date | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function pttAttentionReason(input: PttAttentionInput, now: Date, noDeliveryDays: number): PttAttentionReason | null {
+  if (input.provider !== "ptt" || !input.itemInOpenPackage) return null;
+  if (input.providerStatus === "registration_pending") return input.providerLastError ? "error" : null;
+  if (input.providerStatus !== "registered" && input.providerStatus !== "tracking") return null;
+  // Satıcı paketi PTT'ye vermedi ve PTT de kabul etmedi: geç kargo konusudur, takılma değil.
+  if (input.providerStatus === "registered" && !input.itemShipped) return null;
+  if (input.providerLastError?.startsWith("PTT_RETURNED")) return "returned";
+  if (input.providerLastError) return "error";
+  const since = toDate(input.shipmentShippedAt) ?? toDate(input.providerRegisteredAt);
+  if (since && now.getTime() - since.getTime() >= noDeliveryDays * 24 * 60 * 60 * 1000) return "no_delivery";
+  const checked = toDate(input.providerLastCheckedAt) ?? toDate(input.providerRegisteredAt);
+  if (!checked || now.getTime() - checked.getTime() >= PTT_TRACKING_STALE_MS) return "tracking_stale";
+  return null;
+}
+
+export function pttAttentionMessageForSeller(reason: PttAttentionReason, noDeliveryDays: number): string {
+  switch (reason) {
+    case "returned":
+      return "PTT hareketleri gönderinin iade edildiğini gösteriyor. Yönetim inceliyor; ürün size geri ulaşırsa bize Mesajlar > Yönetimle Mesajlaşma'dan yazın.";
+    case "error":
+      return "PTT kaydında bir sorun var; yönetim inceliyor. Gerekirse sizinle iletişime geçeceğiz.";
+    case "no_delivery":
+      return `PTT ${noDeliveryDays} gündür teslim kaydı göndermedi. Yönetim gönderiyi inceliyor; teslim belgelenirse ürün teslim edildi sayılır.`;
+    case "tracking_stale":
+      return "PTT takip bilgisi bir süredir alınamıyor. Yönetim inceliyor; teslim kaydı gelince ürün otomatik olarak teslim edildi işaretlenir.";
+  }
 }

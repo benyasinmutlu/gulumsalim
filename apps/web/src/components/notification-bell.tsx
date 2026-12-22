@@ -9,9 +9,12 @@ const POLL_MS = 30_000;
 
 const TYPE_ICON: Record<string, string> = {
   order_shipped: "fa-truck",
+  order_tracking_updated: "fa-truck",
   order_delivered: "fa-box-open",
   refund_approved: "fa-check-circle",
   refund_rejected: "fa-times-circle",
+  vendor_message: "fa-envelope",
+  question_answered: "fa-comment-dots",
 };
 
 // Müşteri hesabı bildirim çanı - satıcı panelindeki bildirim rozeti/listesi

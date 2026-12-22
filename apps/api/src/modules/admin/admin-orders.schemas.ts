@@ -6,6 +6,8 @@ export const orderIdParamsSchema = z.object({
 
 export const orderListQuerySchema = z.object({
   status: z.enum(["pending", "processing", "shipped", "delivered", "cancelled", "refunded"]).optional(),
+  // bkz. satıcı denetimi I4: "PTT takibi takılanlar" filtresi.
+  attention: z.enum(["ptt"]).optional(),
 });
 
 // bkz. satıcı denetimi VB-1: admin kalem iptali gerekçesiz yapılamaz

@@ -74,6 +74,28 @@ function formatIstanbul(date: Date): string {
   return date.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", dateStyle: "short", timeStyle: "short" });
 }
 
+// SAF: ceza kaydının gerekçesi ve satıcı bildirimi. Taban "kalem tutarı"
+// değil satış değeridir (kalem tutarı - satıcı kampanya payı, bkz.
+// latePenaltyAmount). Kargoya geç verilmiş kaleme "kargolayın" denmez.
+export function latePenaltyTexts(input: {
+  orderNumber: string;
+  productName: string;
+  deadline: Date;
+  amount: string;
+  shippedLate: boolean;
+}): { reason: string; notification: string } {
+  const deadline = formatIstanbul(input.deadline);
+  const amount = `${Number(input.amount).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺`;
+  const base = `satış değerinin (ürün tutarı - satıcı kampanya payı) %${LATE_SHIPMENT_PENALTY_PERCENT}'i`;
+  const reason = input.shippedLate
+    ? `#${input.orderNumber} "${input.productName}" 48 iş saati içinde kargoya verilmedi, geç kargolandı (son tarih ${deadline}). Ceza: ${base}.`
+    : `#${input.orderNumber} "${input.productName}" 48 iş saati içinde kargoya verilmedi (son tarih ${deadline}). Ceza: ${base}.`;
+  const notification = input.shippedLate
+    ? `#${input.orderNumber} siparişindeki "${input.productName}" son kargolama tarihinden (${deadline}) sonra kargoya verildiği için ${amount} ceza (${base}) bir sonraki hakedişinizden düşülecek.`
+    : `#${input.orderNumber} siparişindeki "${input.productName}" 48 iş saati içinde (son tarih ${deadline}) kargoya verilmediği için ${amount} ceza (${base}) bir sonraki hakedişinizden düşülecek. Sipariş iptal edilmedi; lütfen en kısa sürede kargolayın.`;
+  return { reason, notification };
+}
+
 // Aday kalemler SQL'de daraltılır: zaten cezalandırılmış kalemler ve ödemeden
 // sonraki 48 TAKVİM saati içinde kargolananlar (48 iş saati >= 48 takvim saati
 // olduğundan bunlar kesin zamanında) hiç okunmaz. Kesin son tarih hafta sonu
@@ -115,6 +137,7 @@ function findLatePenaltyCandidates(lowerBound: Date, now: Date, afterId: number,
       // PTT kabul anı (effectiveShippedAt) için.
       shipmentProvider: shipments.provider,
       providerEvents: shipments.providerEvents,
+      inPttPackage: orderItems.inPttPackage,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
@@ -146,10 +169,13 @@ type LatePenaltyRow = Awaited<ReturnType<typeof findLatePenaltyCandidates>>[numb
 
 async function applyLatePenaltyToRow(row: LatePenaltyRow, now: Date): Promise<boolean> {
   if (!row.paidAt) return false;
-  if (!isShipmentLate({ paidAt: row.paidAt, shippedAt: effectiveShippedAt(row, now) }, now)) return false;
+  // PTT kabul anı yalnız PTT paketindeki kalem için geçerlidir (0102).
+  const shippedAt = effectiveShippedAt(row.inPttPackage ? row : { shippedAt: row.shippedAt }, now);
+  if (!isShipmentLate({ paidAt: row.paidAt, shippedAt }, now)) return false;
   const deadline = lateShipmentDeadline(row.paidAt);
   const amount = latePenaltyAmount(row.total, await findVendorCampaignDiscount(row.id));
   if ((toKurus(amount) ?? 0n) <= 0n) return false;
+  const texts = latePenaltyTexts({ orderNumber: row.orderNumber, productName: row.productName, deadline, amount, shippedLate: shippedAt !== null });
   try {
     await db.transaction((tx) => recordVendorAdjustmentTx(tx, {
       vendorId: row.vendorId,
@@ -158,7 +184,7 @@ async function applyLatePenaltyToRow(row: LatePenaltyRow, now: Date): Promise<bo
       orderItemId: row.id,
       refType: "order_item",
       refId: String(row.id),
-      reason: `#${row.orderNumber} "${row.productName}" 48 iş saati içinde kargoya verilmedi (son tarih ${formatIstanbul(deadline)}). Kalem tutarının %${LATE_SHIPMENT_PENALTY_PERCENT}'i.`,
+      reason: texts.reason,
     }));
   } catch (error) {
     if (isUniqueViolation(error)) return false;
@@ -168,7 +194,7 @@ async function applyLatePenaltyToRow(row: LatePenaltyRow, now: Date): Promise<bo
     row.vendorId,
     "late_shipment_penalty",
     "Geç Kargo Cezası",
-    `#${row.orderNumber} siparişindeki "${row.productName}" 48 iş saati içinde kargoya verilmediği için ${Number(amount).toLocaleString("tr-TR", { minimumFractionDigits: 2 })} ₺ ceza bir sonraki hakedişinizden düşülecek. Sipariş iptal edilmedi; lütfen en kısa sürede kargolayın.`,
+    texts.notification,
     "/satici/panel/siparisler",
   ).catch(() => undefined);
   return true;

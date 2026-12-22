@@ -12,6 +12,13 @@ const TYPE_ICON: Record<string, string> = {
   new_order: "fa-shopping-bag",
   new_question: "fa-question-circle",
   admin_message: "fa-envelope",
+  customer_message: "fa-comments",
+  order_item_cancelled: "fa-ban",
+  refund_requested: "fa-rotate-left",
+  refund_return_shipped: "fa-truck-ramp-box",
+  refund_decided_by_admin: "fa-user-shield",
+  ptt_shipment_attention: "fa-triangle-exclamation",
+  late_shipment_penalty: "fa-gavel",
 };
 
 // bkz. kullanıcı isteği: "bildirimler okunmuyor orayı da düzelt" - kök

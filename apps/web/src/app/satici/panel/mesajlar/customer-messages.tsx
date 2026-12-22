@@ -7,6 +7,8 @@ import { fetchJson, mutateJson } from "@/lib/client-api";
 import type { CustomerThreadMessage, VendorSideCustomerConversation } from "@/lib/types";
 import { CATEGORY_META, classifyMessage, REPLY_TEMPLATES, type MessageCategory } from "@/lib/message-moderation";
 import { handleVendorApiError } from "@/app/satici/vendor-form-helpers";
+import { useUnreadSummary } from "../unread-summary-context";
+import { useNarrowScreen } from "./use-narrow-screen";
 
 type FilterKey = "all" | "complaint" | "question" | "flagged";
 
@@ -29,7 +31,10 @@ function StatMini({ label, value, tone }: { label: string; value: number; tone?:
   );
 }
 
-export default function CustomerMessages() {
+export default function CustomerMessages({ initialCustomerId = null }: { initialCustomerId?: number | null }) {
+  const { refresh: refreshUnread } = useUnreadSummary();
+  const narrow = useNarrowScreen();
+  const threadBoxRef = useRef<HTMLDivElement>(null);
   const [conversations, setConversations] = useState<VendorSideCustomerConversation[] | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
   const [thread, setThread] = useState<CustomerThreadMessage[]>([]);
@@ -55,7 +60,16 @@ export default function CustomerMessages() {
   const [initialLoadFailed, setInitialLoadFailed] = useState(false);
   useEffect(() => {
     void loadConversations().catch(() => setInitialLoadFailed(true));
+    // Bildirim linki (?tab=customers&customer=<id>) o konuşmayı doğrudan açar.
+    if (initialCustomerId) void openThread(initialCustomerId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // En yeni mesaj görünsün: konuşma açılınca/yeni mesaj gelince en alta kaydır.
+  useEffect(() => {
+    const box = threadBoxRef.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [thread]);
 
   // bkz. mağaza UI denetimi VU-9: müşteriler arasında hızlı geçişte A'nın geç
   // gelen yanıtı B'nin başlığı altında gösterilmesin - yalnız son istek yazılır.
@@ -77,6 +91,16 @@ export default function CustomerMessages() {
     setDraft("");
     await loadThread(customerId);
     await loadConversations();
+    // Konuşma okundu işaretlendi: sidebar/sekme rozetleri güncellensin.
+    refreshUnread();
+  }
+
+  function closeThread() {
+    selectedRef.current = null;
+    threadRequestRef.current += 1;
+    setSelectedCustomerId(null);
+    setThread([]);
+    setThreadError(null);
   }
 
   // bkz. mağaza UI denetimi VU-9: iletişim bilgisi filtresi mesajı 400 ile
@@ -141,6 +165,8 @@ export default function CustomerMessages() {
   }, [conversations, categoryByCustomer, filter]);
 
   const selectedConversation = conversations?.find((c) => c.customerId === selectedCustomerId);
+  // Mobilde konuşma açıkken liste gizlenir (konuşma listenin altında kaybolmasın).
+  const showList = !narrow || selectedCustomerId === null;
 
   if (initialLoadFailed) {
     return <VendorLoadFailure onRetry={() => {
@@ -151,7 +177,7 @@ export default function CustomerMessages() {
 
   return (
     <div>
-      {conversations && conversations.length > 0 && (
+      {showList && conversations && conversations.length > 0 && (
         <div className="stats-grid" style={{ marginBottom: 16 }}>
           <StatMini label="Toplam Konuşma" value={stats.total} />
           <StatMini label="Okunmamış" value={stats.unread} />
@@ -161,6 +187,7 @@ export default function CustomerMessages() {
       )}
 
       <div className="fc" style={{ flexDirection: "row", gap: 20, flexWrap: "wrap" }}>
+        {showList && (
         <div className="card" style={{ flex: "1 1 340px" }}>
           <div className="ch" style={{ flexWrap: "wrap", gap: 6 }}>
             <h3>Müşteri Mesajları</h3>
@@ -245,15 +272,22 @@ export default function CustomerMessages() {
             </div>
           )}
         </div>
+        )}
 
         {selectedCustomerId && (
           <div className="card" style={{ flex: "1 1 340px" }}>
-            <div className="ch">
-              <h3>{selectedConversation?.customerName}</h3>
+            <div className="ch" style={{ gap: 8 }}>
+              {narrow && (
+                <button type="button" className="btn btn-sec btn-sm" onClick={closeThread} aria-label="Konuşma listesine dön">
+                  <i className="fas fa-arrow-left" /> Konuşmalar
+                </button>
+              )}
+              <h3>{selectedConversation?.customerName ?? "Müşteri"}</h3>
             </div>
             <div
+              ref={threadBoxRef}
               className="card-body"
-              style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: 400, overflowY: "auto" }}
+              style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: narrow ? "60vh" : 400, overflowY: "auto" }}
             >
               {thread.map((m) => {
                 const cls = m.sender === "customer" ? classifyMessage(m.message) : null;

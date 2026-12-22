@@ -31,6 +31,7 @@ import {
   WithdrawalNotAllowedError,
 } from "./customer-refunds.repository";
 import { WITHDRAWAL_REASON_MESSAGE } from "./withdrawal-policy";
+import { notifyVendorRefundRequested, notifyVendorReturnShipped } from "./refund-notifications";
 import { createRefundRequestSchema, orderItemIdParamsSchema, refundIdParamsSchema, submitTrackingSchema } from "./customer-refunds.schemas";
 
 // bkz. kullanıcı isteği: "iade süreçlerinde ürün iade edildiğinde satıcıya
@@ -163,6 +164,11 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
       const { reason } = createRefundRequestSchema.parse(request.body);
       try {
         const refund = await createCustomerRefundRequest(request.session.customerId!, orderItemId, reason);
+        // bkz. satıcı denetimi C1: satıcı talebi panel bildirimiyle öğrenir
+        // (commit sonrası, en iyi çaba; hata talebi geri almaz).
+        void notifyVendorRefundRequested(refund.id).catch((err) =>
+          request.log.warn({ err, refundId: refund.id }, "İade talebi satıcıya bildirilemedi"),
+        );
         return reply.status(201).send(refund);
       } catch (err) {
         if (err instanceof OrderItemNotFoundError) {
@@ -231,6 +237,9 @@ const customerRefundsRoutes: FastifyPluginAsync = async (app) => {
       try {
         const refund = await submitReturnTracking(request.session.customerId!, id, carrier, trackingNumber);
         if (!refund) return reply.status(404).send({ error: { message: "İade talebi bulunamadı" } });
+        void notifyVendorReturnShipped(refund.id).catch((err) =>
+          request.log.warn({ err, refundId: refund.id }, "İade kargosu satıcıya bildirilemedi"),
+        );
         return reply.send(refund);
       } catch (err) {
         if (err instanceof RefundNotFoundError) {

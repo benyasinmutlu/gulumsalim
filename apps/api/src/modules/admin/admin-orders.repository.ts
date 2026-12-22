@@ -1,8 +1,27 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/client";
 import { customers, orderItems, orders, products, productVariants, shipments, vendorAdjustments, vendors } from "../../db/schema/index";
 import { lockOrderRowForItem, resolveOrderItemVariantLabel, syncProductsToIndexAfterCommit } from "../orders/order.repository";
 import { finalizeOrderItemCancellationTx, findShipmentProviderStatus, isPttLocked } from "../vendors/vendor-orders.repository";
+import { pttAttentionSql } from "../vendors/delivery-confirmation";
+import { pttErrorForSeller } from "../shipping/ptt-rules";
+
+// bkz. satıcı denetimi I4 (2026-12-22): PTT ile takip edilen kalem kanıtsız
+// otomatik teslim edilmez; teslim kaydı gelmeyen / takibi bozulan / iade
+// görünen PTT gönderileri yönetici listesinde işaretlenir ve sayılır
+// (admin rozeti). Yönetici siparişi açıp gerekçeyle "teslim edildi" yapabilir.
+export async function countPttAttentionShipments(now = new Date()): Promise<number> {
+  const [row] = await db
+    .select({ count: count() })
+    .from(shipments)
+    .innerJoin(orders, eq(orders.id, shipments.orderId))
+    .where(and(eq(orders.paymentStatus, "paid"), pttAttentionSql(now)));
+  return Number(row?.count ?? 0);
+}
+
+function orderPttAttentionSql(now: Date) {
+  return sql<boolean>`EXISTS (SELECT 1 FROM "shipments" WHERE "shipments"."order_id" = "orders"."id" AND ${pttAttentionSql(now)})`;
+}
 
 export class OrderNotFoundError extends Error {}
 export class AdminOrderItemNotFoundError extends Error {}
@@ -61,6 +80,8 @@ export async function cancelOrderItemByAdmin(orderItemId: number, reason: string
       orderNumber: order?.orderNumber ?? "",
       customerId: order?.customerId ?? null,
       pttProviderStatus: isPttLocked(providerStatus) ? providerStatus : null,
+      // PTT ön kaydı boşa çıkmış olabilir: commit sonrası PTT'den silinmeyi dener.
+      pttReleaseShipmentId: providerStatus === "registered" ? row.shipmentId : null,
       // Müşteriye söylenecek iade tutarları (kalem + satıcının son kalemiyse kargo).
       refundAmount: cancellation.itemRefundAmount,
       shippingRefundAmount: cancellation.shippingRefundAmount,
@@ -78,7 +99,8 @@ export async function cancelOrderItemByAdmin(orderItemId: number, reason: string
 // hesaplanır (bkz. order.repository.ts recomputeOrderStatus). Bu modül
 // artık sadece SALT OKUNUR bir genel bakış sunar - tek istisna, satıcı
 // iptal edemiyorken ödenmiş kalemin son çare iptalidir (cancelOrderItemByAdmin, VB-1).
-export async function listAllOrders(status?: string) {
+export async function listAllOrders(status?: string, attention?: "ptt", now = new Date()) {
+  const pttAttention = orderPttAttentionSql(now);
   const base = db
     .select({
       id: orders.id,
@@ -89,13 +111,19 @@ export async function listAllOrders(status?: string) {
       createdAt: orders.createdAt,
       customerName: customers.fullName,
       customerEmail: customers.email,
+      // Takılan PTT gönderisi var mı (liste işareti).
+      pttAttention: pttAttention,
     })
     .from(orders)
     .innerJoin(customers, eq(orders.customerId, customers.id))
     .orderBy(desc(orders.createdAt))
     .limit(200);
 
-  if (status) return base.where(eq(orders.status, status as never));
+  const conditions = [
+    status ? eq(orders.status, status as never) : undefined,
+    attention === "ptt" ? and(eq(orders.paymentStatus, "paid"), pttAttention) : undefined,
+  ].filter((condition) => condition !== undefined);
+  if (conditions.length > 0) return base.where(and(...conditions));
   return base;
 }
 
@@ -147,6 +175,11 @@ export async function findOrderDetail(id: number) {
       shipmentProviderStatus: shipments.providerStatus,
       // PTT iade tespiti / silinemeyen ön kayıt gibi durumlar admin'e görünsün.
       shipmentProviderLastError: shipments.providerLastError,
+      shipmentProviderLastCheckedAt: shipments.providerLastCheckedAt,
+      shipmentShippedAt: shipments.shippedAt,
+      inPttPackage: orderItems.inPttPackage,
+      // Kalemin gönderisi takılı PTT gönderisi mi (yönetici elle teslim edebilir).
+      pttAttention: sql<boolean>`COALESCE(${pttAttentionSql(new Date())}, false)`,
       paidAmount: orderItems.paidAmount,
       campaignDiscount: orderItems.campaignDiscount,
     })
@@ -173,6 +206,8 @@ export async function findOrderDetail(id: number) {
     .where(inArray(vendorAdjustments.orderItemId, itemIds));
   const items = rows.map(({ variantLabelSnapshot, variantSize, variantColor, ...item }) => ({
     ...item,
+    // Ham kodun yanında okunur metin (ör. "PTT_RETURNED: ..." -> iade açıklaması).
+    shipmentProviderLastErrorText: pttErrorForSeller(item.shipmentProviderLastError),
     variantLabel: resolveOrderItemVariantLabel(variantLabelSnapshot, variantSize, variantColor),
     adjustments: adjustmentRows.filter((adjustment) => adjustment.orderItemId === item.id),
   }));

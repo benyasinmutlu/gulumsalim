@@ -1,8 +1,12 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import type { FastifyBaseLogger } from "fastify";
 import { db } from "../../db/client";
 import { orderItems, orders, shipments } from "../../db/schema/index";
 import { env } from "../../config/env";
 import type { PttTrackingEvent } from "../shipping/ptt.client";
+import { pttAttentionMessageForSeller, pttAttentionReason, PTT_TRACKING_STALE_MS } from "../shipping/ptt-rules";
+import { createNotification } from "../notifications/notifications.repository";
+import { outer } from "../../lib/sql-helpers";
 import {
   autoConfirmCutoff,
   isPttTrackedShipment,
@@ -44,7 +48,7 @@ export async function confirmDeliveryByCustomer(orderNumber: string, orderItemId
   if (item.vendorStatus !== "shipped") {
     throw new DeliveryNotAllowedError("Teslim onayı yalnız kargoya verilmiş ürünler için verilebilir");
   }
-  if (isPttTrackedShipment(item.shipmentProvider, item.shipmentProviderStatus, item.trackingCarrier)) {
+  if (isPttTrackedShipment(item.shipmentProvider, item.shipmentProviderStatus, item.trackingCarrier, item.inPttPackage)) {
     throw new DeliveryNotAllowedError(PTT_DELIVERY_AUTOMATIC_MESSAGE);
   }
   try {
@@ -74,6 +78,23 @@ export async function confirmDeliveryByAdmin(orderItemId: number) {
 
 const PTT_DELIVERABLE_ITEM_STATUSES: Array<(typeof orderItems.$inferSelect)["vendorStatus"]> = ["pending", "processing", "shipped"];
 
+// PTT teslimiyle kargoya verildi/teslim edildi sayılabilecek kalemler: yalnız
+// satıcının PTT kaydına koyduğu (in_ptt_package) ve başka bir kargoyla
+// gönderilmemiş olanlar. Bölünmüş siparişte PTT paketine girmeyen, iptal
+// edilen ya da başka kargoyla gönderilen kalem PTT teslimiyle ASLA kargoya
+// verildi/teslim edildi yapılmaz (satıcıya gönderilmemiş ürün için hakediş yazılmaz).
+function pttPackageItemFilter() {
+  return and(
+    eq(orderItems.inPttPackage, true),
+    or(
+      inArray(orderItems.vendorStatus, ["pending", "processing"]),
+      isNull(orderItems.trackingCarrier),
+      sql`btrim(${orderItems.trackingCarrier}) = ''`,
+      sql`${orderItems.trackingCarrier} ILIKE '%ptt%'`,
+    ),
+  );
+}
+
 // PTT gönderiyi teslim ettiyse paket PTT'ye verilmiştir: satıcının hiç
 // "kargoya verildi" demediği (pending/processing) kalemler, PTT'nin gönderiyi
 // teslim aldığı an (ilk kabul hareketi, bkz. pttHandoverDate) ile kargoya
@@ -95,7 +116,7 @@ async function markPttHandedOverItemsShipped(
         shippedAt,
         ...(barcode ? { trackingCarrier: "PTT Kargo", trackingNumber: barcode } : {}),
       })
-      .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, ["pending", "processing"])))
+      .where(and(eq(orderItems.shipmentId, shipmentId), eq(orderItems.inPttPackage, true), inArray(orderItems.vendorStatus, ["pending", "processing"])))
       .returning({ id: orderItems.id });
     if (updated.length === 0) return;
     await recomputeOrderStatus(tx, orderId);
@@ -111,7 +132,8 @@ async function markPttHandedOverItemsShipped(
 // tarihiyle teslim edilir. Satıcının hiç kargoya vermediği kalemler önce PTT
 // kabul anıyla kargoya verildi sayılır (markPttHandedOverItemsShipped);
 // aksi halde PTT teslimi gelse de teslim/hakediş hiç yazılmazdı.
-// İptal edilmiş kalemlere dokunulmaz.
+// İptal edilmiş, PTT paketine girmemiş ya da başka kargoyla gönderilmiş
+// kalemlere dokunulmaz (bkz. pttPackageItemFilter).
 export async function deliverPttShipmentItems(
   shipmentId: number,
   events?: readonly PttTrackingEvent[] | null,
@@ -134,7 +156,7 @@ export async function deliverPttShipmentItems(
   const items = await db
     .select({ id: orderItems.id, vendorStatus: orderItems.vendorStatus })
     .from(orderItems)
-    .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_DELIVERABLE_ITEM_STATUSES)))
+    .where(and(eq(orderItems.shipmentId, shipmentId), inArray(orderItems.vendorStatus, PTT_DELIVERABLE_ITEM_STATUSES), pttPackageItemFilter()))
     .orderBy(asc(orderItems.id));
   if (items.some((item) => item.vendorStatus !== "shipped")) {
     const handedOverAt = pttHandoverDate(pttEvents, now);
@@ -169,6 +191,7 @@ export async function syncPttDeliveredShipments(now = new Date(), limit = 50): P
       eq(shipments.provider, "ptt"),
       eq(shipments.providerStatus, "delivered"),
       inArray(orderItems.vendorStatus, PTT_DELIVERABLE_ITEM_STATUSES),
+      pttPackageItemFilter(),
     ))
     .orderBy(asc(shipments.id))
     .limit(limit);
@@ -190,7 +213,8 @@ export async function syncPttDeliveredShipments(now = new Date(), limit = 50): P
 // gönderinin, o da yoksa ödemenin anı esas alınır. PTT ile takip edilen
 // kalemler PTT teslim kaydını bekler ve burada hiç seçilmez - PTT ön kaydı
 // kabul edilmeden (registered) başka kargoyla gönderilen kalem hariç
-// (bkz. delivery-rules.ts isPttTrackedShipment; aynı kural SQL'de).
+// (bkz. delivery-rules.ts isPttTrackedShipment; aynı kural SQL'de). PTT
+// paketine girmemiş kalem (in_ptt_package = false) de PTT beklemez.
 export function autoConfirmCandidateFilter(now: Date, days: number) {
   const shippedAtSql = sql`COALESCE(${orderItems.shippedAt}, ${shipments.shippedAt}, ${orders.paidAt}, ${orders.createdAt})`;
   return and(
@@ -202,6 +226,7 @@ export function autoConfirmCandidateFilter(now: Date, days: number) {
       isNull(shipments.provider),
       ne(shipments.provider, "ptt"),
       notInArray(shipments.providerStatus, [...PTT_TRACKED_PROVIDER_STATUSES]),
+      eq(orderItems.inPttPackage, false),
       and(
         eq(shipments.providerStatus, "registered"),
         isNotNull(orderItems.trackingCarrier),
@@ -248,4 +273,99 @@ export async function autoConfirmShippedItems(
     if (rows.length < pageSize) break;
   }
   return { confirmed, skipped, failed };
+}
+
+// Takılan PTT gönderisi (eşikler ve satıcı metni: ptt-rules.ts
+// pttAttentionReason). PTT kalemleri kanıtsız otomatik teslim EDİLMEZ; bunun
+// yerine yönetici listesinde işaretlenir ("PTT takibi takılanlar" filtresi,
+// admin rozeti) ve satıcıya bir kez bildirim gider. Sorgu "shipments"
+// tablosunu takma adsız kullanan sorgulara eklenir.
+export function pttAttentionSql(now: Date, noDeliveryDays = env.DELIVERY_AUTO_CONFIRM_DAYS): SQL<boolean> {
+  const noDeliveryCutoff = autoConfirmCutoff(now, noDeliveryDays);
+  const staleCutoff = new Date(now.getTime() - PTT_TRACKING_STALE_MS);
+  return sql<boolean>`(
+    ${outer(shipments.provider)} = 'ptt'
+    AND ${outer(shipments.status)} NOT IN ('cancelled', 'delivered')
+    AND EXISTS (
+      SELECT 1 FROM "order_items" pa
+      WHERE pa.shipment_id = ${outer(shipments.id)} AND pa.in_ptt_package
+        AND pa.vendor_status IN ('pending', 'processing', 'shipped')
+    )
+    AND (
+      (${outer(shipments.providerStatus)} = 'registration_pending' AND ${outer(shipments.providerLastError)} IS NOT NULL)
+      OR (
+        ${outer(shipments.providerStatus)} IN ('registered', 'tracking')
+        AND (
+          ${outer(shipments.providerStatus)} = 'tracking'
+          OR EXISTS (
+            SELECT 1 FROM "order_items" ps
+            WHERE ps.shipment_id = ${outer(shipments.id)} AND ps.in_ptt_package AND ps.vendor_status = 'shipped'
+          )
+        )
+        AND (
+          ${outer(shipments.providerLastError)} IS NOT NULL
+          OR COALESCE(${outer(shipments.shippedAt)}, ${outer(shipments.providerRegisteredAt)}) <= ${noDeliveryCutoff}
+          OR COALESCE(${outer(shipments.providerLastCheckedAt)}, ${outer(shipments.providerRegisteredAt)}, ${outer(shipments.updatedAt)}) <= ${staleCutoff}
+        )
+      )
+    )
+  )`;
+}
+
+// Yeni takılan PTT gönderileri için satıcıya bir kez site içi bildirim
+// (shipments.attention_notified_at). Hakediş turunda çalışır; bildirim
+// hatası turu durdurmaz.
+export async function notifyStuckPttShipments(
+  now = new Date(),
+  options: { days?: number; limit?: number; log?: Pick<FastifyBaseLogger, "warn"> } = {},
+): Promise<{ notified: number }> {
+  const { days = env.DELIVERY_AUTO_CONFIRM_DAYS, limit = 50, log } = options;
+  const rows = await db
+    .select({
+      id: shipments.id,
+      vendorId: shipments.vendorId,
+      orderNumber: orders.orderNumber,
+      providerStatus: shipments.providerStatus,
+      providerLastError: shipments.providerLastError,
+      providerLastCheckedAt: shipments.providerLastCheckedAt,
+      providerRegisteredAt: shipments.providerRegisteredAt,
+      shippedAt: shipments.shippedAt,
+    })
+    .from(shipments)
+    .innerJoin(orders, eq(orders.id, shipments.orderId))
+    .where(and(eq(orders.paymentStatus, "paid"), isNull(shipments.attentionNotifiedAt), pttAttentionSql(now, days)))
+    .orderBy(asc(shipments.id))
+    .limit(limit);
+  let notified = 0;
+  for (const row of rows) {
+    const [claimed] = await db
+      .update(shipments)
+      .set({ attentionNotifiedAt: now })
+      .where(and(eq(shipments.id, row.id), isNull(shipments.attentionNotifiedAt)))
+      .returning({ id: shipments.id });
+    if (!claimed) continue;
+    const reason = pttAttentionReason({
+      provider: "ptt",
+      providerStatus: row.providerStatus,
+      providerLastError: row.providerLastError,
+      providerLastCheckedAt: row.providerLastCheckedAt,
+      providerRegisteredAt: row.providerRegisteredAt,
+      shipmentShippedAt: row.shippedAt,
+      itemInOpenPackage: true,
+      itemShipped: true,
+    }, now, days) ?? "error";
+    try {
+      await createNotification(
+        row.vendorId,
+        "ptt_shipment_attention",
+        "PTT Gönderisi İnceleniyor",
+        `#${row.orderNumber} siparişinin PTT gönderisi: ${pttAttentionMessageForSeller(reason, days)}`,
+        "/satici/panel/siparisler?status=shipped",
+      );
+      notified += 1;
+    } catch (err) {
+      log?.warn({ err, shipmentId: row.id }, "Takılan PTT gönderisi satıcıya bildirilemedi");
+    }
+  }
+  return { notified };
 }

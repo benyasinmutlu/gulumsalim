@@ -801,6 +801,8 @@ export async function findOrderItemsForDetail(orderId: number) {
       // Owner kararı (2026-12-15): PTT ile takip edilen kalemi PTT, diğerlerini
       // müşteri ("Teslim aldım") ya da N günlük otomatik onay teslim eder.
       shipmentProvider: shipments.provider,
+      // PTT paketine girmemiş kalem PTT beklemez (bkz. delivery-rules.ts).
+      inPttPackage: orderItems.inPttPackage,
     })
     .from(orderItems)
     .innerJoin(vendors, eq(orderItems.vendorId, vendors.id))
@@ -855,7 +857,7 @@ async function discountLabelFor(row: Pick<OrderRow, "couponId" | "campaignId" | 
 // anahtarı/özeti ve sözleşme snapshot'ı (satıcı TCKN/adresi içerir) dönmez.
 async function toCustomerOrderView(row: OrderRow) {
   const [detailItems, discountLabel] = await Promise.all([findOrderItemsForDetail(row.id), discountLabelFor(row)]);
-  const items = detailItems.map(({ shipmentProviderStatus, shipmentProvider, ...item }) => ({
+  const items = detailItems.map(({ shipmentProviderStatus, shipmentProvider, inPttPackage, ...item }) => ({
     ...item,
     // bkz. PF-9: kargoya verilmeden önce müşteri iptali.
     customerCancellable: isCustomerCancellable({
@@ -866,19 +868,20 @@ async function toCustomerOrderView(row: OrderRow) {
     // Owner kararı (2026-12-15): "Teslim aldım" onayı ve otomatik teslim tarihi.
     // PTT ön kaydı kabul edilmeden başka kargoyla gönderilen kalem diğer
     // kargolar gibi teslim edilir (bkz. delivery-rules.ts isPttTrackedShipment).
-    deliveryMode: deliveryModeOf(shipmentProvider, shipmentProviderStatus, item.trackingCarrier),
+    deliveryMode: deliveryModeOf(shipmentProvider, shipmentProviderStatus, item.trackingCarrier, inPttPackage),
     deliveryConfirmable: isCustomerDeliveryConfirmable({
       paymentStatus: row.paymentStatus,
       vendorStatus: item.vendorStatus,
       shipmentProvider,
       shipmentProviderStatus,
       trackingCarrier: item.trackingCarrier,
+      inPttPackage,
     }),
     autoDeliveryAt: row.paymentStatus === "paid"
       ? autoDeliveryDueAt({
         vendorStatus: item.vendorStatus,
         shippedAt: item.shippedAt,
-        pttTracked: isPttTrackedShipment(shipmentProvider, shipmentProviderStatus, item.trackingCarrier),
+        pttTracked: isPttTrackedShipment(shipmentProvider, shipmentProviderStatus, item.trackingCarrier, inPttPackage),
         days: env.DELIVERY_AUTO_CONFIRM_DAYS,
       })?.toISOString() ?? null
       : null,

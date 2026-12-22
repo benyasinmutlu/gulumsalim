@@ -17,6 +17,8 @@ export default function QuestionsInbox() {
   const [filter, setFilter] = useState<Filter>("pending");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [answerErrors, setAnswerErrors] = useState<Record<number, string>>({});
+  // Cevabı düzeltilen soru (aynı PATCH ucu, aynı iletişim bilgisi filtresi).
+  const [editingId, setEditingId] = useState<number | null>(null);
 
   // bkz. mağaza UI denetimi VU-5: yükleme hatasında sonsuz "Yükleniyor..."
   // yerine hata + "Tekrar Dene"; 401'de giriş sayfasına yönlendirilir.
@@ -47,6 +49,12 @@ export default function QuestionsInbox() {
     });
     try {
       await mutateJson(`/vendor/questions/${id}`, "PATCH", { answer: text });
+      setEditingId((current) => (current === id ? null : current));
+      setDrafts((d) => {
+        const next = { ...d };
+        delete next[id];
+        return next;
+      });
       await load();
     } catch (err) {
       setAnswerErrors((prev) => ({ ...prev, [id]: handleVendorApiError(err, "Cevap gönderilemedi") }));
@@ -140,11 +148,23 @@ export default function QuestionsInbox() {
                   </div>
                   <p>{cls.maskedText}</p>
 
-                  {q.answer ? (
+                  {q.answer && editingId !== q.id ? (
                     <div style={{ marginTop: "10px", padding: "10px 12px", background: "var(--s2)", borderRadius: "8px", fontSize: "13px" }}>
-                      <strong>
-                        <i className="fas fa-store" /> Cevabınız:
-                      </strong>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                        <strong>
+                          <i className="fas fa-store" /> Cevabınız:
+                        </strong>
+                        <button
+                          type="button"
+                          className="btn btn-sec btn-sm"
+                          onClick={() => {
+                            setEditingId(q.id);
+                            setDrafts((d) => ({ ...d, [q.id]: q.answer ?? "" }));
+                          }}
+                        >
+                          <i className="fas fa-pen" /> Düzenle
+                        </button>
+                      </div>
                       <p>{q.answer}</p>
                     </div>
                   ) : (
@@ -176,9 +196,16 @@ export default function QuestionsInbox() {
                           {answerErrors[q.id]}
                         </p>
                       )}
-                      <button className="btn btn-pr btn-sm" style={{ marginTop: "8px" }} onClick={() => answer(q.id)} disabled={busyId === q.id}>
-                        {busyId === q.id ? "Gönderiliyor..." : "Cevapla"}
-                      </button>
+                      <div style={{ display: "flex", gap: 6, marginTop: "8px" }}>
+                        <button className="btn btn-pr btn-sm" onClick={() => answer(q.id)} disabled={busyId === q.id}>
+                          {busyId === q.id ? "Gönderiliyor..." : editingId === q.id ? "Cevabı Güncelle" : "Cevapla"}
+                        </button>
+                        {editingId === q.id && (
+                          <button type="button" className="btn btn-sec btn-sm" onClick={() => setEditingId(null)} disabled={busyId === q.id}>
+                            Vazgeç
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
