@@ -12,7 +12,7 @@ export default function SanalDenemeDemo() {
     <main style={{ maxWidth: 760, margin: "40px auto", padding: 24, fontFamily: "system-ui, sans-serif" }}>
       <h1 style={{ fontSize: 28, marginBottom: 8 }}>Sanal Deneme — Demo</h1>
       <p style={{ color: "#666", marginBottom: 24, lineHeight: 1.6 }}>
-        Kendi fotoğrafını yükle, örnek ürünün üzerinde nasıl durduğunu büyüteçle gör. Fotoğrafın <strong>cihazında kalır</strong>,
+        Kendi fotoğrafını yükle, örnek ürünün üzerinde nasıl durduğunu gör. Fotoğrafın <strong>cihazında kalır</strong>,
         sunucuya gönderilmez. (Gerçek ürün sayfalarında bu buton her ürünün altında çıkar.)
       </p>
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -21,7 +21,7 @@ export default function SanalDenemeDemo() {
         alt="Örnek polo tişört"
         style={{ width: 130, background: "#f2efe9", borderRadius: 12, padding: 8, marginBottom: 16, display: "block" }}
       />
-      <VirtualTryOn productImage={SAMPLE} productName="Örnek Polo Tişört" />
+      <VirtualTryOn productImages={[SAMPLE]} productName="Örnek Polo Tişört" kind="upper" />
     </main>
   );
 }
