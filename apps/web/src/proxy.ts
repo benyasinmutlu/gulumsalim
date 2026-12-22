@@ -8,14 +8,18 @@ function contentSecurityPolicy(nonce: string) {
     "object-src 'none'",
     "frame-ancestors 'self'",
     "form-action 'self' https://*.iyzipay.com https://*.iyzico.com",
-    `script-src 'self' 'nonce-${nonce}'${isDev ? " 'unsafe-eval'" : ""} https://accounts.google.com https://www.googletagmanager.com https://connect.facebook.net https://static.cloudflareinsights.com https://*.iyzipay.com https://*.iyzico.com`,
+    // 'wasm-unsafe-eval': yalnız WebAssembly derlemesine izin verir (JS eval
+    // değil); "Üzerimde Dene"nin kendi sitemizden gelen MediaPipe WASM'ı için
+    // gerekli. Model dosyası yalnız Google'ın mediapipe-models yolundan çekilir
+    // (connect-src). Bkz. components/virtual-tryon.tsx.
+    `script-src 'self' 'nonce-${nonce}' 'wasm-unsafe-eval'${isDev ? " 'unsafe-eval'" : ""} https://accounts.google.com https://www.googletagmanager.com https://connect.facebook.net https://static.cloudflareinsights.com https://*.iyzipay.com https://*.iyzico.com`,
     "script-src-attr 'none'",
     `style-src 'self' 'nonce-${nonce}' https://accounts.google.com https://cdnjs.cloudflare.com https://fonts.googleapis.com`,
     "style-src-attr 'unsafe-inline'",
     "font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob: https:",
-    "connect-src 'self' https://accounts.google.com https://www.googletagmanager.com https://*.google-analytics.com https://static.cloudflareinsights.com https://*.iyzipay.com https://*.iyzico.com",
+    "connect-src 'self' https://accounts.google.com https://www.googletagmanager.com https://*.google-analytics.com https://static.cloudflareinsights.com https://*.iyzipay.com https://*.iyzico.com https://storage.googleapis.com/mediapipe-models/",
     "frame-src 'self' https://accounts.google.com https://www.googletagmanager.com https://*.iyzipay.com https://*.iyzico.com",
     "worker-src 'self' blob:",
     "manifest-src 'self'",
